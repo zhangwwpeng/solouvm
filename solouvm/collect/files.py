@@ -43,6 +43,7 @@ class LoadedFilelist:
     priority: int
     depends: tuple[str, ...]
     path: Path
+    pkg_metadata: dict[str, object] = field(default_factory=dict, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -134,7 +135,7 @@ def _parse_depends(raw: object, path: Path) -> tuple[str, ...]:
     return tuple(out)
 
 
-def load_filelist_meta(root: Path) -> LoadedFilelist:
+def load_filelist_meta(root: Path, *, pkg_model: bool = False) -> LoadedFilelist:
     """Execute ``<root>/filelist.py`` and return spec together with PRIORITY and DEPENDS."""
     path = Path(root) / FILELIST_NAME
     if not path.is_file():
@@ -164,7 +165,11 @@ def load_filelist_meta(root: Path) -> LoadedFilelist:
 
     priority = _parse_priority(namespace.get("PRIORITY"), path)
     depends = _parse_depends(namespace.get("DEPENDS"), path)
-    return LoadedFilelist(spec=spec, priority=priority, depends=depends, path=path)
+    metadata = {
+        key: namespace[key] for key in ("PRIORITY", "INCDIRS", "DEFINES", "OPTIONS", "LIB")
+        if pkg_model and key in namespace
+    }
+    return LoadedFilelist(spec=spec, priority=priority, depends=depends, path=path, pkg_metadata=metadata)
 
 
 def load_filelist(root: Path) -> dict | list:

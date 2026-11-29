@@ -16,6 +16,7 @@ from solouvm.model import (
 )
 from solouvm.ui import echo, error, info, warn
 from solouvm.runtime import current_backend, current_simulator
+from solouvm.config.pkg import use
 
 __version__ = "0.1.0"
 
@@ -38,5 +39,6 @@ __all__ = [
     "echo",
     "error",
     "info",
+    "use",
     "warn",
 ]

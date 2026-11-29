@@ -518,6 +518,11 @@ def resolve_project_files(
     auto_fetch: bool = True,
 ) -> tuple[FileList, list[ResolvedPackage], list[ProjectFilelist]]:
     """Resolve packages + project ``filelist.py`` files, check ``DEPENDS``, and merge files."""
+    if config.pkgs is not None:
+        raise ConfigError(
+            "pkgs/use execution is not enabled in this step",
+            hint="inspect the resolved inputs with 'solouvm files' or 'solouvm validate'",
+        )
     root = Path(config.root)
     pkgs = resolve_packages(config, auto_fetch=auto_fetch)
     project_fls = load_configured_filelists(config)

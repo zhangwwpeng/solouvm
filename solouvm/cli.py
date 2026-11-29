@@ -65,6 +65,7 @@ from solouvm.packages import (
     update_packages,
 )
 from solouvm.plan import Plan, build_plan, check_plan_packages, read_plan
+from solouvm.pkg_view import show_pkg_files
 from solouvm.providers import Provider, get_provider
 from solouvm.report import render_report, write_reports
 from solouvm.report.json import compare_results, read_results_json
@@ -278,6 +279,10 @@ def _cmd_config(args: argparse.Namespace) -> int:
 
 def _cmd_files(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
+    if config.pkgs is not None:
+        return show_pkg_files(config, args, limit=_limit(args))
+    if args.pkg or args.kind or args.show_excluded or args.export_f or args.style:
+        raise ConfigError("package filters, exclusions and export require a pkgs/use configuration")
     flist = collect_project_files(config, auto_fetch=False)
     group_order = {group: index for index, group in enumerate(GROUPS)}
     entries = sorted(flist.entries, key=lambda entry: group_order[entry.group])

@@ -160,6 +160,11 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p.add_argument("--incdirs", action="store_true", help="List include directories")
     p.add_argument("--defines", action="store_true", help="List macro definitions")
     p.add_argument("--libs", action="store_true", help="List library directives")
+    p.add_argument("--show-excluded", action="store_true", help="Show excluded package inputs")
+    p.add_argument("--pkg", action="append", metavar="NAME", help="Filter by package name")
+    p.add_argument("--kind", action="append", metavar="LABELS", help="Filter by comma-separated package labels")
+    p.add_argument("--export-f", metavar="PATH", help="Export the selected package sources as a .f")
+    p.add_argument("--style", choices=("abs", "root", "dotslash"), help="Path style for --export-f")
     _add_sub(sub, "validate", "validate", handlers, common, "Validate config, files and cases")
 
     p = _add_sub(sub, "schema", "schema", handlers, common, "Show JSON schemas")

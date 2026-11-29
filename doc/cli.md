@@ -136,6 +136,15 @@ solouvm [全局参数] <命令> [命令参数]
 
 默认仅汇总指令数量。可组合使用 `--incdirs`、`--defines`、`--libs` 展开对应指令及其来源。`--json` 始终提供 `sources`、`entries`、`incdirs`、`defines`、`libs` 和 `totals`。`--limit` 限制文件明细行数，`--limit 0` 显示全部文件。
 
+使用 `pkgs` / `use` 时，汇总包含包名、标签、来源、优先级及其来源、从 0 开始的 `USE#`、文件与指令计数和状态。明细按包拓扑顺序及包内 `rtl → tb → top` 顺序展示。包内文件显示相对于构建目录的路径，外部文件显示 B 端绝对路径。JSON 提供 `sources`、`entries`、`excluded` 和带来源的 `directives`。
+
+| 参数 | 说明 |
+|------|------|
+| `--show-excluded` | 显示被子包归属、托管目录或重复引用排除的条目。跨包物理重复和 `-y` 仍报错，JSON 错误记录附对应排除项。 |
+| `--pkg NAME` / `--kind rtl,sim` | 按包名或标签筛选展示和导出，依赖与归属校验仍覆盖整个生效集合。 |
+| `--verbose` | 显示 include 和宏定义的来源包。 |
+| `--export-f PATH --style abs\|root\|dotslash` | 将选中包的源文件及相关指令导出为 `.f`。默认 `root` 使用项目根相对路径，`dotslash` 加 `./`，`abs` 使用 A 端绝对路径。外部输入始终使用 A 端绝对路径，便于本机工具读取。 |
+
 ### `solouvm validate`
 
 只加载与校验配置、文件清单、case、记录，不生成任何文件（Z-10）。问题按 `文件:行` 报告：

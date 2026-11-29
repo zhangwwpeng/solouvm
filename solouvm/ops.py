@@ -22,7 +22,8 @@ from solouvm.collect.cases import (
     _case_files,
     _load_file,
 )
-from solouvm.collect.files import GROUPS, PACKAGE_GROUPS, FileList
+from solouvm.collect.files import GROUPS, PACKAGE_GROUPS
+from solouvm.collect.pkg import resolve_pkgs
 from solouvm.config.load import expand_env, load_config
 from solouvm.errors import ERROR_CODES, ConfigError, SolouvmError
 from solouvm.gen.shell import sh_quote
@@ -257,11 +258,11 @@ def _check_dotf_defaults(
 
 
 def _check_duplicate_sv_modules(
-    root: Path, file_list: FileList, issues: list[ValidationIssue]
+    root: Path, files: Sequence[str], issues: list[ValidationIssue]
 ) -> None:
     """Detect duplicate SV module or package declarations across collected files (F-08)."""
     defs: dict[str, list[str]] = defaultdict(list)
-    for rel_path in file_list.files:
+    for rel_path in files:
         if "$" in rel_path:
             continue
         candidate = Path(rel_path) if Path(rel_path).is_absolute() else root / rel_path
@@ -378,7 +379,9 @@ def validate_project(
     base_root = target.parent if target.is_file() else target
 
     try:
-        config = config if config is not None else load_config(target, cli=cli)
+        if config is None:
+            config = load_config(target, cli=cli, materialize=False)
+            config = config.for_simulator(config.default_simulator)
     except SolouvmError as exc:
         issues.append(
             ValidationIssue(
@@ -392,6 +395,30 @@ def validate_project(
         )
         return ValidationReport(issues=issues)
 
+    root = Path(config.root)
+    if config.pkgs is not None:
+        try:
+            resolved = resolve_pkgs(config)
+        except ConfigError as exc:
+            warn = warn_missing_packages and exc.code == "FILES_MISSING"
+            issues.append(ValidationIssue(
+                file=_rel_display(root, exc.file), line=exc.line, severity="warning" if warn else "error",
+                message=exc.message, code=exc.code, hint=exc.hint,
+            ))
+        else:
+            _check_duplicate_sv_modules(root, [
+                str(item.path.relative_to(root.resolve())) if not item.pkg.external else str(item.path)
+                for item in resolved.entries
+            ], issues)
+    else:
+        _validate_legacy_filelists(config, issues, warn_missing_packages=warn_missing_packages)
+
+    return _validate_project_cases(config, issues)
+
+
+def _validate_legacy_filelists(
+    config: Config, issues: list[ValidationIssue], *, warn_missing_packages: bool,
+) -> None:
     root = Path(config.root)
     pkgs: list[ResolvedPackage] = []
     pkg_error = False
@@ -471,8 +498,11 @@ def validate_project(
                     )
                 )
             else:
-                _check_duplicate_sv_modules(root, file_list, issues)
+                _check_duplicate_sv_modules(root, file_list.files, issues)
 
+
+def _validate_project_cases(config: Config, issues: list[ValidationIssue]) -> ValidationReport:
+    root = Path(config.root)
     for cs in _collect_cases_resilient(config, issues):
         rel = _rel_display(root, cs.file)
         case = cs.case
@@ -602,7 +632,8 @@ def _flatten_config(obj: object, prefix: str = "") -> list[tuple[str, object]]:
 
     out: list[tuple[str, object]] = []
     for k, v in raw_dict.items():
-        if prefix == "" and k in ("root", "sources", "provider_override", "_sim_settings"):
+        if prefix == "" and (k in ("root", "sources", "provider_override", "_sim_settings", "_pkg_uses")
+                             or (k == "pkgs" and v is None)):
             continue
         sub_key = f"{prefix}.{k}" if prefix else str(k)
         if (is_dataclass(v) and not isinstance(v, type)) or (isinstance(v, dict) and v):
@@ -712,6 +743,7 @@ SCHEMAS: dict[str, dict[str, object]] = {
                         "builds": {"type": "object"},
                         "run": {"type": "object"},
                         "checks": {"type": "object"},
+                        "use": {"type": "array"},
                     },
                 },
             },
@@ -754,6 +786,8 @@ SCHEMAS: dict[str, dict[str, object]] = {
             "limits": {"type": "object"},
             "plugins": {"type": "array", "items": {"type": "string"}},
             "packages": {"type": "object"},
+            "pkgs": {"type": "object"},
+            "use": {"type": "array"},
             "uvm": {"type": "object"},
         },
     },

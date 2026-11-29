@@ -186,6 +186,32 @@ retry 使用相同的种子。同种子下设计失败必然复现，所以 `ret
 
 case 可以用 `Case(checks={...})` 覆盖其中任意键（T-05）；`waivers` 为追加，不是替换。
 
+### `pkgs` 与 `use`
+
+`files` 和 `validate` 可用以下写法预览统一包模型。
+
+```python
+from solouvm import use
+
+CFG = {
+    "top": "tb_top",
+    "simulators": [{"name": "fake", "builtin": "fake"}],
+    "pkgs": {
+        "project": {"path": ".", "kind": "sim"},
+        "rtl": {"dir": "rtl", "kind": "rtl"},
+        "shared": {"path": "$LOCAL_IP", "b_path": "/farm/ip", "kind": "vip"},
+        "legacy": {"dotf": "ip/legacy.f", "depends": ["rtl"]},
+    },
+    "use": [use("rtl", priority=10), use("legacy"), use("project")],
+}
+```
+
+包来源可以是 Git URL 简写、`{"git": URL, "ref": REF}`、`path`（也可写 `dir`）或 `dotf`。Git 来源从 `.solouvm/packages/<name>` 读取已有检出。`path` 与 `dotf` 在 A 端展开环境变量。项目外的包须在 A 端可读，并声明字面绝对 `b_path` 供 B 使用。`kind` 可用任意非空字符串，只供展示和筛选。
+
+显式 `pkgs` 的生效包由 `use` 决定。仿真器条目中的 `use` 整份替换全局列表。`DEPENDS` 要求被依赖的包排在前面，当前可排入的包按 `priority`、`use` 索引排序。优先级依次取 `use(priority=...)`、包声明值、默认 100。目录包在 `filelist.py` 声明 `PRIORITY`、`DEPENDS`、`LIB`，还可声明 `INCDIRS`、`DEFINES`、`OPTIONS`。`dotf` 包在声明中使用 `priority`、`depends`、`lib`。`use(opts=...)` 为预留字段，预编译库请求会报错。
+
+新模型的清单只接受包内相对路径。`-f` 从包根解释清单内容，`-F` 从清单所在目录解释，`-v` 可引用单文件。绝对路径、变量、`~`、越界和 `-y` 会报错。父包的 glob 自动排除子包文件，显式引用子包文件会报错。`packages`、`rootdirs` 和 `filelist_dirs` 项目仍可使用现有入口。新模型的构建执行接入后续阶段。
+
 ### 2.7 `simulators`
 
 每条记录声明唯一的 `name`（小写字母开头，其余可含小写字母、数字、`_`、`-`，最多 64 字符）、可选 `builtin`、`overrides`、`setup` 和 `provider`。`builtin` 可取 `vcs`、`xrun`、`questa`、`xezim`、`verilator` 或 `fake`，实例名与内置名相同时仍须显式指定 `builtin`。例如 `{"name": "vcs", "builtin": "xrun"}` 使用 Xrun 工具链。

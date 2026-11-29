@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from solouvm.backends.base import SimulatorProfile
+from solouvm.config.pkg import PackageUse, Pkg
 from solouvm.errors import ConfigError
 from solouvm.model import Checks, Waiver
 from solouvm.seeds import parse_seeds
@@ -302,6 +303,8 @@ PROVIDER_SPEC: dict[str, object] = {
 }
 
 SPEC: dict[str, object] = {
+    "pkgs": v_any,
+    "use": v_any,
     "project": v_optional(v_nonempty_str, "non-empty str"),
     "simulators": v_any,
     "default_simulator": v_optional(v_nonempty_str, "non-empty str"),
@@ -602,6 +605,12 @@ class Config:
     provider_override: str | None = None
     rootdirs: dict[str, RootDirConfig] = field(default_factory=dict)
     _sim_settings: dict[str, SimulatorSettings] = field(default_factory=dict, repr=False, compare=False)
+    pkgs: dict[str, Pkg] | None = None
+    _pkg_uses: dict[str, tuple[PackageUse, ...]] = field(default_factory=dict, repr=False)
+
+    @property
+    def pkg_use(self) -> tuple[PackageUse, ...]:
+        return self._pkg_uses.get(self.active_simulator, ())
 
     @property
     def profile(self) -> SimulatorProfile:

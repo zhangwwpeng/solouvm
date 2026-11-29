@@ -15,6 +15,7 @@ from pathlib import Path
 
 from solouvm import runtime
 from solouvm.backends import SIMULATOR_NAME, resolve_sim_profile
+from solouvm.config.pkg import build_pkgs, use, validate_uses
 from solouvm.config.schema import (
     ANY_KEY,
     BUILD_DEFAULTS,
@@ -335,6 +336,14 @@ def load_config(
         )
         if isinstance(checked.get("packages"), dict) and isinstance(merged.get("packages"), dict):
             _prepare_packages_merge(merged["packages"], checked["packages"])
+        if isinstance(checked.get("pkgs"), dict) and isinstance(merged.get("pkgs"), dict):
+            for name, override in checked["pkgs"].items():
+                previous = merged["pkgs"].get(name)
+                if isinstance(previous, dict) and isinstance(override, dict):
+                    old_sources = previous.keys() & {"git", "path", "dir", "dotf"}
+                    new_sources = override.keys() & {"git", "path", "dir", "dotf"}
+                    if new_sources and old_sources != new_sources:
+                        merged["pkgs"][name] = {key: previous[key] for key in ("kind",) if key in previous}
         if "simulators" in checked:
             checked["simulators"] = _with_file(
                 file, _merge_simulators, merged["simulators"], checked["simulators"]
@@ -358,7 +367,14 @@ def load_config(
             raise ConfigError(f"missing required key '{key}'", code="CFG_INVALID", file=path)
     config = _with_file(path, _build, root, merged, sources)
     config.provider_override = cli.get("provider") if cli else None
-    return config.for_simulator(config.default_simulator) if materialize else config
+    if not materialize:
+        return config
+    config = config.for_simulator(config.default_simulator)
+    if config.pkgs is not None:
+        from solouvm.collect.pkg import resolve_pkgs
+
+        resolve_pkgs(config)
+    return config
 
 
 def _merge_simulators(base: list, layer: object) -> list:
@@ -413,7 +429,7 @@ def _execute(path: Path, name: str) -> dict:
     sys.path.insert(0, root)
     try:
         with runtime.loading_config(str(path)):
-            namespace = runpy.run_path(str(path), run_name="__solouvm_config__")
+            namespace = runpy.run_path(str(path), run_name="__solouvm_config__", init_globals={"use": use})
     except ConfigError as exc:
         if exc.file is not None:
             if exc.line is None:
@@ -563,6 +579,21 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
     rootdirs = _build_rootdirs(root, merged["rootdirs"], packages)
     if rootdirs and merged["filelist_dirs"]:
         raise ConfigError("rootdirs and filelist_dirs are mutually exclusive")
+    pkg_model = (
+        "pkgs" in merged or "use" in merged
+        or any("use" in entry for entry in merged["simulators"])
+    )
+    pkgs = None
+    global_use = None
+    pkg_uses = {}
+    if pkg_model:
+        if packages or rootdirs or merged["filelist_dirs"] or any(
+            "packages" in entry for entry in merged["simulators"]
+        ):
+            raise ConfigError("pkgs/use cannot be combined with packages, rootdirs, or filelist_dirs")
+        pkgs = build_pkgs(root, merged.get("pkgs", {"project": {"path": "."}}), expand=_expand)
+        if "use" in merged or "pkgs" not in merged:
+            global_use = validate_uses(merged.get("use", [use("project")]), pkgs, "use")
     baseline = SimulatorSettings(
         packages=packages,
         top=merged["top"],
@@ -578,7 +609,7 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
     for index, entry in enumerate(merged["simulators"]):
         entry_path = f"simulators[{index}]"
         profile = resolve_sim_profile(
-            {key: val for key, val in entry.items() if key not in SIMULATOR_SETTINGS},
+            {key: val for key, val in entry.items() if key not in (*SIMULATOR_SETTINGS, "use")},
             path=entry_path,
         )
         if profile.provider is not None and profile.provider not in providers:
@@ -587,6 +618,13 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
             )
         simulators[profile.name] = profile
         path = f"{entry_path} ({profile.name})"
+        if pkgs is not None:
+            if "use" in entry:
+                pkg_uses[profile.name] = validate_uses(entry["use"], pkgs, f"{path}.use")
+            elif global_use is None:
+                raise ConfigError(f"{path}.use: pkgs requires an explicit use list")
+            else:
+                pkg_uses[profile.name] = global_use
         view_settings = _build_simulator_settings(entry, path, merged, baseline)
         for name, package in view_settings.packages.items():
             if name in rootdirs:
@@ -633,6 +671,8 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         limits=LimitsConfig(**merged["limits"]),
         plugins=merged["plugins"],
         filelist_dirs=merged["filelist_dirs"],
+        pkgs=pkgs,
+        _pkg_uses=pkg_uses,
         rootdirs=rootdirs,
         uvm=UvmConfig(**merged["uvm"]),
         sources=sources,
