@@ -155,7 +155,10 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p = _add_sub(sub, "config", "config", handlers, common, "Show merged config and sources")
     p.add_argument("key", nargs="?", default=None, help="Optional dotted key path")
 
-    _add_sub(sub, "files", "files", handlers, common, "List collected compile files")
+    p = _add_sub(sub, "files", "files", handlers, common, "List collected compile files")
+    p.add_argument("--incdirs", action="store_true", help="List include directories")
+    p.add_argument("--defines", action="store_true", help="List macro definitions")
+    p.add_argument("--libs", action="store_true", help="List library directives")
     _add_sub(sub, "validate", "validate", handlers, common, "Validate config, files and cases")
 
     p = _add_sub(sub, "schema", "schema", handlers, common, "Show JSON schemas")

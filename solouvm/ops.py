@@ -22,20 +22,16 @@ from solouvm.collect.cases import (
     _case_files,
     _load_file,
 )
-from solouvm.collect.files import (
-    GROUPS,
-    PACKAGE_GROUPS,
-    FileList,
-    load_project_filelists,
-)
+from solouvm.collect.files import GROUPS, PACKAGE_GROUPS, FileList
 from solouvm.config.load import expand_env, load_config
 from solouvm.errors import ERROR_CODES, ConfigError, SolouvmError
 from solouvm.gen.shell import sh_quote
 from solouvm.model import validate_records
 from solouvm.packages import (
     ResolvedPackage,
-    check_host_depends,
     collect_from_resolved,
+    iter_project_dependency_errors,
+    load_configured_filelists,
     resolve_packages,
 )
 from solouvm.uvmgen.pkgfiles import find_svh_inconsistencies
@@ -148,6 +144,7 @@ def _check_dotf_defaults(
     base_dir: Path | None = None,
     file_label: str = "filelist.py",
     allowed_groups: tuple[str, ...] = GROUPS,
+    scope_root: Path | None = None,
 ) -> None:
     """Warn/error on ``${VAR:-default}`` inside filelist entries or imported ``.f`` files."""
     eff_base = Path(base_dir) if base_dir is not None else root
@@ -165,8 +162,13 @@ def _check_dotf_defaults(
     seen_entries: set[str] = set()
     visited_dotf: set[Path] = set()
 
-    def scan_dotf(dotf_path: Path) -> None:
-        resolved = dotf_path.resolve()
+    def scan_dotf(dotf_path: Path, *, relative_to_dotf: bool) -> None:
+        try:
+            resolved = dotf_path.resolve()
+        except (OSError, RuntimeError):
+            return
+        if scope_root is not None and not resolved.is_relative_to(scope_root):
+            return
         if resolved in visited_dotf or not dotf_path.is_file():
             return
         visited_dotf.add(resolved)
@@ -197,9 +199,10 @@ def _check_dotf_defaults(
                 tok = tokens[idx]
                 if tok in ("-f", "-F") and idx + 1 < len(tokens):
                     nxt = tokens[idx + 1]
-                    base = dotf_path.parent if tok == "-F" else eff_base
+                    use_dotf_base = relative_to_dotf if scope_root is not None else tok == "-F"
+                    base = dotf_path.parent if use_dotf_base else eff_base
                     candidate = Path(nxt) if Path(nxt).is_absolute() else base / nxt
-                    scan_dotf(candidate)
+                    scan_dotf(candidate, relative_to_dotf=tok == "-F")
                     idx += 2
                 else:
                     idx += 1
@@ -245,7 +248,7 @@ def _check_dotf_defaults(
                     sub = Path(tokens[idx + 1])
                     if not sub.is_absolute():
                         sub = eff_base / sub
-                    scan_dotf(sub)
+                    scan_dotf(sub, relative_to_dotf=tokens[idx] == "-F")
                     idx += 2
                 else:
                     idx += 1
@@ -406,7 +409,7 @@ def validate_project(
             )
 
     try:
-        project_fls = load_project_filelists(root, config.filelist_dirs)
+        project_fls = load_configured_filelists(config)
     except SolouvmError as exc:
         issues.append(
             ValidationIssue(
@@ -428,28 +431,26 @@ def validate_project(
                 file_label=_rel_display(root, pkg.filelist.path) or str(pkg.filelist.path),
                 allowed_groups=PACKAGE_GROUPS,
             )
-        for pfl in project_fls:
-            fl_label = "filelist.py" if pfl.rel_dir == "." else f"{pfl.rel_dir}/filelist.py"
-            if not pkg_error:
-                try:
-                    check_host_depends(pfl.meta, {pkg.name for pkg in pkgs})
-                except SolouvmError as exc:
-                    issues.append(
-                        ValidationIssue(
-                            file=_rel_display(root, exc.file) or fl_label,
-                            line=exc.line,
-                            severity="error",
-                            message=exc.message,
-                            code=exc.code,
-                            hint=exc.hint,
-                        )
+        if not pkg_error:
+            for exc in iter_project_dependency_errors(config, pkgs, project_fls):
+                issues.append(
+                    ValidationIssue(
+                        file=_rel_display(root, exc.file) or "filelist.py",
+                        line=exc.line,
+                        severity="error",
+                        message=exc.message,
+                        code=exc.code,
+                        hint=exc.hint,
                     )
+                )
+        for pfl in project_fls:
             _check_dotf_defaults(
                 root,
                 pfl.meta.spec,
                 issues,
                 base_dir=pfl.root_dir,
-                file_label=fl_label,
+                file_label=_rel_display(root, pfl.meta.path) or str(pfl.meta.path),
+                scope_root=pfl.root_dir if pfl.name is not None else None,
             )
         if not pkg_error:
             try:
@@ -677,6 +678,13 @@ SCHEMAS: dict[str, dict[str, object]] = {
         "title": "solouvm.config",
         "type": "object",
         "required": ["simulators", "top"],
+        "not": {
+            "required": ["rootdirs", "filelist_dirs"],
+            "properties": {
+                "rootdirs": {"minProperties": 1},
+                "filelist_dirs": {"minItems": 1},
+            },
+        },
         "properties": {
             "project": {"type": ["string", "null"]},
             "default_simulator": {"type": "string"},
@@ -705,6 +713,24 @@ SCHEMAS: dict[str, dict[str, object]] = {
             "check": {"type": "object"},
             "case_dirs": {"type": "array", "items": {"type": "string"}},
             "filelist_dirs": {"type": "array", "items": {"type": "string"}},
+            "rootdirs": {
+                "type": "object",
+                "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+                "additionalProperties": {
+                    "oneOf": [
+                        {"type": "string", "minLength": 1},
+                        {
+                            "type": "object",
+                            "required": ["path"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "path": {"type": "string", "minLength": 1},
+                                "priority": {"type": "integer"},
+                            },
+                        },
+                    ],
+                },
+            },
             "system_doc": {"type": "array", "items": {"type": "string"}},
             "triage": {"type": "object"},
             "doc": {"type": "object"},

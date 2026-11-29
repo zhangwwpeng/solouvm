@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from solouvm.collect.files import (
     DEFAULT_FILELIST_PRIORITY,
+    FILELIST_NAME,
     GROUPS,
     PACKAGE_GROUPS,
     FileList,
@@ -19,6 +20,7 @@ from solouvm.collect.files import (
     _Collector,
     load_filelist_meta,
     load_project_filelists,
+    load_rootdir_filelists,
 )
 from solouvm.config.schema import Config, PackageConfig
 from solouvm.errors import ConfigError, InfraError, SolouvmError
@@ -33,7 +35,9 @@ __all__ = [
     "collect_from_resolved",
     "collect_project_files",
     "ensure_packages",
+    "iter_project_dependency_errors",
     "list_packages",
+    "load_configured_filelists",
     "package_sync_files",
     "resolve_packages",
     "resolve_project_files",
@@ -413,6 +417,9 @@ def collect_from_resolved(
             allowed_groups=PACKAGE_GROUPS,
             use_base_for_dash_f=True,
             prefer_relative=pkg_is_rel,
+            origin=f"pkg:{pkg.name}",
+            source_kind="package",
+            priority=pkg.priority,
         )
     for pfl in project_filelists:
         is_root = pfl.rel_dir == "."
@@ -423,8 +430,46 @@ def collect_from_resolved(
             allowed_groups=GROUPS,
             use_base_for_dash_f=not is_root,
             prefer_relative=True,
+            origin=FILELIST_NAME if is_root else f"{pfl.rel_dir}/{FILELIST_NAME}",
+            source_kind="project" if pfl.name is None else f"rootdir:{pfl.name}",
+            priority=pfl.meta.priority,
+            rootdir_name=pfl.name,
         )
     return collector.finalize()
+
+
+def load_configured_filelists(config: Config) -> list[ProjectFilelist]:
+    """Load filelists using the configured host discovery mode."""
+    root = Path(config.root)
+    if config.rootdirs:
+        return load_rootdir_filelists(root, config.rootdirs)
+    return load_project_filelists(root, config.filelist_dirs)
+
+
+def iter_project_dependency_errors(
+    config: Config,
+    pkgs: Sequence[ResolvedPackage],
+    filelists: Sequence[ProjectFilelist],
+) -> Iterator[ConfigError]:
+    """Validate project dependencies in collection order, yielding one error per filelist."""
+    loaded_names = {pkg.name for pkg in pkgs}
+    declaration = {name: index for index, name in enumerate(config.rootdirs)}
+    for pfl in filelists:
+        if pfl.name is None:
+            try:
+                check_host_depends(pfl.meta, loaded_names)
+            except ConfigError as exc:
+                yield exc
+            continue
+        for dep in pfl.meta.depends:
+            if dep not in loaded_names or declaration.get(dep, -1) >= declaration[pfl.name]:
+                yield ConfigError(
+                    f"rootdir {pfl.name!r} depends on {dep!r}, which must be a loaded package "
+                    "or an earlier declared rootdir that sorts before it by priority",
+                    file=pfl.meta.path,
+                )
+                break
+        loaded_names.add(pfl.name)
 
 
 def resolve_project_files(
@@ -435,10 +480,9 @@ def resolve_project_files(
     """Resolve packages + project ``filelist.py`` files, check ``DEPENDS``, and merge files."""
     root = Path(config.root)
     pkgs = resolve_packages(config, auto_fetch=auto_fetch)
-    project_fls = load_project_filelists(root, config.filelist_dirs)
-    loaded_names = {pkg.name for pkg in pkgs}
-    for pfl in project_fls:
-        check_host_depends(pfl.meta, loaded_names)
+    project_fls = load_configured_filelists(config)
+    for exc in iter_project_dependency_errors(config, pkgs, project_fls):
+        raise exc
     return collect_from_resolved(root, pkgs, project_fls), pkgs, project_fls
 
 

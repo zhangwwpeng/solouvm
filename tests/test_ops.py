@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from solouvm.cli import main
 from solouvm.config import load_config
 from solouvm.errors import ConfigError
 from solouvm.init import init_project
@@ -45,6 +46,72 @@ def test_validate_initialized_project_clean(tmp_path: Path) -> None:
     assert report.errors == []
     assert report.warnings == []
     assert report.format_text().endswith("0 errors, 0 warnings")
+
+
+def test_validate_and_doctor_rootdirs_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "proj"
+    _write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb", '
+        '"rootdirs": {"rtl": "rtl", "dv": "dv"}}\n',
+    )
+    _write(root / "rtl/filelist.py", "FILES = []\n")
+    _write(root / "dv/filelist.py", 'DEPENDS = ["rtl"]\nFILES = []\n')
+
+    assert main(["-c", str(root), "validate"]) == 2
+    assert capsys.readouterr().out.strip() == (
+        "error: [sim=fake] no case file found (expected case.py or case_dirs)\n\n"
+        "1 error, 0 warnings"
+    )
+
+    _write(root / "case.py", 'from solouvm import Case\nCASES = [Case(name="smoke")]\n')
+    assert main(["-c", str(root), "validate"]) == 0
+    assert capsys.readouterr().out.strip() == "[info] 0 errors, 0 warnings"
+
+    cfg = load_config(root)
+    checks, ok = run_doctor(cfg, get_provider(cfg))
+    assert ok
+    assert next(check for check in checks if check.name == "config").detail == (
+        "0 errors, 0 warnings"
+    )
+
+    _write(root / "filelist.py", 'DEPENDS = ["dv"]\nFILES = []\n')
+    assert validate_project(root).ok
+
+
+def test_validate_checks_rootdir_filelists_with_host_filelist(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    _write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb", '
+        '"rootdirs": {"outer": "outer", "inner": "outer/inner"}}\n',
+    )
+    _write(root / "filelist.py", "FILES = []\n")
+    _write(root / "case.py", 'from solouvm import Case\nCASES = [Case(name="smoke")]\n')
+    _write(root / "outer/filelist.py", 'FILES = ["inner/dut.sv"]\n')
+    _write(root / "outer/inner/dut.sv", "module dut; endmodule\n")
+    [missing] = validate_project(root).errors
+    assert missing.code == "FILES_MISSING"
+    assert "outer/inner/filelist.py" in missing.message
+
+    _write(root / "outer/inner/filelist.py", 'FILES = ["dut.sv"]\n')
+    [duplicate] = validate_project(root).errors
+    assert duplicate.code == "CFG_INVALID"
+    assert "rootdirs 'outer' and 'inner' both list" in duplicate.message
+
+    _write(root / "outer/inner/filelist.py", 'FILES = ["-F ../../outside.f"]\n')
+    _write(root / "outside.f", "${SHARED:-/fallback}/outside.sv\n")
+    [escape] = validate_project(root).errors
+    assert escape.code == "CFG_INVALID"
+    assert "rootdir 'inner'" in escape.message and "resolves outside" in escape.message
+
+    _write(root / "outer/inner/filelist.py", 'PRIORITY = 1\nDEPENDS = ["outer"]\nFILES = []\n')
+    [dependency] = validate_project(root).errors
+    assert dependency.code == "CFG_INVALID"
+    assert dependency.file == "outer/inner/filelist.py"
+    assert "earlier declared rootdir" in dependency.message
 
 
 def test_validate_ready_missing_expect_and_expect_fail_true(tmp_path: Path) -> None:
@@ -168,6 +235,17 @@ def test_get_schema_all_names_and_errors() -> None:
     with pytest.raises(ConfigError) as exc:
         get_schema("unknown_schema")
     assert exc.value.code == "CFG_INVALID"
+
+
+def test_config_schema_rootdirs() -> None:
+    schema = get_schema("config")
+    rootdirs = schema["properties"]["rootdirs"]
+    assert rootdirs["propertyNames"]["pattern"] == "^[a-z][a-z0-9_]*$"
+    shorthand, expanded = rootdirs["additionalProperties"]["oneOf"]
+    assert shorthand["type"] == "string"
+    assert expanded["required"] == ["path"]
+    assert expanded["properties"]["priority"] == {"type": "integer"}
+    assert schema["not"]["required"] == ["rootdirs", "filelist_dirs"]
 
 
 # ---------------------------------------------------------------- doctor (Z-02)

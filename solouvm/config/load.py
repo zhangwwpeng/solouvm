@@ -33,12 +33,14 @@ from solouvm.config.schema import (
     PackageConfig,
     ProviderConfig,
     RegressConfig,
+    RootDirConfig,
     RunConfig,
     SyncConfig,
     TransportConfig,
     TriageConfig,
     UvmConfig,
     invalid,
+    resolve_rootdir_path,
     v_any_int,
     v_choice,
     v_nonempty_str,
@@ -450,6 +452,9 @@ def _validate(
         if key == "packages" and prefix == "":
             out[key] = _validate_packages_layer(value)
             continue
+        if key == "rootdirs" and prefix == "":
+            out[key] = _validate_rootdirs_layer(value)
+            continue
         if key in spec:
             sub = spec[key]
         elif ANY_KEY in spec:
@@ -546,6 +551,10 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
     triage.debug_dir = _expand("triage.debug_dir", triage.debug_dir)
     doc = DocConfig(**merged["doc"])
     doc.out = _expand("doc.out", doc.out)
+    packages = _build_packages(merged["packages"])
+    rootdirs = _build_rootdirs(root, merged["rootdirs"], packages)
+    if rootdirs and merged["filelist_dirs"]:
+        raise ConfigError("rootdirs and filelist_dirs are mutually exclusive")
     return Config(
         root=root,
         project=merged["project"] or root.name,
@@ -574,11 +583,42 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         history=HistoryConfig(**merged["history"]),
         limits=LimitsConfig(**merged["limits"]),
         plugins=merged["plugins"],
-        packages=_build_packages(merged["packages"]),
+        packages=packages,
         filelist_dirs=merged["filelist_dirs"],
+        rootdirs=rootdirs,
         uvm=UvmConfig(**merged["uvm"]),
         sources=sources,
     )
+
+
+def _validate_rootdirs_layer(data: object) -> dict[str, dict]:
+    if not isinstance(data, dict):
+        raise invalid("rootdirs", "a dict of named rootdirs", data)
+    rootdirs = {}
+    for name, raw in data.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+            raise invalid("rootdirs name", "a name matching ^[a-z][a-z0-9_]*$", name)
+        prefix = f"rootdirs.{name}"
+        if isinstance(raw, str):
+            raw = {"path": raw}
+        if not isinstance(raw, dict) or raw.keys() - {"path", "priority"}:
+            raise invalid(prefix, "a path string or a dict with path and optional priority", raw)
+        rootdirs[name] = _validate(raw, {"path": v_nonempty_str, "priority": v_any_int}, f"{prefix}.")
+    return rootdirs
+
+
+def _build_rootdirs(
+    root: Path, data: dict[str, dict], packages: dict[str, PackageConfig]
+) -> dict[str, RootDirConfig]:
+    rootdirs = {}
+    for name, raw in data.items():
+        prefix = f"rootdirs.{name}"
+        if name in packages:
+            raise ConfigError(f"{prefix}: name conflicts with package {name!r}")
+        path = v_nonempty_str(f"{prefix}.path", raw.get("path"))
+        resolve_rootdir_path(root, path, f"{prefix}.path")
+        rootdirs[name] = RootDirConfig(path, raw.get("priority"))
+    return rootdirs
 
 
 def _clean_pkg_str(path: str, raw: object) -> str | None:

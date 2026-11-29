@@ -58,6 +58,7 @@ DEFAULTS: dict[str, object] = {
     },
     "case_dirs": [],
     "filelist_dirs": [],
+    "rootdirs": {},
     "system_doc": [],
     "triage": {
         "pass_policy": "changed",
@@ -346,6 +347,7 @@ SPEC: dict[str, object] = {
     },
     "case_dirs": v_str_list,
     "filelist_dirs": v_relative_dir_list,
+    "rootdirs": v_any,
     "system_doc": v_str_list,
     "triage": {
         "pass_policy": v_choice("none", "changed", "all"),
@@ -488,6 +490,27 @@ class PackageConfig:
     priority: int | None = None
 
 
+@dataclass(frozen=True)
+class RootDirConfig:
+    path: str
+    priority: int | None = None
+
+
+def resolve_rootdir_path(root: Path, path: str, field_name: str) -> Path:
+    if "$" in path or "\x00" in path or "\n" in path or "\r" in path:
+        raise invalid(field_name, "a literal directory path without variables or control characters", path)
+    try:
+        resolved = (root / path).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ConfigError(f"{field_name}: cannot resolve {path!r}: {exc}") from None
+    if not resolved.is_relative_to(root.resolve()):
+        raise ConfigError(
+            f"{field_name}: {resolved} is outside project root {root}",
+            hint="only rootdirs inside the project are supported",
+        )
+    return resolved
+
+
 @dataclass
 class Config:
     root: Path
@@ -519,6 +542,7 @@ class Config:
     filelist_dirs: list[str] = field(default_factory=list)
     sources: dict[str, str] = field(default_factory=dict)  # 键路径 -> default|conf|local|cli
     provider_override: str | None = None
+    rootdirs: dict[str, RootDirConfig] = field(default_factory=dict)
 
     @property
     def profile(self) -> SimulatorProfile:

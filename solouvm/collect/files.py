@@ -11,12 +11,12 @@ import runpy
 import shlex
 import sys
 import traceback
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from solouvm.collect.dotf import join_base, walk_dotf
-from solouvm.config.schema import normalize_relative_dir
+from solouvm.collect.dotf import MAX_DEPTH, _tokens, join_base, walk_dotf
+from solouvm.config.schema import RootDirConfig, normalize_relative_dir, resolve_rootdir_path
 from solouvm.errors import ConfigError
 
 GROUPS = ("rtl", "tb", "top")  # 合并清单按此顺序拼接（F-04）
@@ -33,6 +33,8 @@ class FileEntry:
     group: str
     source: str  # 来自哪个条目或哪个 .f，供 solouvm files 显示（F-10）
     outside_root: bool = False  # 根外绝对路径：B 上必须存在相同路径（F-07）
+    priority: int = DEFAULT_FILELIST_PRIORITY
+    origin: str = FILELIST_NAME
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,26 @@ class ProjectFilelist:
     rel_dir: str
     root_dir: Path
     meta: LoadedFilelist
+    name: str | None = None
+
+
+DIRECTIVE_KINDS = ("incdirs", "defines", "libs")
+
+
+@dataclass
+class FileListSource:
+    source: str
+    kind: str
+    priority: int
+    counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys((*GROUPS, *DIRECTIVE_KINDS), 0))
+
+
+@dataclass(frozen=True)
+class FileDirective:
+    group: str
+    value: str
+    source: str
+    priority: int
 
 
 @dataclass
@@ -58,6 +80,8 @@ class FileList:
     entries: list[FileEntry]
     # -v / -y / +libext+：M1 只记录不展开，每项是一条完整的 .f 写法，如 "-v lib.v"
     libs: dict[str, list[str]] = field(default_factory=dict)
+    sources: list[FileListSource] = field(default_factory=list)
+    directives: dict[str, list[FileDirective]] = field(default_factory=dict)
 
     @property
     def files(self) -> list[str]:
@@ -211,6 +235,34 @@ def collect_files(root: Path, spec: dict | list) -> FileList:
     return collector.finalize()
 
 
+def load_rootdir_filelists(
+    root: Path, rootdirs: Mapping[str, RootDirConfig]
+) -> list[ProjectFilelist]:
+    """Load named filelists by effective priority and append the optional project filelist."""
+    project_root = root.resolve()
+    filelists = []
+    for name, config in rootdirs.items():
+        directory = resolve_rootdir_path(root, config.path, f"rootdirs.{name}.path")
+        filelist = directory / FILELIST_NAME
+        if not directory.is_dir() or not filelist.is_file():
+            raise ConfigError(
+                f"rootdir {name!r} is missing its directory or {FILELIST_NAME}: {filelist}",
+                code="FILES_MISSING",
+                file=filelist,
+            )
+        if not filelist.resolve().is_relative_to(directory):
+            raise ConfigError(f"rootdir {name!r}: {filelist} resolves outside {directory}")
+        meta = load_filelist_meta(directory)
+        if config.priority is not None:
+            meta = LoadedFilelist(meta.spec, config.priority, meta.depends, meta.path)
+        rel_dir = directory.relative_to(project_root).as_posix()
+        filelists.append(ProjectFilelist(rel_dir, directory, meta, name))
+    filelists.sort(key=lambda entry: entry.meta.priority)
+    if (root / FILELIST_NAME).is_file() and all(entry.rel_dir != "." for entry in filelists):
+        filelists.append(ProjectFilelist(".", root, load_filelist_meta(root)))
+    return filelists
+
+
 class _Collector:
     def __init__(self, root: Path) -> None:
         self.root = Path(os.path.normpath(root.absolute()))
@@ -221,9 +273,12 @@ class _Collector:
             defines={g: [] for g in GROUPS},
             entries=[],
             libs={g: [] for g in GROUPS},
+            directives={kind: [] for kind in DIRECTIVE_KINDS},
         )
         self.seen: set[str] = set()
         self.missing: list[str] = []
+        self.root_file_owners: dict[Path, str] = {}
+        self.seen_root_files: set[Path] = set()
 
     def add_spec(
         self,
@@ -234,8 +289,16 @@ class _Collector:
         allowed_groups: tuple[str, ...] = GROUPS,
         use_base_for_dash_f: bool = False,
         prefer_relative: bool = True,
+        origin: str = FILELIST_NAME,
+        source_kind: str = "project",
+        priority: int = DEFAULT_FILELIST_PRIORITY,
+        rootdir_name: str | None = None,
     ) -> None:
         resolved_base = Path(os.path.normpath(base_dir.absolute()))
+        self.source = FileListSource(origin, source_kind, priority)
+        self.result.sources.append(self.source)
+        self.rootdir_name = rootdir_name
+        self.scope_root = base_dir.resolve() if rootdir_name is not None else None
         for group, entries in _groups(spec).items():
             if group not in allowed_groups:
                 continue
@@ -268,6 +331,9 @@ class _Collector:
         source_prefix: str,
         use_base_for_dash_f: bool,
         prefer_relative: bool,
+        dotf_stack: tuple[Path, ...] = (),
+        tokens: list[str] | None = None,
+        entry_source: str | None = None,
     ) -> None:
         if not isinstance(entry, str) or not entry.strip():
             raise ConfigError(
@@ -275,7 +341,8 @@ class _Collector:
                 code="CFG_INVALID",
             )
         try:
-            tokens = shlex.split(entry)
+            if tokens is None:
+                tokens = shlex.split(entry)
         except ValueError as exc:
             raise ConfigError(f"FILES[{group!r}]: cannot parse {entry!r}: {exc}") from None
         i = 0
@@ -287,11 +354,19 @@ class _Collector:
                         f"FILES[{group!r}]: option {token} in {entry!r} needs an argument"
                     )
                 raw_arg = tokens[i + 1]
-                arg = join_base(base_dir, raw_arg)
+                arg = self._join(base_dir, raw_arg)
                 i += 2
                 arg_is_rel = prefer_relative and not os.path.isabs(raw_arg) and "$" not in raw_arg
                 if token in ("-v", "-y"):
+                    if token == "-v" and self.scope_root is not None:
+                        key = self._checked_path(arg)
+                        if key.is_file():
+                            self._claim_root_file(key)
                     self._lib(group, f"{token} {self._norm(arg, prefer_relative=arg_is_rel)[0]}")
+                elif self.scope_root is not None:
+                    self._rootdir_dotf(
+                        group, entry, Path(arg), token == "-F", source_prefix, dotf_stack
+                    )
                 else:
                     self._dotf(
                         group,
@@ -310,15 +385,46 @@ class _Collector:
             elif token.startswith(("-", "+")):
                 raise ConfigError(f"FILES[{group!r}]: unsupported option {token!r} in {entry!r}")
             else:
-                src = f"{source_prefix}{entry}"
+                src = entry_source or f"{source_prefix}{entry}"
                 self._path(
                     group,
                     token,
                     source=src,
-                    label=f"{group}: {src}",
+                    label=f"{group}: {token} (from {src})" if entry_source else f"{group}: {src}",
                     base=base_dir,
                     prefer_relative=prefer_relative,
                 )
+
+    def _rootdir_dotf(
+        self,
+        group: str,
+        entry: str,
+        path: Path,
+        relative_to_dotf: bool,
+        source_prefix: str,
+        stack: tuple[Path, ...],
+    ) -> None:
+        key = self._checked_path(str(path))
+        if key in stack:
+            chain = " -> ".join(str(item) for item in (*stack, key))
+            raise ConfigError(f"cyclic .f include: {chain}")
+        if len(stack) >= MAX_DEPTH:
+            raise ConfigError(f".f files nested deeper than {MAX_DEPTH} levels at {path}")
+        if not key.is_file():
+            self.missing.append(f"{group}: {source_prefix}{entry} (.f file not found: {path})")
+            return
+        assert self.scope_root is not None
+        self._entry(
+            group,
+            entry,
+            base_dir=path.parent if relative_to_dotf else self.scope_root,
+            source_prefix=source_prefix,
+            use_base_for_dash_f=True,
+            prefer_relative=True,
+            dotf_stack=(*stack, key),
+            tokens=_tokens(key),
+            entry_source=f"{source_prefix}{self._norm(str(path))[0]}",
+        )
 
     def _dotf(
         self,
@@ -385,17 +491,52 @@ class _Collector:
                 use_rel = prefer_relative and (
                     base is None or (not os.path.isabs(item) and "$" not in item)
                 )
-                path = join_base(base, item) if base is not None else item
+                path = self._join(base, item) if base is not None else item
                 norm_inc = self._norm(path, prefer_relative=use_rel)[0]
-                _append_unique(self.result.incdirs[group], norm_inc)
+                self._directive("incdirs", group, norm_inc)
         elif token.startswith("+define+"):
             for item in filter(None, token.removeprefix("+define+").split("+")):
-                _append_unique(self.result.defines[group], item)
+                self._directive("defines", group, item)
         else:
             self._lib(group, token)
 
     def _lib(self, group: str, item: str) -> None:
-        _append_unique(self.result.libs[group], item)
+        self._directive("libs", group, item)
+
+    def _directive(self, kind: str, group: str, value: str) -> None:
+        values = getattr(self.result, kind)[group]
+        if value not in values:
+            values.append(value)
+            self.source.counts[kind] += 1
+            self.result.directives[kind].append(
+                FileDirective(group, value, self._source_label(), self.source.priority)
+            )
+
+    def _source_label(self) -> str:
+        return self.source.kind if self.rootdir_name is not None else self.source.source
+
+    def _join(self, base: Path, token: str) -> str:
+        return str(base / token) if self.scope_root is not None else join_base(base, token)
+
+    def _checked_path(self, raw: str) -> Path:
+        assert self.scope_root is not None
+        if "$" in raw or "\x00" in raw:
+            raise ConfigError(f"rootdir {self.rootdir_name!r}: expected a literal path: {raw!r}")
+        try:
+            resolved = (self.scope_root / raw).resolve()
+        except (OSError, RuntimeError) as exc:
+            raise ConfigError(f"rootdir {self.rootdir_name!r}: cannot resolve {raw!r}: {exc}") from None
+        if not resolved.is_relative_to(self.scope_root):
+            raise ConfigError(
+                f"rootdir {self.rootdir_name!r}: {raw!r} resolves outside {self.scope_root}: {resolved}"
+            )
+        return resolved
+
+    def _claim_root_file(self, path: Path) -> None:
+        assert self.rootdir_name is not None
+        owner = self.root_file_owners.setdefault(path, self.rootdir_name)
+        if owner != self.rootdir_name:
+            raise ConfigError(f"rootdirs {owner!r} and {self.rootdir_name!r} both list {path}")
 
     def _path(
         self,
@@ -409,10 +550,19 @@ class _Collector:
         prefer_relative: bool = False,
     ) -> None:
         if "$" in token:
+            if self.scope_root is not None:
+                self._checked_path(token)
             # 环境变量原样保留，由 B 上的仿真器展开；A 无法检查是否存在
             self._add(group, token, source, outside=False)
             return
         if _MAGIC_RE.search(token):
+            if self.scope_root is not None:
+                prefix = []
+                for part in Path(token).parts:
+                    if _MAGIC_RE.search(part):
+                        break
+                    prefix.append(part)
+                self._checked_path(str((base or self.scope_root).joinpath(*prefix)))
             if base is not None and not os.path.isabs(token):
                 pattern = os.path.join(glob.escape(str(base)), token)
             else:
@@ -426,7 +576,7 @@ class _Collector:
             for path, outside in sorted(self._norm(h, prefer_relative=use_rel) for h in hits):
                 self._add(group, path, source, outside=outside)
             return
-        full = join_base(base, token) if base is not None else token
+        full = self._join(base, token) if base is not None else token
         if written_absolute is None:
             written_absolute = os.path.isabs(token)
         use_rel = prefer_relative and not written_absolute
@@ -438,11 +588,20 @@ class _Collector:
         self._add(group, path, source, outside=outside)
 
     def _add(self, group: str, path: str, source: str, *, outside: bool) -> None:
+        if self.scope_root is not None:
+            key = self.resolved_root / path
+            self._claim_root_file(key)
+            if key in self.seen_root_files:
+                return
+            self.seen_root_files.add(key)
         if path in self.seen:
             return  # 同一文件只保留第一次（连同第一次的 source）
         self.seen.add(path)
         self.result.groups[group].append(path)
-        self.result.entries.append(FileEntry(path, group, source, outside))
+        self.source.counts[group] += 1
+        self.result.entries.append(
+            FileEntry(path, group, source, outside, self.source.priority, self._source_label())
+        )
 
     def _relpath_from_root(self, path: Path) -> str:
         rel_raw = os.path.relpath(str(path), str(self.root))
@@ -458,6 +617,8 @@ class _Collector:
 
     def _norm(self, raw: str, *, prefer_relative: bool = False) -> tuple[str, bool]:
         """Return (path, outside_root): in-root and relative parent paths stay POSIX-relative."""
+        if self.scope_root is not None:
+            return self._checked_path(raw).relative_to(self.resolved_root).as_posix(), False
         if "$" in raw:
             return raw, False
         path = Path(os.path.normpath(raw if os.path.isabs(raw) else self.root / raw))
@@ -498,8 +659,3 @@ def _groups(spec: object) -> dict[str, list]:
             )
         out[group] = list(entries)
     return out
-
-
-def _append_unique(items: list[str], value: str) -> None:
-    if value not in items:
-        items.append(value)

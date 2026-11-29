@@ -1126,6 +1126,21 @@ def format_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
     return "\n\n".join(records)
 
 
+def compact_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> None:
+    """Render one aligned line per row, including when stdout is a terminal."""
+    if _state.json_mode or _state.quiet:
+        return
+    cells = [headers, *rows]
+    widths = [max(map(len, column)) for column in zip(*cells, strict=True)]
+    for row in cells:
+        print(
+            "  ".join(
+                f"{cell:<{width}}" for cell, width in zip(row, widths, strict=True)
+            ).rstrip()
+        )
+    print()
+
+
 def _print_rich_kv_table(
     con: Any,
     headers: Sequence[str],

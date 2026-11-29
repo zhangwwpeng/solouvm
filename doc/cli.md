@@ -132,7 +132,9 @@ solouvm [全局参数] <命令> [命令参数]
 
 ### `solouvm files`
 
-列出最终文件清单：分组、顺序、每个文件来自哪个条目或哪个 `.f`；项目根之外的路径单独标出（F-10）。
+先按来源列出优先级和各组文件、指令的数量，再逐行显示文件的分组、路径、来源、优先级和备注。需要在执行端提供相同绝对路径的外部文件标记为 `[OUTSIDE ROOT]`。
+
+默认仅汇总指令数量。可组合使用 `--incdirs`、`--defines`、`--libs` 展开对应指令及其来源。`--json` 始终提供 `sources`、`entries`、`incdirs`、`defines`、`libs` 和 `totals`。`--limit` 限制文件明细行数，`--limit 0` 显示全部文件。
 
 ### `solouvm validate`
 

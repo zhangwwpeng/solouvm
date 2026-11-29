@@ -49,6 +49,58 @@ def raises(code: str, func, *args, **kwargs) -> ConfigError:
     return info.value
 
 
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ('CFG["rootdirs"] = []', "rootdirs"),
+        ('CFG["rootdirs"] = {"bad-name": "rtl"}', "rootdirs name"),
+        ('CFG["rootdirs"] = {"rtl": {"priority": 1}}', "rootdirs.rtl.path"),
+        ('CFG["rootdirs"] = {"rtl": {"path": "rtl", "priority": True}}', "rootdirs.rtl.priority"),
+        ('CFG["rootdirs"] = {"rtl": "$RTL"}', "literal directory path"),
+        ('CFG["rootdirs"] = {"rtl": "../rtl"}', "outside project root"),
+        ('CFG["rootdirs"] = {"rtl": "rtl"}; CFG["filelist_dirs"] = ["rtl"]', "mutually exclusive"),
+        ('CFG["rootdirs"] = {"rtl": "rtl"}; CFG["packages"] = {"rtl": {"path": "pkg"}}', "conflicts"),
+    ],
+)
+def test_rootdirs_invalid_config(project: Path, extra: str, message: str) -> None:
+    conf(project, MINIMAL + extra + "\n")
+    error = raises("CFG_INVALID", load_config, project)
+    assert message in error.message
+
+
+def test_rootdirs_absolute_and_symlink_paths(project: Path, tmp_path: Path) -> None:
+    assert load_config(project).rootdirs == {}
+    inside = project / "rtl"
+    conf(project, MINIMAL + f'CFG["rootdirs"] = {{"rtl": {str(inside)!r}}}\n')
+    assert load_config(project).rootdirs["rtl"].path == str(inside)
+    outside = tmp_path / "external"
+    outside.mkdir()
+    inside.symlink_to(outside, target_is_directory=True)
+    error = raises("CFG_INVALID", load_config, project)
+    assert "outside project root" in error.message
+    assert "inside the project" in error.hint
+
+
+def test_rootdirs_local_merges_shorthand_and_mapping_by_name(project: Path) -> None:
+    conf(
+        project,
+        MINIMAL + 'CFG["rootdirs"] = {"rtl": "rtl", "dv": {"path": "dv", "priority": 20}}\n',
+    )
+    write(
+        project / "solouvm.local.py",
+        'LOCAL = {"rootdirs": {"dv": "local/dv", "rtl": {"priority": 5}, "extras": "extras"}}\n',
+    )
+    config = load_config(project)
+    assert list(config.rootdirs) == ["rtl", "dv", "extras"]
+    assert [(item.path, item.priority) for item in config.rootdirs.values()] == [
+        ("rtl", 5), ("local/dv", 20), ("extras", None),
+    ]
+    assert config.sources["rootdirs.rtl.path"] == "conf"
+    assert config.sources["rootdirs.rtl.priority"] == "local"
+    assert config.sources["rootdirs.dv.path"] == "local"
+    assert config.sources["rootdirs.dv.priority"] == "conf"
+
+
 # ---------------------------------------------------------------- 查找
 
 

@@ -17,6 +17,7 @@ from solouvm.backends.base import Backend
 from solouvm.check import format_check_result, run_check
 from solouvm.cli_parser import Handler, build_parser
 from solouvm.collect import collect_cases
+from solouvm.collect.files import DIRECTIVE_KINDS, GROUPS
 from solouvm.completion import generate_completion
 from solouvm.config import Config, find_config, load_config
 from solouvm.cov import cov_merge, cov_report
@@ -270,30 +271,61 @@ def _cmd_config(args: argparse.Namespace) -> int:
 def _cmd_files(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
     flist = collect_project_files(config, auto_fetch=False)
-    rows = [
-        [e.group, e.path + (" [OUTSIDE ROOT]" if e.outside_root else ""), e.source]
-        for e in flist.entries
-    ]
+    group_order = {group: index for index, group in enumerate(GROUPS)}
+    entries = sorted(flist.entries, key=lambda entry: group_order[entry.group])
     shown, trunc = output.truncate_items(
-        flist.entries, _limit(args), more="solouvm files --limit 0"
+        entries, _limit(args), more="solouvm files --limit 0"
     )
-    if ui.is_json_mode():
-        data = {
-            "entries": [
-                {
-                    "group": e.group,
-                    "path": e.path,
-                    "source": e.source,
-                    "outside_root": e.outside_root,
-                }
-                for e in shown
-            ],
-            "total": len(flist.entries),
+    entry_data = [
+        {
+            "group": entry.group,
+            "path": entry.path,
+            "source": entry.source if entry.origin.startswith("pkg:") else entry.origin,
+            "priority": entry.priority,
+            "outside_root": entry.outside_root,
         }
+        for entry in shown
+    ]
+    sources = [
+        {**source.counts, "source": source.source, "kind": source.kind, "priority": source.priority}
+        for source in flist.sources
+    ]
+    directives = {
+        kind: [asdict(item) for item in flist.directives[kind]]
+        for kind in DIRECTIVE_KINDS
+    }
+    totals = {
+        "files": len(entries),
+        **{group: len(flist.groups[group]) for group in GROUPS},
+        **{kind: len(items) for kind, items in directives.items()},
+    }
+    if ui.is_json_mode():
+        data = {"entries": entry_data, "sources": sources, "total": len(entries),
+                **directives, "totals": totals}
         output.emit_json("files", data, truncated=trunc)
         return 0
-    ui.table(["GROUP", "PATH", "SOURCE"], rows, limit=_limit(args))
-    ui.summary(f"{len(flist.entries)} files")
+
+    summary_columns = ("priority", "source", "kind", *GROUPS, *DIRECTIVE_KINDS)
+    ui.compact_table(
+        ["PRIORITY", "SOURCE", "KIND", "RTL", "TB", "TOP", "INCDIR", "DEFINE", "LIB"],
+        [[str(source[key]) for key in summary_columns] for source in sources],
+    )
+    ui.compact_table(
+        ["GROUP", "PATH", "SOURCE", "PRIORITY", "NOTE"],
+        [[row["group"], row["path"], row["source"], str(row["priority"]),
+          "[OUTSIDE ROOT]" if row["outside_root"] else "—"] for row in entry_data],
+    )
+    if trunc:
+        ui.info(f"{trunc['omitted']} more files (solouvm files --limit 0)")
+    for kind in DIRECTIVE_KINDS:
+        ui.raw(f"{kind.upper()}  {totals[kind]}", respect_quiet=True)
+        if getattr(args, kind, False) and directives[kind]:
+            ui.compact_table(
+                ["GROUP", "VALUE", "SOURCE", "PRIORITY"],
+                [[row["group"], row["value"], row["source"], str(row["priority"])]
+                 for row in directives[kind]],
+            )
+    ui.summary(f"{len(entries)} files")
     return 0
 
 

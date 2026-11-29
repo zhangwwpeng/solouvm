@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -14,9 +15,10 @@ from solouvm.collect import (
     load_project_filelists,
     parse_dotf,
 )
+from solouvm.collect.files import ProjectFilelist, load_filelist_meta
 from solouvm.config.load import load_config
 from solouvm.errors import ConfigError
-from solouvm.packages import collect_project_files
+from solouvm.packages import collect_from_resolved, collect_project_files
 
 
 def touch(root: Path, *names: str) -> None:
@@ -428,3 +430,155 @@ def test_filelist_dirs_sibling_rtl_discovery_and_cli_e2e(
     (repo / "empty_rtl").mkdir()
     err_fl = raises("FILES_MISSING", load_project_filelists, dv_dir, ["../empty_rtl"])
     assert "filelist.py" in err_fl.message
+
+
+def test_rootdirs_collect_generate_and_display(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", '
+        '"packages": {"vip": {"path": "vip"}}, '
+        '"rootdirs": {"fast": {"path": "fast", "priority": 10}, "slow": "slow"}}\n',
+    )
+    write(root / "vip/filelist.py", 'PRIORITY = 500\nFILES = ["vip.sv"]\n')
+    write(
+        root / "fast/filelist.py",
+        'PRIORITY = 200\nDEPENDS = ["vip"]\n'
+        'FILES = {"rtl": ["-F lists/start.f", "fast.sv", "alias.sv"], "tb": ["agent.sv"]}\n',
+    )
+    write(root / "fast/lists/start.f", "local.sv\n-F empty.f\n-f nested.f\n")
+    write(root / "fast/lists/empty.f", "")
+    write(root / "fast/lists/nested.f", "fast.sv\n+incdir+inc\n+define+FAST=1\n-v cells.v\n")
+    write(root / "slow/filelist.py", 'DEPENDS = ["fast"]\nFILES = ["slow.sv"]\n')
+    write(root / "filelist.py", 'PRIORITY = 1\nFILES = {"rtl": ["host.sv"], "top": ["top.sv"]}\n')
+    write(root / "case.py", 'from solouvm import Case\nCASES = [Case(name="smoke")]\n')
+    touch(
+        root, "vip/vip.sv", "fast/fast.sv", "fast/lists/local.sv", "fast/inc/header.svh",
+        "fast/cells.v", "fast/agent.sv", "slow/slow.sv", "host.sv", "top.sv",
+    )
+    (root / "fast/alias.sv").symlink_to("fast.sv")
+    expected = [
+        "vip/vip.sv", "fast/lists/local.sv", "fast/fast.sv", "slow/slow.sv", "host.sv",
+        "fast/agent.sv", "top.sv",
+    ]
+    flist = collect_project_files(load_config(root))
+    assert flist.files == expected
+    assert flist.incdirs["rtl"] == ["fast/inc"]
+    assert flist.defines["rtl"] == ["FAST=1"]
+    assert flist.libs["rtl"] == ["-v fast/cells.v"]
+
+    assert main(["-c", str(root), "gen"]) == 0
+    capsys.readouterr()
+    generated = (root / ".solouvm/gen/filelist.f").read_text().splitlines()
+    assert [line for line in generated if line in expected] == expected
+    builds = list((root / ".solouvm/build/default/fake").glob("*/filelist.f"))
+    assert len(builds) == 1
+    assert [line for line in builds[0].read_text().splitlines() if line.endswith(".sv")] == [
+        f"../../../../../{path}" for path in expected
+    ]
+
+    assert main(["-c", str(root), "files"]) == 0
+    text = capsys.readouterr().out
+    assert any("PRIORITY" in line and "KIND" in line for line in text.splitlines())
+    assert any("GROUP" in line and "PATH" in line and "SOURCE" in line for line in text.splitlines())
+    assert "FAST=1" not in text
+    assert main(["-c", str(root), "files", "--incdirs", "--defines", "--libs"]) == 0
+    expanded = capsys.readouterr().out
+    assert all(value in expanded for value in ("fast/inc", "FAST=1", "-v fast/cells.v"))
+    assert main(["-c", str(root), "files", "--json", "--limit", "2"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    data = payload["data"]
+    assert [(row["kind"], row["priority"], row["rtl"]) for row in data["sources"]] == [
+        ("package", 500, 1), ("rootdir:fast", 10, 2), ("rootdir:slow", 100, 1), ("project", 1, 1)
+    ]
+    assert data["entries"][1] == {
+        "group": "rtl", "path": "fast/lists/local.sv", "source": "rootdir:fast",
+        "priority": 10, "outside_root": False,
+    }
+    assert payload["truncated"]["omitted"] == 5
+    assert data["totals"] == {"files": 7, "rtl": 5, "tb": 1, "top": 1, "incdirs": 1, "defines": 1, "libs": 1}
+    assert all(data[kind][0]["source"] == "rootdir:fast" for kind in ("incdirs", "defines", "libs"))
+
+
+@pytest.mark.parametrize("entry", [
+    "../outside.sv", "linked.sv", "linked_dir/*.sv", "+incdir+../inc", "-v ../outside.sv",
+    "-y ../inc", "-F ../outside.f", "-f nested.f", "../*.sv", "$SHARED/rtl.sv",
+    "linked_dir/../outside.sv",
+])
+def test_rootdir_entries_cannot_escape(root: Path, entry: str) -> None:
+    write(root / "solouvm.conf.py",
+          'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb", "rootdirs": {"rtl": "rtl"}}\n')
+    write(root / "rtl/filelist.py", f"FILES = {[entry]!r}\n")
+    write(root / "rtl/nested.f", "-F nested/first.f\n")
+    write(root / "rtl/nested/first.f", "-F ../../outside.f\n")
+    write(root / "outside.f", "")
+    touch(root, "outside.sv", "inc/shared.sv")
+    (root / "rtl/linked.sv").symlink_to("../outside.sv")
+    (root / "rtl/linked_dir").symlink_to("../inc", target_is_directory=True)
+    error = raises("CFG_INVALID", collect_project_files, load_config(root))
+    assert "rootdir 'rtl'" in error.message
+
+
+def test_rootdirs_missing_overlap_and_dependency_order(root: Path) -> None:
+    config_path = write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb", '
+        '"rootdirs": {"outer": "outer", "inner": {"path": "outer/inner", "priority": 5}}}\n',
+    )
+    cfg = load_config(config_path)
+    missing_dir = raises("FILES_MISSING", collect_project_files, cfg)
+    assert "outer" in missing_dir.message and str(root.resolve() / "outer") in missing_dir.message
+    write(root / "outer/filelist.py", "FILES = ['inner/dut.sv']\n")
+    touch(root, "outer/inner/dut.sv")
+    missing_filelist = raises("FILES_MISSING", collect_project_files, cfg)
+    assert "'inner'" in missing_filelist.message and "outer/inner/filelist.py" in missing_filelist.message
+    write(root / "outer/inner/filelist.py", "FILES = ['dut.sv']\n")
+    overlap = raises("CFG_INVALID", collect_project_files, cfg)
+    assert all(token in overlap.message for token in ("'outer'", "'inner'", str(root.resolve() / "outer/inner/dut.sv")))
+
+    write(root / "outer/inner/filelist.py", "DEPENDS = ['outer']\nFILES = []\n")
+    bad_priority = raises("CFG_INVALID", collect_project_files, cfg)
+    assert "sorts before" in bad_priority.message
+    write(root / "outer/filelist.py", "DEPENDS = ['inner']\nFILES = []\n")
+    write(root / "outer/inner/filelist.py", "FILES = []\n")
+    forward = raises("CFG_INVALID", collect_project_files, cfg)
+    assert "earlier declared" in forward.message
+
+
+def test_single_root_files_summary(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb"}\n',
+    )
+    write(root / "filelist.py", 'PRIORITY = 25\nFILES = ["+incdir+headers", "dut.sv"]\n')
+    touch(root, "dut.sv", "headers/dut.svh")
+    assert main(["-c", str(root), "files"]) == 0
+    lines = [line.split() for line in capsys.readouterr().out.splitlines()]
+    assert ["PRIORITY", "SOURCE", "KIND", "RTL", "TB", "TOP", "INCDIR", "DEFINE", "LIB"] in lines
+    assert ["25", "filelist.py", "project", "1", "0", "0", "1", "0", "0"] in lines
+    assert ["rtl", "dut.sv", "filelist.py", "25", "—"] in lines
+    assert ["INCDIRS", "1"] in lines
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_files_options_in_completion(shell: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["completion", shell]) == 0
+    completion = capsys.readouterr().out
+    assert all(flag in completion for flag in ("--incdirs", "--defines", "--libs"))
+
+
+def test_rootdir_collect_with_symlink_base(root: Path) -> None:
+    write(root / "rtl/filelist.py", 'FILES = ["dut.sv"]\n')
+    touch(root, "rtl/dut.sv")
+    alias = root / "alias"
+    alias.symlink_to("rtl", target_is_directory=True)
+    filelist = ProjectFilelist("alias", alias, load_filelist_meta(alias), name="rtl")
+    assert collect_from_resolved(root, [], [filelist]).files == ["rtl/dut.sv"]
+
+
+def test_rootdir_reports_missing_nested_dotf_entry(root: Path) -> None:
+    write(root / "rtl/filelist.py", 'FILES = ["-F top.f"]\n')
+    write(root / "rtl/top.f", "-F nested/inner.f\n")
+    write(root / "rtl/nested/inner.f", "missing.sv\n")
+    filelist = ProjectFilelist("rtl", root / "rtl", load_filelist_meta(root / "rtl"), name="rtl")
+    err = raises("FILES_MISSING", collect_from_resolved, root, [], [filelist])
+    assert "rtl: missing.sv (from rtl/filelist.py:rtl/nested/inner.f)" in err.message
