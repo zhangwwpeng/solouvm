@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import textwrap
 from pathlib import Path
@@ -46,6 +47,36 @@ def test_validate_initialized_project_clean(tmp_path: Path) -> None:
     assert report.errors == []
     assert report.warnings == []
     assert report.format_text().endswith("0 errors, 0 warnings")
+
+
+def test_validate_and_doctor_missing_nondefault_package(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _minimal_project(tmp_path / "proj")
+    _write(root / "solouvm.conf.py", """
+        CFG = {
+            "top": "tb_top", "default_simulator": "plain",
+            "simulators": [
+                {"name": "plain", "builtin": "fake"},
+                {"name": "extra", "builtin": "fake", "packages": {"vip": {"git": "../missing"}}},
+            ],
+        }
+    """)
+    assert main(["-c", str(root), "validate"]) == 0
+    text = capsys.readouterr().out
+    assert "warning: [sim=extra] package 'vip'" in text
+    assert "solouvm pkg sync --sim extra" in text
+    assert main(["-c", str(root), "validate", "--sim", "extra"]) == 2
+    assert "error: [sim=extra] package 'vip'" in capsys.readouterr().out
+
+    for args, code in [([], 0), (["--sim", "extra"], 2)]:
+        assert main(["-c", str(root), "--json", "doctor", *args]) == code
+        checks = json.loads(capsys.readouterr().out)["data"]["checks"]
+        package_dirs = next(check for check in checks if check["name"] == "[sim=extra] package_dirs")
+        assert package_dirs["ok"] is False
+        assert package_dirs["required"] is bool(args)
+        assert "solouvm pkg sync --sim extra" in package_dirs["hint"]
+    assert not (root / ".solouvm/packages").exists()
 
 
 def test_validate_and_doctor_rootdirs_only(

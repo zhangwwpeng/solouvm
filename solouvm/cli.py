@@ -64,7 +64,7 @@ from solouvm.packages import (
     sync_packages,
     update_packages,
 )
-from solouvm.plan import Plan, build_plan, read_plan
+from solouvm.plan import Plan, build_plan, check_plan_packages, read_plan
 from solouvm.providers import Provider, get_provider
 from solouvm.report import render_report, write_reports
 from solouvm.report.json import compare_results, read_results_json
@@ -96,7 +96,7 @@ def _load_project(args: argparse.Namespace) -> Config:
     cli_overrides: dict[str, object] = {}
     if getattr(args, "provider", None):
         cli_overrides["provider"] = args.provider
-    config = load_config(conf_path, cli=cli_overrides or None)
+    config = load_config(conf_path, cli=cli_overrides or None, materialize=False)
     if args.verbose >= 2:
         ui.set_log_file(Path(config.root) / ".solouvm" / "solouvm.log")
     return config
@@ -144,6 +144,7 @@ def _select_command(args: argparse.Namespace, config: Config) -> None:
         profile = config.select_simulator(plan.simulator)
         if profile.builtin != plan.sim_builtin:
             raise ConfigError(f"run {actual}: simulator {plan.simulator} has been rebound to a different built-in family")
+        check_plan_packages(config, plan)
         runtime.bind(profile)
         return
     runtime.bind(config.select_simulator(requested or config.default_simulator))
@@ -159,6 +160,9 @@ def _latest_sim_run(config: Config, simulator: str) -> str:
 def _report_payload(config: Config, run_id: str, plan: Plan | None = None) -> dict:
     directory = run_dir(config.root, run_id)
     plan = plan or read_plan(directory / "plan.json")
+    if plan.packages is not None and plan.simulator in config.simulators:
+        view = config if plan.simulator == config.active_simulator else config.for_simulator(plan.simulator)
+        check_plan_packages(view, plan)
     payload = read_results_json(directory / "results.json")
     if not plan.legacy and payload.get("simulator") != plan.simulator:
         raise RecordError(f"run {run_id}: plan and results disagree on simulator")
@@ -221,7 +225,11 @@ def _resolve_run_provider(
     args: argparse.Namespace,
     actual_run: str,
 ) -> tuple[Provider, Plan]:
-    plan = getattr(args, "historical_plan", None) or read_plan(run_dir(config.root, actual_run) / "plan.json")
+    plan = getattr(args, "historical_plan", None)
+    if plan is None:
+        plan = read_plan(run_dir(config.root, actual_run) / "plan.json")
+        if plan.packages is not None and plan.simulator in config.simulators:
+            check_plan_packages(config.for_simulator(plan.simulator), plan)
     if getattr(args, "provider", None):
         return default_provider, plan
     if plan.provider and plan.provider != default_provider.name:
@@ -339,9 +347,12 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         config = args.project_config
         report = ValidationReport(issues=[])
         for name in ([args.sim] if args.sim else config.simulators):
-            variant = replace(config, active_simulator=name)
+            variant = config if name == config.active_simulator else config.for_simulator(name)
             with runtime.use_simulator(variant.profile):
-                checked = validate_project(config.root, config=variant)
+                checked = validate_project(
+                    config.root, config=variant,
+                    warn_missing_packages=args.sim is None and name != config.default_simulator,
+                )
             report.issues.extend(replace(issue, message=f"[sim={name}] {issue.message}") for issue in checked.issues)
     exit_code = 0 if report.ok else 2
     if ui.is_json_mode():
@@ -428,7 +439,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     config = args.project_config
     checks = []
     for name in ([args.sim] if args.sim else config.simulators):
-        variant = replace(config, active_simulator=name)
+        variant = config if name == config.active_simulator else config.for_simulator(name)
         required = args.sim is not None or name == config.default_simulator
         with runtime.use_simulator(variant.profile):
             probe, _ = run_doctor(variant, get_provider(variant))
@@ -566,9 +577,16 @@ def _plan_for_exec(config: Config, provider: Provider, args: argparse.Namespace)
     return plan
 
 
-def _cmd_gen(args: argparse.Namespace) -> int:
+def _collect_execution_files(args: argparse.Namespace, *, auto_fetch: bool = True):
     config, provider = _load_ctx(args)
-    flist = collect_project_files(config)
+    files = collect_project_files(config, auto_fetch=auto_fetch)
+    config = config.refresh_package_commits()
+    args.project_config = config
+    return config, provider, files
+
+
+def _cmd_gen(args: argparse.Namespace) -> int:
+    config, provider, flist = _collect_execution_files(args)
     plan = _plan_for_exec(config, provider, args)
     res = pipeline.gen(
         config=config,
@@ -587,8 +605,7 @@ def _cmd_gen(args: argparse.Namespace) -> int:
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
-    config, provider = _load_ctx(args)
-    flist = collect_project_files(config, auto_fetch=not args.dry_run)
+    config, provider, flist = _collect_execution_files(args, auto_fetch=not args.dry_run)
     plan = _plan_for_exec(config, provider, args)
     res = pipeline.build(
         config=config,
@@ -618,10 +635,9 @@ def _run_or_regress(args: argparse.Namespace, *, require_selector: bool) -> int:
             code="CFG_INVALID",
             hint="pass --case NAME or use 'solouvm regress'",
         )
-    config, provider = _load_ctx(args)
     budget_s = _parse_budget_arg(getattr(args, "budget", None))
     max_fail = _validate_max_fail(getattr(args, "max_fail", None))
-    flist = collect_project_files(config, auto_fetch=not args.dry_run)
+    config, provider, flist = _collect_execution_files(args, auto_fetch=not args.dry_run)
     plan = _plan_for_exec(config, provider, args)
     _results, payload, code = pipeline.run_regression(
         config=config,
@@ -689,8 +705,7 @@ def _cmd_rerun(args: argparse.Namespace) -> int:
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
-    config, provider = _load_ctx(args)
-    flist = collect_project_files(config)
+    config, provider, flist = _collect_execution_files(args)
     res, code = run_check(
         config=config,
         files=flist,
@@ -1450,8 +1465,8 @@ def _cmd_completion(args: argparse.Namespace) -> int:
 
 
 def _cmd_pkg_list(args: argparse.Namespace) -> int:
-    config, _ = _load_ctx(args)
-    items = list_packages(config)
+    config = args.project_config
+    items = list_packages(config, all_simulators=args.all)
     shown, trunc = output.truncate_items(items, _limit(args), more="solouvm pkg list --limit 0")
     if ui.is_json_mode():
         output.emit_json(
@@ -1475,10 +1490,11 @@ def _cmd_pkg_list(args: argparse.Namespace) -> int:
             str(item["priority"]),
             str(item["commit"] or item["ref"] or "-"),
             ",".join(item["depends"]) or "-",
+            ",".join(item["simulators"]) or "-",
         ]
         for item in shown
     ]
-    ui.table(["NAME", "KIND", "STATUS", "PRIORITY", "REF/COMMIT", "DEPENDS"], rows, limit=0)
+    ui.table(["NAME", "KIND", "STATUS", "PRIORITY", "REF/COMMIT", "DEPENDS", "SIMULATORS"], rows, limit=0)
     if trunc:
         ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
     ui.summary(f"{len(items)} package(s)")
@@ -1486,9 +1502,9 @@ def _cmd_pkg_list(args: argparse.Namespace) -> int:
 
 
 def _run_pkg_action(args: argparse.Namespace, *, command: str, fn) -> int:
-    config, _ = _load_ctx(args)
+    config = args.project_config
     names = list(getattr(args, "names", None) or []) or None
-    data = fn(config, names=names)
+    data = fn(config, names=names, all_simulators=args.all)
     if ui.is_json_mode():
         output.emit_json(command, data)
         return 0
@@ -1608,6 +1624,8 @@ def _main(argv: list[str] | None = None) -> int:
     try:
         if len(simulators) > 1:
             raise ConfigError("--sim may only be specified once")
+        if canon.startswith("pkg ") and args.sim is not None and args.all:
+            raise ConfigError("--sim and --all cannot be used together for pkg commands")
         if eff_limit < 0:
             raise ConfigError(f"invalid --limit {eff_limit}: must be >= 0", code="CFG_INVALID")
         if args.version:

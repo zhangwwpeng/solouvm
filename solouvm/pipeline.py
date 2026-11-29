@@ -44,9 +44,9 @@ from solouvm.history import (
 from solouvm.judge import judge_completed_attempt, judge_exit_code, judge_run, write_results
 from solouvm.judge.facts import FactsError, parse_facts
 from solouvm.model import Bug, Case, Facts, Job, Plan, Result
-from solouvm.packages import collect_project_files, package_sync_files
+from solouvm.packages import collect_project_files, package_snapshot, package_sync_files
 from solouvm.paths import build_path
-from solouvm.plan import enforce_job_limit, read_plan, write_plan
+from solouvm.plan import check_plan_packages, enforce_job_limit, read_plan, write_plan
 from solouvm.providers import get_provider
 from solouvm.providers.sync_rsync import RsyncSync
 from solouvm.providers.transport_local import LocalTransport
@@ -82,6 +82,17 @@ def _backend_for(config: Config) -> Backend:
     return config.profile.backend
 
 
+def _refresh_run_options(config: Config, plan: Plan) -> Config:
+    refreshed = config.refresh_package_commits()
+    before = config.run.opts
+    after = refreshed.run.opts
+    if before != after and plan.parent_run is None:
+        for job in plan.jobs:
+            if job.opts[:len(before)] == before:
+                job.opts = [*after, *job.opts[len(before):]]
+    return refreshed
+
+
 def _local_hostnames() -> set[str]:
     try:
         full = socket.gethostname()
@@ -103,6 +114,8 @@ def _preview_gen(
     """Compute build keys and expected push manifest in memory without writing files."""
     root = Path(config.root)
     backend = _backend_for(config)
+    check_plan_packages(config, plan)
+    plan.packages = list(config.packages)
     plan.provider = provider.name
     eff_sim_version: str | None = None
     if backend.family == "fake":
@@ -259,11 +272,14 @@ def gen(
             plan.sim_builtin = config.profile.builtin
         if (plan.simulator, plan.sim_builtin) != (config.active_simulator, config.profile.builtin):
             raise ConfigError(f"run {plan.run_id} is bound to simulator {plan.simulator}")
+        check_plan_packages(config, plan)
+        plan.packages = list(config.packages)
         existing = rpath / "plan.json"
         if existing.is_file():
             previous = read_plan(existing)
             if (previous.simulator, previous.sim_builtin) != (plan.simulator, plan.sim_builtin):
                 raise ConfigError(f"run {plan.run_id} already belongs to another simulator")
+            check_plan_packages(config, previous)
         if not allow_overwrite and rpath.exists():
             has_artifacts = (
                 (rpath / "results.json").exists()
@@ -303,6 +319,7 @@ def gen(
         if key_sim_version is None and type(eff_provider.transport) is not LocalTransport:
             key_sim_version = f"unverified:{plan.run_id}"
 
+        packages = package_snapshot(config)
         used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
         bk = compute_build_keys(
             config=config,
@@ -314,6 +331,7 @@ def gen(
             solouvm_version=solouvm_version,
             provider=eff_provider.name,
             provider_setup=eff_provider.setup,
+            packages_snapshot=packages,
         )
         build_keys = dict(bk.keys)
         if rebuild:
@@ -344,6 +362,7 @@ def gen(
             provider=eff_provider,
             solouvm_version=solouvm_version,
             sim_version=eff_sim_version,
+            packages_snapshot=packages,
         )
         write_env(rpath, env_data)
         update_latest_link(root, plan.run_id)
@@ -1081,6 +1100,8 @@ def build(
     eff_files = (
         files if files is not None else collect_project_files(config, auto_fetch=not dry_run)
     )
+    if files is None:
+        config = _refresh_run_options(config, plan)
     _check_sync_inputs(config, provider, eff_files)
 
     if dry_run:
@@ -2324,6 +2345,8 @@ def run(
     eff_files = (
         files if files is not None else collect_project_files(config, auto_fetch=not dry_run)
     )
+    if files is None:
+        config = _refresh_run_options(config, plan)
     _, _, exit_code = run_regression(
         config=config,
         plan=plan,
@@ -2439,18 +2462,21 @@ def _build_rerun_note_plan(
 
 def _build_rerun_from_run(
     *,
-    root: Path,
+    config: Config,
     provider: Provider,
     new_run_id: str,
     run_id: str | None,
     failed: bool,
     statuses: Sequence[str],
 ) -> Plan:
+    root = Path(config.root)
     actual_base = resolve_run_id(root, run_id)
     base_dir = run_dir(root, actual_base)
     base_plan = read_plan(base_dir / "plan.json")
     if base_plan.legacy:
         raise ConfigError(f"run {actual_base} is a legacy record; regenerate it with the current configuration")
+    if base_plan.simulator == config.active_simulator:
+        check_plan_packages(config, base_plan)
     res_path = base_dir / "results.json"
     if not res_path.is_file():
         raise ConfigError(
@@ -2539,6 +2565,8 @@ def rerun(
     new_run_id = make_run_id(root, reserve=not dry_run)
     try:
         if note_ref is not None:
+            files = collect_project_files(config, auto_fetch=not dry_run)
+            config = config.refresh_package_commits()
             new_plan = _build_rerun_note_plan(
                 config=config,
                 provider=provider,
@@ -2547,17 +2575,21 @@ def rerun(
             )
         else:
             new_plan = _build_rerun_from_run(
-                root=root,
+                config=config,
                 provider=provider,
                 new_run_id=new_run_id,
                 run_id=run_id,
                 failed=failed,
                 statuses=statuses,
             )
+            enforce_job_limit(config, len(new_plan.jobs), force=force)
+            files = collect_project_files(config, auto_fetch=not dry_run)
+            config = config.refresh_package_commits()
         new_plan.simulator = config.active_simulator
         new_plan.sim_builtin = config.profile.builtin
-        enforce_job_limit(config, len(new_plan.jobs), force=force)
-        files = collect_project_files(config, auto_fetch=not dry_run)
+        new_plan.packages = list(config.packages)
+        if note_ref is not None:
+            enforce_job_limit(config, len(new_plan.jobs), force=force)
         results, payload, code = run_regression(
             config=config,
             plan=new_plan,

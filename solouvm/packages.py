@@ -6,9 +6,11 @@ import os
 import shutil
 import subprocess
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from solouvm import runtime
 from solouvm.collect.files import (
     DEFAULT_FILELIST_PRIORITY,
     FILELIST_NAME,
@@ -140,12 +142,12 @@ def _clone_package_repo(pkg_name: str, repo: str, ref: str | None, clone_dir: Pa
     return rev_proc.stdout.strip()
 
 
-def _best_effort_commit(repo_dir: Path) -> str | None:
+def _git_metadata(repo_dir: Path, *args: str) -> str | None:
     if not (repo_dir / ".git").exists():
         return None
     try:
         proc = subprocess.run(
-            ["git", "-C", str(repo_dir), "rev-parse", "--short", "HEAD"],
+            ["git", "--no-optional-locks", "-C", str(repo_dir), *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -156,7 +158,11 @@ def _best_effort_commit(repo_dir: Path) -> str | None:
         return None
     if proc.returncode != 0:
         return None
-    return proc.stdout.strip() or None
+    return proc.stdout.strip()
+
+
+def _best_effort_commit(repo_dir: Path) -> str | None:
+    return _git_metadata(repo_dir, "rev-parse", "--short", "HEAD") or None
 
 
 def _pkg_repo_dir(root: Path, pkg_cfg: PackageConfig) -> Path:
@@ -171,6 +177,40 @@ def _pkg_root_dir(repo_dir: Path, pkg_cfg: PackageConfig) -> Path:
     if pkg_cfg.subdir:
         return repo_dir / pkg_cfg.subdir
     return repo_dir
+
+
+def package_head(root: Path, package: PackageConfig) -> str | None:
+    """Read a fetched package HEAD for A-side configuration placeholders."""
+    if package.git is None:
+        return None
+    head = _git_metadata(_pkg_repo_dir(root, package), "rev-parse", "HEAD")
+    return head[:12] if head else None
+
+
+def package_snapshot(config: Config) -> list[dict[str, object]]:
+    """Snapshot the identity of each package in the selected view without fetching."""
+    result = []
+    for package in config.packages.values():
+        repo = _pkg_repo_dir(config.root, package)
+        commit = _git_metadata(repo, "rev-parse", "HEAD") or None
+        status = _git_metadata(repo, "status", "--porcelain") if commit is not None else None
+        result.append({
+            "name": package.name,
+            "source_kind": "git" if package.git is not None else "path",
+            "source": package.git if package.git is not None else package.path,
+            "ref": package.ref,
+            "subdir": package.subdir,
+            "commit": commit,
+            "dirty": bool(status) if status is not None else None,
+        })
+    return result
+
+
+def missing_package_dirs(config: Config) -> list[str]:
+    return [
+        package.name for package in config.packages.values()
+        if not _pkg_root_dir(_pkg_repo_dir(config.root, package), package).is_dir()
+    ]
 
 
 def _select_package_names(config: Config, names: Sequence[str] | None) -> list[str]:
@@ -365,7 +405,7 @@ def resolve_packages(config: Config, *, auto_fetch: bool = True) -> list[Resolve
                     "which is not configured in CFG['packages']",
                     code="CFG_INVALID",
                     file=pkg.filelist.path,
-                    hint=f"add {dep!r} to CFG['packages'] in solouvm.conf.py",
+                    hint=f"add {dep!r} to the packages selected for simulator {config.active_simulator!r}",
                 )
             if dep not in loaded:
                 raise ConfigError(
@@ -516,11 +556,27 @@ def package_sync_files(root: Path, config: Config) -> list[str]:
     return sorted(files)
 
 
-def list_packages(config: Config) -> list[dict[str, object]]:
+def _package_variants(config: Config) -> list[tuple[PackageConfig, list[str]]]:
+    variants: dict[tuple, tuple[PackageConfig, list[str]]] = {}
+    for name in config.simulators:
+        for pkg in config.packages_for_simulator(name).values():
+            key = (pkg.name, pkg.git, pkg.path, pkg.ref, pkg.subdir)
+            variants.setdefault(key, (pkg, []))[1].append(name)
+    return list(variants.values())
+
+
+def list_packages(config: Config, *, all_simulators: bool = False) -> list[dict[str, object]]:
     """Inspect configured packages on disk without cloning or modifying them."""
     root = Path(config.root)
     rows: list[dict[str, object]] = []
-    for pkg_cfg in config.packages.values():
+    if all_simulators:
+        variants = _package_variants(config)
+    else:
+        variants = [
+            (pkg, [name for name in config.simulators if pkg.name in config.packages_for_simulator(name)])
+            for pkg in config.packages.values()
+        ]
+    for pkg_cfg, simulators in variants:
         repo_dir = _pkg_repo_dir(root, pkg_cfg)
         root_dir = _pkg_root_dir(repo_dir, pkg_cfg)
         source_kind = "path" if pkg_cfg.path is not None else "git"
@@ -537,7 +593,9 @@ def list_packages(config: Config) -> list[dict[str, object]]:
             error = f"subdir missing: {pkg_cfg.subdir}"
         else:
             try:
-                meta = load_filelist_meta(root_dir)
+                context = runtime.use_simulator(config.simulators[simulators[0]]) if all_simulators else nullcontext()
+                with context:
+                    meta = load_filelist_meta(root_dir)
                 filelist_ok = True
                 if pkg_cfg.priority is None:
                     priority = meta.priority
@@ -563,6 +621,7 @@ def list_packages(config: Config) -> list[dict[str, object]]:
                 "depends": depends,
                 "filelist_ok": filelist_ok,
                 "error": error,
+                "simulators": simulators,
             }
         )
     return rows
@@ -597,13 +656,51 @@ def _post_fetch_resolve(
     }
 
 
-def sync_packages(config: Config, *, names: Sequence[str] | None = None) -> dict[str, object]:
+def _sync_all_packages(
+    config: Config, *, names: Sequence[str] | None, force_update: bool
+) -> dict[str, object]:
+    variants = _package_variants(config)
+    union = {pkg.name: pkg for pkg, _ in variants}
+    selected = set(_select_package_names(replace(config, packages=union), names))
+    results = []
+    per_simulator = {name: [] for name in config.simulators}
+    for pkg, simulators in variants:
+        if pkg.name not in selected:
+            continue
+        single = replace(config, packages={pkg.name: pkg})
+        [result] = ensure_packages(single, force_update=force_update)
+        results.append({**result, "simulators": simulators})
+        for name in simulators:
+            per_simulator[name].append(result)
+    orders: dict[str, list[str]] = {}
+    for name, synced in per_simulator.items():
+        if synced:
+            view = config.for_simulator(name)
+            with runtime.use_simulator(view.profile):
+                data = _post_fetch_resolve(view, synced, names)
+            orders[name] = data["resolved_order"]
+    return {
+        "packages": results,
+        "resolved_order": list(dict.fromkeys(pkg for order in orders.values() for pkg in order)),
+        "simulator_orders": orders,
+    }
+
+
+def sync_packages(
+    config: Config, *, names: Sequence[str] | None = None, all_simulators: bool = False
+) -> dict[str, object]:
     """Clone missing configured packages (skip existing) and validate dependency order."""
+    if all_simulators:
+        return _sync_all_packages(config, names=names, force_update=False)
     ensure_results = ensure_packages(config, force_update=False, names=names)
     return _post_fetch_resolve(config, ensure_results, names)
 
 
-def update_packages(config: Config, *, names: Sequence[str] | None = None) -> dict[str, object]:
+def update_packages(
+    config: Config, *, names: Sequence[str] | None = None, all_simulators: bool = False
+) -> dict[str, object]:
     """Re-clone configured git packages (skipping local ``path`` packages) and validate order."""
+    if all_simulators:
+        return _sync_all_packages(config, names=names, force_update=True)
     ensure_results = ensure_packages(config, force_update=True, names=names)
     return _post_fetch_resolve(config, ensure_results, names)

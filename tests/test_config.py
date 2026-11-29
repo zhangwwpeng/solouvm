@@ -380,6 +380,85 @@ def test_simulator_local_merge_and_default(project: Path) -> None:
     assert config.simulators["vcs"].provider == "local"
 
 
+def test_simulator_settings_merge_from_baseline(project: Path) -> None:
+    conf(project, """
+        from solouvm import Waiver
+
+        CFG = {
+            "top": "base_top", "default_simulator": "plain",
+            "defines": ["COMMON"], "incdirs": ["common"],
+            "packages": {"vip": {"git": "example/vip", "ref": "stable"}, "util": "example/util"},
+            "builds": {"default": {"compile_opts": ["-base"]}},
+            "run": {"opts": ["+base"], "env": {"SHARED": "base", "KEEP": "yes"}},
+            "checks": {"max_uvm_warning": 2, "waivers": [Waiver(id="BASE", reason="base")]},
+            "simulators": [
+                {"name": "plain", "builtin": "fake"},
+                {
+                    "name": "custom", "builtin": "fake", "packages": ["vip", "util"],
+                    "top": "other_top", "defines": ["COMMON", "OTHER"],
+                    "incdirs": ["common", "other"],
+                    "builds": {"default": {"timeout": "30m"}, "extra": {"timeout": 80}},
+                    "run": {"opts": ["+other"], "env": {"SHARED": "other"}},
+                    "checks": {"max_uvm_warning": None, "waivers": [Waiver(id="SIM", reason="sim")]},
+                },
+            ],
+        }
+    """)
+    write(project / "solouvm.local.py", """
+        LOCAL = {"simulators": [{"name": "custom", "packages": {"vip": {"path": "./vip"}}}]}
+    """)
+    plain = load_config(project)
+    custom = plain.for_simulator("custom")
+    assert custom.active_simulator == "custom"
+    assert list(custom.packages) == ["vip", "util"]
+    assert custom.packages["vip"].path == "./vip"
+    assert custom.packages["vip"].git is None
+    assert custom.packages["vip"].ref is None
+    assert custom.top == "other_top"
+    assert custom.defines == ["COMMON", "OTHER"]
+    assert custom.incdirs == ["common", "other"]
+    assert custom.builds["default"].compile_opts == ["-base"]
+    assert custom.builds["default"].timeout == "30m"
+    assert custom.builds["extra"].timeout == 80
+    assert custom.run.opts == ["+other"]
+    assert custom.run.env == {"SHARED": "other", "KEEP": "yes"}
+    assert custom.checks.max_uvm_warning is None
+    case_checks = Checks.from_dict({"waivers": [Waiver(id="CASE", reason="case")]}, custom.checks)
+    assert [waiver.id for waiver in case_checks.waivers] == ["BASE", "SIM", "CASE"]
+    custom.defines.append("ONE_VIEW")
+    assert plain.for_simulator("custom").defines == ["COMMON", "OTHER"]
+    assert custom.for_simulator("plain") == plain
+    assert plain.packages["vip"].ref == "stable"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"packages": []}, ".packages"),
+        ({"packages": {}}, ".packages"),
+        ({"packages": ["unknown"]}, "unknown global package 'unknown'"),
+        ({"packages": {"vip": {"ref": "different"}}}, "git url/ref/subdir conflicts"),
+        ({"top": ""}, ".top"),
+        ({"builds": {"default": {"timeout": []}}}, ".builds.default.timeout"),
+        ({"checks": {"max_uvm_warning": "2"}}, ".checks.max_uvm_warning"),
+        ({"defines": ["REV={pkg_commit:unknown}"]}, "unknown package 'unknown' in pkg_commit"),
+    ],
+)
+def test_simulator_settings_reject_invalid_overrides(project: Path, overrides: dict, message: str) -> None:
+    cfg = {
+        "top": "tb_top", "default_simulator": "plain",
+        "packages": {"vip": {"git": "example/vip", "ref": "stable"}},
+        "simulators": [
+            {"name": "plain", "builtin": "fake"},
+            {"name": "custom", "builtin": "fake", **overrides},
+        ],
+    }
+    conf(project, f"CFG = {cfg!r}\n")
+    error = raises("CFG_INVALID", load_config, project)
+    assert "simulators[1] (custom)" in error.message
+    assert message in error.message
+
+
 @pytest.mark.parametrize("in_local", [False, True])
 def test_legacy_simulator_keys_require_migration(project: Path, in_local: bool) -> None:
     legacy = '{"simulator": "fake", "sim": {}}'

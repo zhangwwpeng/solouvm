@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from solouvm.collect.files import GROUPS
 from solouvm.errors import ConfigError
+from solouvm.packages import package_snapshot
 
 if TYPE_CHECKING:
     from solouvm.backends.base import Backend
@@ -287,6 +288,7 @@ def compute_build_keys(
     provider: str | None = None,
     provider_setup: str | None = None,
     save_cache: bool = True,
+    packages_snapshot: list[dict[str, object]] | None = None,
 ) -> BuildKeyResult:
     """Compute 12-char sha1 build keys for ``modes`` and cache file hashes on A."""
     mode_list = sorted(set(modes))
@@ -307,6 +309,7 @@ def compute_build_keys(
 
     all_groups = list(GROUPS) + sorted(set(files.groups) - set(GROUPS))
     outside_map = {entry.path: entry.outside_root for entry in files.entries}
+    packages = package_snapshot(config) if packages_snapshot is None else packages_snapshot
 
     keys: dict[str, str] = {}
     non_reusable: dict[str, list[str]] = {}
@@ -344,6 +347,7 @@ def compute_build_keys(
                 "provider_setup": eff_provider_setup,
                 "sim_version": sim_version or "",
                 "solouvm_version": solouvm_version,
+                **({"packages": packages} if packages else {}),
             },
         )
 

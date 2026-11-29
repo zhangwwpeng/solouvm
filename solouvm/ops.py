@@ -32,6 +32,7 @@ from solouvm.packages import (
     collect_from_resolved,
     iter_project_dependency_errors,
     load_configured_filelists,
+    missing_package_dirs,
     resolve_packages,
 )
 from solouvm.uvmgen.pkgfiles import find_svh_inconsistencies
@@ -82,7 +83,8 @@ class ValidationIssue:
         prefix = ""
         if self.file:
             prefix = f"{self.file}:{self.line}: " if self.line is not None else f"{self.file}: "
-        return f"{prefix}{self.severity}: {self.message}"
+        hint = f" ({self.hint})" if self.hint else ""
+        return f"{prefix}{self.severity}: {self.message}{hint}"
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -367,7 +369,8 @@ def _collect_cases_resilient(config: Config, issues: list[ValidationIssue]) -> l
 
 
 def validate_project(
-    root_or_conf: Path, *, cli: dict[str, object] | None = None, config: Config | None = None
+    root_or_conf: Path, *, cli: dict[str, object] | None = None, config: Config | None = None,
+    warn_missing_packages: bool = False,
 ) -> ValidationReport:
     """Validate configuration, file lists, cases, records and SVH consistency (Z-10)."""
     issues: list[ValidationIssue] = []
@@ -397,14 +400,15 @@ def validate_project(
             pkgs = resolve_packages(config, auto_fetch=False)
         except SolouvmError as exc:
             pkg_error = True
+            warn = warn_missing_packages and exc.code == "FILES_MISSING"
             issues.append(
                 ValidationIssue(
                     file=_rel_display(root, exc.file),
                     line=exc.line,
-                    severity="error",
+                    severity="warning" if warn else "error",
                     message=exc.message,
                     code=exc.code,
-                    hint=exc.hint,
+                    hint=f"run 'solouvm pkg sync --sim {config.active_simulator}'" if warn else exc.hint,
                 )
             )
 
@@ -598,7 +602,7 @@ def _flatten_config(obj: object, prefix: str = "") -> list[tuple[str, object]]:
 
     out: list[tuple[str, object]] = []
     for k, v in raw_dict.items():
-        if prefix == "" and k in ("root", "sources", "provider_override"):
+        if prefix == "" and k in ("root", "sources", "provider_override", "_sim_settings"):
             continue
         sub_key = f"{prefix}.{k}" if prefix else str(k)
         if (is_dataclass(v) and not isinstance(v, type)) or (isinstance(v, dict) and v):
@@ -696,6 +700,18 @@ SCHEMAS: dict[str, dict[str, object]] = {
                         "builtin": {"enum": ["vcs", "xrun", "questa", "xezim", "verilator", "fake"]},
                         "overrides": {"type": "object"}, "setup": {"type": "string"},
                         "provider": {"type": "string"},
+                        "packages": {
+                            "oneOf": [
+                                {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                                {"type": "object", "minProperties": 1},
+                            ],
+                        },
+                        "top": {"type": "string", "minLength": 1},
+                        "defines": {"type": "array", "items": {"type": "string"}},
+                        "incdirs": {"type": "array", "items": {"type": "string"}},
+                        "builds": {"type": "object"},
+                        "run": {"type": "object"},
+                        "checks": {"type": "object"},
                     },
                 },
             },
@@ -887,6 +903,7 @@ SCHEMAS: dict[str, dict[str, object]] = {
             "provider": {"type": "string"},
             "simulator": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
             "sim_builtin": {"type": ["string", "null"]},
+            "packages": {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
             "selection": {"type": "object"},
             "builds": {"type": "object"},
             "jobs": {"type": "array", "items": {"type": "object"}},
@@ -1095,6 +1112,16 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
             ok=vr.ok,
             detail=f"{len(vr.errors)} errors, {len(vr.warnings)} warnings",
             hint=None if vr.ok else "run 'solouvm validate' for details",
+        )
+    )
+    missing = missing_package_dirs(config)
+    checks.append(
+        DoctorCheck(
+            name="package_dirs",
+            location="A",
+            ok=not missing,
+            detail=f"missing: {', '.join(missing)}" if missing else f"{len(config.packages)} ready",
+            hint=f"run 'solouvm pkg sync --sim {config.active_simulator}'" if missing else None,
         )
     )
 

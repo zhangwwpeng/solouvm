@@ -183,6 +183,7 @@ def test_capture_and_write_env_non_git_and_git_dirty(tmp_path: Path) -> None:
         "b_host",
         "provider",
         "git",
+        "packages",
         "simulator",
     ]
     assert env["schema"] == ENV_SCHEMA

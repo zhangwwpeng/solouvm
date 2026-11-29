@@ -781,6 +781,7 @@ class Plan:
     jobs: list[Job]
     simulator: str | None = None
     sim_builtin: str | None = None
+    packages: list[str] | None = None
 
     @property
     def legacy(self) -> bool:

@@ -25,7 +25,7 @@ from solouvm.packages import (
     update_packages,
 )
 from solouvm.pipeline import clean_project
-from solouvm.plan import build_plan
+from solouvm.plan import build_plan, read_plan
 from solouvm.providers import get_provider
 
 
@@ -73,6 +73,109 @@ def _make_host_project(root: Path, cfg_text: str, filelist_text: str | None = No
         'from solouvm import Case\nCASES = [Case(name="smoke", uvm_test="smoke_test")]\n',
     )
     return root
+
+
+def test_simulator_package_selection_generation_and_history(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    default_repo = tmp_path / "default_vip"
+    other_repo = tmp_path / "other_vip"
+    _init_git_repo(default_repo, {
+        "filelist.py": 'FILES = {"tb": ["default_vip.sv"]}\n',
+        "default_vip.sv": "package default_vip; endpackage\n",
+    })
+    _init_git_repo(other_repo, {
+        "filelist.py": (
+            'from solouvm import current_simulator\n'
+            'assert current_simulator() == "other"\n'
+            'FILES = {"tb": ["other_vip.sv"]}\n'
+        ),
+        "other_vip.sv": "package other_vip; endpackage\n",
+    })
+    project = _make_host_project(tmp_path / "project", f"""
+CFG = {{
+    "top": "base_top", "default_simulator": "base",
+    "packages": {{"default_vip": {str(default_repo)!r}}},
+    "simulators": [
+        {{"name": "base", "builtin": "fake", "overrides": {{"build": "echo {{top}}"}}}},
+        {{
+            "name": "other", "builtin": "fake", "packages": {{"other_vip": {str(other_repo)!r}}},
+            "top": "other_top", "overrides": {{"build": "echo {{top}}"}},
+            "builds": {{"default": {{"timeout": "30m"}}}},
+            "defines": ["REV={{pkg_commit:other_vip}}"],
+            "run": {{"opts": ["+rev={{pkg_commit:other_vip}}"]}},
+            "checks": {{"pass_regex": ["rev={{pkg_commit:other_vip}}"]}},
+        }},
+    ],
+}}
+""")
+    base = ["-c", str(project), "--json"]
+
+    def invoke(*args: str) -> dict:
+        assert main([*base, *args]) == 0
+        return json.loads(capsys.readouterr().out)["data"]
+
+    def generate(simulator: str) -> tuple[dict, Path]:
+        generated = invoke("gen", "--sim", simulator)
+        return generated, project / ".solouvm/runs" / generated["run_id"]
+
+    absent = load_config(project).for_simulator("other")
+    assert absent.defines == ["REV=absent"]
+    assert absent.checks.pass_regex == ("rev=absent",)
+    assert absent.run.opts == ["+rev=absent"]
+    assert [item["name"] for item in invoke("pkg", "list")["packages"]] == ["default_vip"]
+    listed = invoke("pkg", "list", "--all")["packages"]
+    assert {item["name"]: item["simulators"] for item in listed} == {
+        "default_vip": ["base"],
+        "other_vip": ["other"],
+    }
+
+    first, directory = generate("other")
+    commit = _git(other_repo, "rev-parse", "HEAD").strip()
+    assert not (project / ".solouvm/packages/default_vip").exists()
+    assert all("default_vip" not in path for path in first["manifest"])
+    assert any("other_vip/other_vip.sv" in path for path in first["manifest"])
+    assert load_config(project).for_simulator("other").checks.pass_regex == (f"rev={commit[:12]}",)
+    plan = read_plan(directory / "plan.json")
+    assert plan.packages == ["other_vip"]
+    assert plan.jobs[0].opts == [f"+rev={commit[:12]}"]
+    env = json.loads((directory / "env.json").read_text())
+    assert env["packages"] == [{
+        "name": "other_vip", "source_kind": "git", "source": str(other_repo),
+        "ref": None, "subdir": None, "commit": commit, "dirty": False,
+    }]
+    assert "other_top" in (directory / "run.mk").read_text()
+    assert "--timeout 1800" in (directory / "run.mk").read_text()
+    assert f"REV={commit[:12]}" in (project / ".solouvm/gen/filelist.f").read_text()
+    assert generate("other")[0]["builds"] == first["builds"]
+    assert invoke("pkg", "--sim", "other", "sync")["resolved_order"] == ["other_vip"]
+    assert not (project / ".solouvm/packages/default_vip").exists()
+    synced = invoke("pkg", "sync", "--all")
+    assert synced["simulator_orders"] == {"base": ["default_vip"], "other": ["other_vip"]}
+    default, default_directory = generate("base")
+    assert "base_top" in (default_directory / "run.mk").read_text()
+    assert default["builds"] != first["builds"]
+
+    _git(default_repo, "commit", "--allow-empty", "-m", "metadata only")
+    _git(other_repo, "commit", "--allow-empty", "-m", "metadata only")
+    invoke("pkg", "update", "--all")
+    assert generate("base")[0]["builds"] != default["builds"]
+    second, _ = generate("other")
+    assert second["builds"] != first["builds"]
+    assert generate("other")[0]["builds"] == second["builds"]
+
+    raw = json.loads((directory / "plan.json").read_text())
+    raw.pop("packages")
+    assert read_plan(_write(directory / "old-format.json", json.dumps(raw))).packages is None
+    _write(project / "solouvm.local.py", """
+LOCAL = {"simulators": [{"name": "other", "packages": {
+    "default_vip": {},
+}}]}
+""")
+    assert main([*base, "judge", "--run", first["run_id"]]) == 2
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == "CFG_INVALID"
+    assert "now selects" in error["message"]
 
 
 def test_packages_config_schema_shorthand_validation_and_local_override(

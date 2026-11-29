@@ -356,6 +356,7 @@ def test_write_and_read_plan_format_determinism_and_schema(tmp_path: Path) -> No
         "provider",
         "simulator",
         "sim_builtin",
+        "packages",
         "selection",
         "builds",
         "jobs",

@@ -427,6 +427,7 @@ def build_plan(
                 jobs=[],
                 simulator=config.active_simulator,
                 sim_builtin=config.profile.builtin,
+                packages=list(config.packages),
             )
         raise _empty_selection_error(
             cases=cases,
@@ -451,6 +452,7 @@ def build_plan(
         jobs=jobs,
         simulator=config.active_simulator,
         sim_builtin=config.profile.builtin,
+        packages=list(config.packages),
     )
 
 
@@ -495,6 +497,7 @@ def _plan_to_dict(plan: Plan) -> dict[str, object]:
         "parent_run": plan.parent_run,
         "provider": plan.provider,
         **({"simulator": plan.simulator, "sim_builtin": plan.sim_builtin} if not plan.legacy else {}),
+        **({"packages": plan.packages} if plan.packages is not None and not plan.legacy else {}),
         "selection": _ordered_selection(plan.selection),
         "builds": {k: plan.builds[k] for k in sorted(plan.builds)},
         "jobs": [_job_to_dict(job) for job in plan.jobs],
@@ -731,6 +734,7 @@ def read_plan(path: Path) -> Plan:
         )
 
     simulator = builtin = None
+    packages = None
     if schema == SUPPORTED_PLAN_SCHEMA:
         simulator = _require_str(data, "simulator", path)
         builtin = data.get("sim_builtin")
@@ -740,6 +744,14 @@ def read_plan(path: Path) -> Plan:
             not isinstance(builtin, str) or builtin not in BACKENDS
         )):
             raise ConfigError(f"invalid plan sim_builtin {builtin!r}", file=path)
+        if "packages" in data:
+            packages = data["packages"]
+            if not isinstance(packages, list) or not all(isinstance(name, str) for name in packages):
+                raise ConfigError("plan field 'packages' must be a list of package names", file=path)
+            for name in packages:
+                _validate_safe_segment(name, "package name", path)
+            if len(set(packages)) != len(packages):
+                raise ConfigError("plan field 'packages' contains duplicate names", file=path)
     parent_run = data.get("parent_run")
     if parent_run is not None and not isinstance(parent_run, str):
         raise ConfigError(
@@ -784,4 +796,16 @@ def read_plan(path: Path) -> Plan:
         jobs=[_parse_job(item, path, run_id=run_id) for item in raw_jobs],
         simulator=simulator,
         sim_builtin=builtin,
+        packages=packages,
     )
+
+
+def check_plan_packages(config: Config, plan: Plan) -> None:
+    """Check recorded package membership and order, when the plan carries a snapshot."""
+    current = list(config.packages)
+    if plan.packages is not None and plan.packages != current:
+        raise ConfigError(
+            f"run {plan.run_id} used packages {plan.packages!r}, but simulator "
+            f"{config.active_simulator!r} now selects {current!r}",
+            hint="restore the recorded package selection or generate a new run",
+        )

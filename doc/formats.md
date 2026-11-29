@@ -113,6 +113,7 @@ schema 不支持              → 报错（error）
   "provider": "farm",
   "simulator": "vcs_2025",
   "sim_builtin": "vcs",
+  "packages": ["amba_vip"],
   "selection": {
     "case": [], "tag": ["nightly"], "exclude_tag": [], "build": null,
     "stage": ["wip", "ready", "signoff"], "shard": null
@@ -144,6 +145,7 @@ schema 不支持              → 报错（error）
 | `parent_run` | `rerun` 产生的计划指向原轮次 |
 | `simulator` | 本轮选中的实例名 |
 | `sim_builtin` | 内置后端类型，自定义后端为 `null` |
+| `packages` | 生效包名，按声明顺序记录。历史命令复核该字段，旧 schema 2 记录可省略。 |
 | `selection` | 本轮使用的选择条件，用于报告与复现 |
 | `builds` | 编译模式 → 本轮使用的编译键（architecture.md §4.2） |
 | `jobs[].dir` | job 根目录；每次尝试在其下的 `try<N>/` |
@@ -164,6 +166,10 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
   "b_host": "simbox01",
   "provider": {"name": "farm", "transport": "ssh", "launcher": "lsf", "sync": "rsync"},
   "git": {"commit": "9a2d5cd…", "branch": "main", "dirty": true, "diff": "git.diff"},
+  "packages": [
+    {"name": "amba_vip", "source_kind": "git", "source": "example/amba_vip",
+     "ref": "main", "subdir": null, "commit": "a319b31d0a0482f665f04d18a55a5a8aceb46005", "dirty": false}
+  ],
   "simulator": {
     "name": "vcs_2025", "builtin": "vcs", "version": "V-2025.06",
     "setup": "source /etc/profile.d/modules.sh && module load vcs/2025.06",
@@ -173,6 +179,7 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 ```
 
 - `git.diff`：工作区有未提交改动时，把 `git diff HEAD` 保存为同目录下的文件（Y-03），此处记录文件名；没有改动时为 `null`。
+- `packages` 记录生效包的名字、Git URL 或本地路径、ref、子目录、完整 HEAD 和工作区是否有未提交改动。无法获取 Git 元数据时，`commit` 和 `dirty` 为 `null`。包快照参与编译键计算。
 - `simulator.version`：由后端定义获取方式（如 `vcs -ID`），在 B 上执行一次；获取失败时为 `null`，不报错。
 
 ## 6. `results.json`

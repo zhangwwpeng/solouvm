@@ -64,7 +64,9 @@ def use_simulator(profile: SimulatorProfile) -> Iterator[None]:
     global _profile
     if threading.current_thread() is not threading.main_thread():
         raise ConfigError("use_simulator must run in the main thread")
-    previous = current_profile()
+    if _loading_file is not None:
+        current_profile()
+    previous = _profile
     _profile = profile
     try:
         yield

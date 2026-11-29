@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from solouvm.backends import SIMULATOR_NAME, combine_setup
 from solouvm.errors import ConfigError, InfraError, RunActiveError
+from solouvm.packages import package_snapshot
 from solouvm.paths import build_path
 from solouvm.plan import read_plan
 from solouvm.units import parse_sim_time_ns
@@ -323,6 +324,7 @@ def capture_env(
     solouvm_version: str = "0.1.0",
     b_host: str | None = None,
     sim_version: str | None = None,
+    packages_snapshot: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     """Capture environment metadata for ``env.json`` per formats.md §5."""
     root = Path(root)
@@ -363,6 +365,7 @@ def capture_env(
             "sync": resolved_s_kind,
         },
         "git": git_data,
+        "packages": package_snapshot(config) if packages_snapshot is None else packages_snapshot,
         "simulator": {
             "name": backend.name,
             "builtin": backend.builtin,

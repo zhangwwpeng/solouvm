@@ -13,6 +13,7 @@ SIM_COMMANDS = frozenset({
     "gen", "build", "run", "regress", "check", "files", "list", "config", "validate",
     "doctor", "cov merge", "cov report", "judge", "wave", "explain", "status", "log",
     "stop", "rerun", "report",
+    "pkg list", "pkg sync", "pkg update",
 })
 
 
@@ -425,10 +426,12 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p.add_argument("shell", choices=("bash", "zsh"), help="Target shell (bash or zsh)")
 
     pkg_grp = sub.add_parser("pkg", parents=[common], help="Manage external git/local packages")
+    _add_sim_flag(pkg_grp, dest="group_sim")
     pkg_sub = pkg_grp.add_subparsers(dest="pkg_command", required=True)
-    _add_sub(
+    p = _add_sub(
         pkg_sub, "list", "pkg list", handlers, common, "List configured packages and local status"
     )
+    p.add_argument("--all", action="store_true", help="List packages across all simulators")
     p = _add_sub(
         pkg_sub,
         "sync",
@@ -438,6 +441,7 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
         "Clone missing git packages (skip existing)",
     )
     p.add_argument("names", nargs="*", help="Optional package names to sync")
+    p.add_argument("--all", action="store_true", help="Sync packages across all simulators")
     p = _add_sub(
         pkg_sub,
         "update",
@@ -447,5 +451,6 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
         "Re-fetch git packages from upstream",
     )
     p.add_argument("names", nargs="*", help="Optional package names to update")
+    p.add_argument("--all", action="store_true", help="Update packages across all simulators")
 
     return parser

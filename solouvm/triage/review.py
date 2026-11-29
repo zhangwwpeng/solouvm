@@ -16,7 +16,7 @@ from solouvm.history import resolve_run_id, run_dir
 from solouvm.judge import judge_run, write_results
 from solouvm.model import Bug, Plan, Result, Triage
 from solouvm.notes.commands import parse_record_ref
-from solouvm.plan import read_plan
+from solouvm.plan import check_plan_packages, read_plan
 from solouvm.providers import get_provider
 from solouvm.records import append_record, record_lock, replace_record
 from solouvm.report.json import read_results_json
@@ -139,18 +139,10 @@ def _review_simulator(config: Config, plan: Plan) -> Iterator[Config]:
             f"run {plan.run_id}: simulator {plan.simulator} has been rebound "
             "to a different built-in family"
         )
-    selected = replace(config, active_simulator=profile.name)
-    try:
-        runtime.current_profile()
-    except ConfigError:
-        runtime.bind(profile)
-        try:
-            yield selected
-        finally:
-            runtime.reset()
-    else:
-        with runtime.use_simulator(profile):
-            yield selected
+    selected = config.for_simulator(profile.name)
+    check_plan_packages(selected, plan)
+    with runtime.use_simulator(profile):
+        yield selected
 
 
 def _rejudge_run_after_review(config: Config, run_id: str, plan: Plan | None) -> None:

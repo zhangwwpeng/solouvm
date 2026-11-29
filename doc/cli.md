@@ -151,6 +151,8 @@ solouvm.conf.py:12: error: unknown key 'regres' in CFG; did you mean 'regress'?
 
 有错误时退出码 2。改完 case 后先跑它，是主 agent 的标准动作。
 
+省略 `--sim` 时检查全部实例，非默认实例缺包记为警告，并提示 `solouvm pkg sync --sim NAME`。默认实例缺包是错误。指定 `--sim NAME` 时只检查该实例，缺包也报错。校验期间不克隆包。
+
 ### `solouvm schema [NAME]`（M2）
 
 打印 JSON Schema：`config`、`case`、`records`、`plan`、`results`、`facts`、`packet`、`output`（Z-11）。不带参数时列出可用名称。
@@ -171,12 +173,12 @@ smoke__1        smoke   1     default                ready
 
 检查环境并逐项给出结论与修复建议（Z-02）：
 
-- A：Python 版本、配置能否加载、`make` 是否可用；
+- A：Python 版本、配置能否加载、生效包目录是否就绪、`make` 是否可用；
 - 当前 provider 的 B：ssh 连通性、远端目录可写、`make` / `bash` 存在、超时实现（`timeout` / `gtimeout` / 内置）、仿真器在 PATH 中、`setup` 片段能执行；
 - fast compile：slang 是否可用及版本；
 - LSF：`bsub` / `bjobs` / `bkill` 是否可用，队列是否存在。
 
-任一项失败时退出码为 2。
+省略 `--sim` 时检查全部实例，非默认实例的失败作为提示。指定 `--sim NAME` 时只检查该实例。必需项失败时退出码为 2。检查期间不克隆包。
 
 ## 3. UVM 环境
 
@@ -585,11 +587,11 @@ eval "$(solouvm completion bash)"       # bash
 
 ### `solouvm pkg list | sync | update`
 
-管理 `CFG["packages"]` 中声明的 Git/本地包：
+管理默认仿真器实例的生效包。三个子命令均接受 `--sim NAME` 选择实例，或 `--all` 操作全部实例用到的包。
 
 | 子命令 | 说明 | `--role triage` |
 |--------|------|------------------|
-| `solouvm pkg list` | 只读检查各包状态、优先级、依赖、`filelist.py` 与本地 commit（不触发 clone） | 允许 |
+| `solouvm pkg list` | 只读检查包状态、优先级、依赖、`filelist.py` 和本地 commit。`SIMULATORS` 列列出引用该包的实例。 | 允许 |
 | `solouvm pkg sync [NAME...]` | 克隆缺失的 git 包（已有目录直接跳过），并校验 `PRIORITY` 与 `DEPENDS` 顺序 | 禁止 |
 | `solouvm pkg update [NAME...]` | 重新克隆并原子替换指定或全部 git 包（跳过本地 `path` 包） | 禁止 |
 

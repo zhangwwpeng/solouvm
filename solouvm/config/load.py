@@ -21,6 +21,7 @@ from solouvm.config.schema import (
     DEFAULTS,
     PROVIDER_SPEC,
     REQUIRED,
+    SIMULATOR_SETTINGS,
     SPEC,
     BuildConfig,
     CheckConfig,
@@ -35,6 +36,7 @@ from solouvm.config.schema import (
     RegressConfig,
     RootDirConfig,
     RunConfig,
+    SimulatorSettings,
     SyncConfig,
     TransportConfig,
     TriageConfig,
@@ -195,9 +197,9 @@ def _validate_provider_section(
     return out
 
 
-def _validate_packages_layer(data: object) -> dict[str, dict[str, object]]:
+def _validate_packages_layer(data: object, prefix: str = "packages") -> dict[str, dict[str, object]]:
     if not isinstance(data, dict):
-        raise invalid("packages", "dict", data)
+        raise invalid(prefix, "dict", data)
     opt_str = v_optional(v_nonempty_str, "non-empty str")
     opt_int = v_optional(v_any_int, "int")
     pkg_spec: dict[str, object] = {
@@ -209,7 +211,7 @@ def _validate_packages_layer(data: object) -> dict[str, dict[str, object]]:
     }
     out: dict[str, dict[str, object]] = {}
     for pname, pval in data.items():
-        path = f"packages.{pname}"
+        path = f"{prefix}.{pname}"
         if not isinstance(pname, str):
             raise invalid(path, "str key", pname)
         if pname in (".", "..") or not _NAME_RE.match(pname):
@@ -279,7 +281,9 @@ def _validate_providers_layer(
     return out
 
 
-def load_config(path: Path, *, cli: dict[str, object] | None = None) -> Config:
+def load_config(
+    path: Path, *, cli: dict[str, object] | None = None, materialize: bool = True
+) -> Config:
     """Load ``path`` (file or directory), merge LOCAL and ``cli``, return a validated Config."""
     path = Path(path).expanduser().absolute()
     if path.is_dir():
@@ -354,7 +358,7 @@ def load_config(path: Path, *, cli: dict[str, object] | None = None) -> Config:
             raise ConfigError(f"missing required key '{key}'", code="CFG_INVALID", file=path)
     config = _with_file(path, _build, root, merged, sources)
     config.provider_override = cli.get("provider") if cli else None
-    return config
+    return config.for_simulator(config.default_simulator) if materialize else config
 
 
 def _merge_simulators(base: list, layer: object) -> list:
@@ -372,8 +376,31 @@ def _merge_simulators(base: list, layer: object) -> list:
         if name in seen:
             raise ConfigError(f"{path}.name: duplicate {name!r} also at simulators[{seen[name]}].name")
         seen[name] = index
-        entries[name] = deep_merge(entries.get(name, {}), entry)
+        previous = entries.get(name, {})
+        if "packages" in entry:
+            entry = {**entry, "packages": _validate_sim_packages(
+                entry["packages"], f"{path} ({name}).packages"
+            )}
+            if isinstance(entry["packages"], dict):
+                prior_packages = previous.get("packages", {})
+                if isinstance(prior_packages, list):
+                    prior_packages = {pkg_name: {} for pkg_name in prior_packages}
+                prior_packages = _copy(prior_packages)
+                for pkg_name, override in entry["packages"].items():
+                    if override.get("git") and prior_packages.get(pkg_name, {}).get("path"):
+                        override.setdefault("ref", None)
+                _prepare_packages_merge(prior_packages, entry["packages"])
+                previous = {**previous, "packages": prior_packages}
+        entries[name] = deep_merge(previous, entry)
     return list(entries.values())
+
+
+def _validate_sim_packages(raw: object, path: str) -> list[str] | dict[str, dict[str, object]]:
+    if not isinstance(raw, (list, dict)) or not raw:
+        raise invalid(path, "a non-empty package name list or package mapping", raw)
+    if isinstance(raw, list):
+        return list(dict.fromkeys(v_str_list(path, raw)))
+    return _validate_packages_layer(raw, path)
 
 
 # ---------------------------------------------------------------- 执行配置文件
@@ -532,14 +559,49 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
             code="CFG_INVALID",
             hint=f"defined providers: {', '.join(sorted(providers))}",
         )
+    packages = _build_packages(merged["packages"])
+    rootdirs = _build_rootdirs(root, merged["rootdirs"], packages)
+    if rootdirs and merged["filelist_dirs"]:
+        raise ConfigError("rootdirs and filelist_dirs are mutually exclusive")
+    baseline = SimulatorSettings(
+        packages=packages,
+        top=merged["top"],
+        incdirs=merged["incdirs"],
+        defines=merged["defines"],
+        builds=_build_modes(merged["builds"]),
+        run=RunConfig(**merged["run"]),
+        checks=_build_checks(merged["checks"]),
+    )
     simulators = {}
+    settings = {}
+    git_bindings: dict[str, tuple[str, tuple[str, str | None, str | None]]] = {}
     for index, entry in enumerate(merged["simulators"]):
-        profile = resolve_sim_profile(entry, path=f"simulators[{index}]")
+        entry_path = f"simulators[{index}]"
+        profile = resolve_sim_profile(
+            {key: val for key, val in entry.items() if key not in SIMULATOR_SETTINGS},
+            path=entry_path,
+        )
         if profile.provider is not None and profile.provider not in providers:
             raise ConfigError(
                 f"simulators[{index}] ({profile.name}).provider: unknown provider {profile.provider!r}"
             )
         simulators[profile.name] = profile
+        path = f"{entry_path} ({profile.name})"
+        view_settings = _build_simulator_settings(entry, path, merged, baseline)
+        for name, package in view_settings.packages.items():
+            if name in rootdirs:
+                raise ConfigError(f"{path}.packages.{name}: name conflicts with rootdir {name!r}")
+            if package.git is None:
+                continue
+            binding = (package.git, package.ref, package.subdir)
+            other, expected = git_bindings.setdefault(name, (profile.name, binding))
+            if binding != expected:
+                raise ConfigError(
+                    f"{path}.packages.{name}: git url/ref/subdir conflicts with simulator {other!r}",
+                    hint="use distinct logical package names for different git bindings",
+                )
+        view_settings.resolve_commits(lambda _: "absent", path=path)
+        settings[profile.name] = view_settings
     if not simulators:
         raise ConfigError("simulators: at least one simulator entry is required")
     default = merged["default_simulator"]
@@ -551,27 +613,14 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
     triage.debug_dir = _expand("triage.debug_dir", triage.debug_dir)
     doc = DocConfig(**merged["doc"])
     doc.out = _expand("doc.out", doc.out)
-    packages = _build_packages(merged["packages"])
-    rootdirs = _build_rootdirs(root, merged["rootdirs"], packages)
-    if rootdirs and merged["filelist_dirs"]:
-        raise ConfigError("rootdirs and filelist_dirs are mutually exclusive")
     return Config(
         root=root,
         project=merged["project"] or root.name,
         simulators=simulators,
         default_simulator=default,
         active_simulator=default,
-        top=merged["top"],
         uvm_test=merged["uvm_test"],
-        incdirs=merged["incdirs"],
-        defines=merged["defines"],
-        builds={
-            name: BuildConfig(**deep_merge(BUILD_DEFAULTS, value))
-            for name, value in merged["builds"].items()
-        },
         regress=RegressConfig(**merged["regress"]),
-        run=RunConfig(**merged["run"]),
-        checks=_build_checks(merged["checks"]),
         job=JobHooks(**merged["job"]),
         providers=providers,
         provider=merged["provider"],
@@ -583,11 +632,55 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         history=HistoryConfig(**merged["history"]),
         limits=LimitsConfig(**merged["limits"]),
         plugins=merged["plugins"],
-        packages=packages,
         filelist_dirs=merged["filelist_dirs"],
         rootdirs=rootdirs,
         uvm=UvmConfig(**merged["uvm"]),
         sources=sources,
+        _sim_settings=settings,
+        **vars(baseline),
+    )
+
+
+def _build_modes(raw: dict) -> dict[str, BuildConfig]:
+    return {name: BuildConfig(**deep_merge(BUILD_DEFAULTS, value)) for name, value in raw.items()}
+
+
+def _build_simulator_settings(
+    entry: dict, path: str, merged: dict, baseline: SimulatorSettings
+) -> SimulatorSettings:
+    fields = {key: entry[key] for key in SIMULATOR_SETTINGS if key in entry and key != "packages"}
+    field_spec = {key: SPEC[key] for key in fields}
+    if "top" in fields:
+        field_spec["top"] = v_nonempty_str
+    try:
+        overrides = _validate(fields, field_spec, f"{path}.")
+        checks = Checks.from_dict(overrides.get("checks", {}), baseline.checks)
+    except ConfigError as exc:
+        message = exc.message if path in exc.message else f"{path}.checks: {exc.message}"
+        raise ConfigError(message, hint=exc.hint) from None
+    packages = baseline.packages
+    if isinstance(selected := entry.get("packages"), list):
+        packages = {}
+        for name in selected:
+            if name not in baseline.packages:
+                raise ConfigError(f"{path}.packages: unknown global package {name!r}")
+            packages[name] = baseline.packages[name]
+    elif isinstance(selected, dict):
+        raw = {name: _copy(merged["packages"].get(name, {})) for name in selected}
+        _prepare_packages_merge(raw, selected)
+        packages = _build_packages(deep_merge(raw, selected), path=f"{path}.packages")
+    return SimulatorSettings(
+        packages=packages,
+        top=overrides.get("top", baseline.top),
+        defines=list(dict.fromkeys([*baseline.defines, *overrides["defines"]]))
+        if "defines" in overrides else baseline.defines,
+        incdirs=list(dict.fromkeys([*baseline.incdirs, *overrides["incdirs"]]))
+        if "incdirs" in overrides else baseline.incdirs,
+        builds=_build_modes(deep_merge(merged["builds"], overrides["builds"]))
+        if "builds" in overrides else baseline.builds,
+        run=RunConfig(**deep_merge(merged["run"], overrides["run"]))
+        if "run" in overrides else baseline.run,
+        checks=checks,
     )
 
 
@@ -632,10 +725,10 @@ def _clean_pkg_str(path: str, raw: object) -> str | None:
     return text
 
 
-def _build_packages(raw_packages: dict) -> dict[str, PackageConfig]:
+def _build_packages(raw_packages: dict, path: str = "packages") -> dict[str, PackageConfig]:
     out: dict[str, PackageConfig] = {}
     for pname, raw in raw_packages.items():
-        prefix = f"packages.{pname}"
+        prefix = f"{path}.{pname}"
         git_url = _clean_pkg_str(f"{prefix}.git", raw.get("git"))
         ref = _clean_pkg_str(f"{prefix}.ref", raw.get("ref"))
         local_path = _clean_pkg_str(f"{prefix}.path", raw.get("path"))

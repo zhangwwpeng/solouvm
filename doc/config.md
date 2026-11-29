@@ -192,6 +192,21 @@ case 可以用 `Case(checks={...})` 覆盖其中任意键（T-05）；`waivers` 
 
 省略 `builtin` 时，`overrides` 必须提供 `build`、`run`、`simv`、`seed`、`wave`、`compile_only`。覆盖率和波形可另填 `cov_merge`、`cov_report`、`wave_export`。配置在加载时验证全部条目的命令、占位符和正则。
 
+实例可在 `overrides` 同级写下列项目配置。省略时继承全局配置，每次切换实例都从全局配置合并。
+
+| 键 | 实例覆盖规则 |
+|----|--------------|
+| `packages` | 名称列表从全局包中选取子集。映射仅选取其中的键，同名包递归合并，也可以声明新包。显式空列表或空映射报错。 |
+| `top` | 用非空字符串替换全局顶层模块名。 |
+| `defines` / `incdirs` | 全局列表在前，实例列表在后，按首次出现顺序去重。 |
+| `builds` | 按编译模式递归合并，可追加模式或只改某个字段。 |
+| `run` | 递归合并字典，列表和标量替换。例如 `env` 逐项合并，`opts` 整体替换。 |
+| `checks` | 逐键覆盖，`waivers` 追加。`Case(checks=...)` 在实例之上应用同一规则，`max_uvm_warning=None` 解除限制。 |
+
+生成、同步和运行使用选中实例的包。不同实例的同名 Git 包必须使用相同 URL、`ref` 和 `subdir`，需要不同绑定时请分别命名。`LOCAL["simulators"]` 按实例名合并，也可用包映射修改原包列表中的一个包，其余选中的包继续生效。切换 `git` 和 `path` 时会清理原来源专用字段。
+
+`defines`、`checks` 的字符串以及 `run.opts` 支持 `{pkg_commit:NAME}`。A 端用选中实例所引用包的克隆目录 `.solouvm/packages/NAME` 中的 Git HEAD 前 12 位替换，例如 `defines: ["VIP_REV={pkg_commit:vip}"]`。没有克隆时替换为 `absent`，名称不在实例生效包集合中时配置加载失败。
+
 将旧 `simulator` 改为 `default_simulator`，并将旧 `sim` 搬到对应条目的 `overrides`。将 `module load` 等仿真器专用环境移到条目 `setup`。
 
 | 键 | 说明 | 示例（VCS 内置值） |

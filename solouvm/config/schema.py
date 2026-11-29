@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import posixpath
+import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from solouvm.backends.base import SimulatorProfile
@@ -490,6 +492,62 @@ class PackageConfig:
     priority: int | None = None
 
 
+SIMULATOR_SETTINGS = ("packages", "top", "defines", "incdirs", "builds", "run", "checks")
+_PKG_COMMIT = re.compile(r"\{pkg_commit:([^{}]*)\}")
+
+
+@dataclass
+class SimulatorSettings:
+    packages: dict[str, PackageConfig]
+    top: str
+    defines: list[str]
+    incdirs: list[str]
+    builds: dict[str, BuildConfig]
+    run: RunConfig
+    checks: Checks
+
+    def resolve_commits(self, lookup: Callable[[str], str], *, path: str) -> dict[str, object]:
+        commits: dict[str, str] = {}
+
+        def expand(value: str | None, field_name: str) -> str | None:
+            if value is None:
+                return None
+
+            def substitute(match: re.Match[str]) -> str:
+                name = match[1]
+                if name not in self.packages:
+                    raise ConfigError(f"{path}.{field_name}: unknown package {name!r} in pkg_commit")
+                if name not in commits:
+                    commits[name] = lookup(name)
+                return commits[name]
+
+            return _PKG_COMMIT.sub(substitute, value)
+
+        defines = list(dict.fromkeys(expand(item, "defines") for item in self.defines))
+        opts = [expand(item, "run.opts") for item in self.run.opts]
+        regexes = {
+            name: tuple(expand(item, f"checks.{name}") for item in values)
+            for name in ("fail_regex", "pass_regex", "env_fail_regex")
+            if (values := getattr(self.checks, name)) is not None
+        }
+        waivers = [
+            {name: expand(getattr(waiver, name), f"checks.waivers.{name}")
+             for name in ("id", "regex", "reason")}
+            for waiver in self.checks.waivers
+        ]
+        if not commits:
+            return {}
+        try:
+            checks = replace(
+                self.checks, **regexes,
+                waivers=tuple(replace(waiver, **values) for waiver, values in
+                              zip(self.checks.waivers, waivers)),
+            )
+        except ConfigError as exc:
+            raise ConfigError(f"{path}.checks: {exc.message}") from None
+        return {"defines": defines, "run": replace(self.run, opts=opts), "checks": checks}
+
+
 @dataclass(frozen=True)
 class RootDirConfig:
     path: str
@@ -543,6 +601,7 @@ class Config:
     sources: dict[str, str] = field(default_factory=dict)  # 键路径 -> default|conf|local|cli
     provider_override: str | None = None
     rootdirs: dict[str, RootDirConfig] = field(default_factory=dict)
+    _sim_settings: dict[str, SimulatorSettings] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def profile(self) -> SimulatorProfile:
@@ -552,9 +611,39 @@ class Config:
     def effective_provider(self) -> str:
         return self.provider_override or self.profile.provider or self.provider
 
-    def select_simulator(self, name: str) -> SimulatorProfile:
+    def _require_simulator(self, name: str) -> None:
         if name not in self.simulators:
             known = ", ".join(sorted(self.simulators))
             raise ConfigError(f"unknown simulator {name!r}; declared simulators: {known}")
+
+    def packages_for_simulator(self, name: str) -> dict[str, PackageConfig]:
+        self._require_simulator(name)
+        settings = self._sim_settings.get(name)
+        return settings.packages if settings is not None else self.packages
+
+    def for_simulator(self, name: str) -> Config:
+        self._require_simulator(name)
+        settings = self._sim_settings.get(name)
+        if settings is None:
+            return replace(self, active_simulator=name)
+        view = replace(self, active_simulator=name, **vars(deepcopy(settings)))
+        return view.refresh_package_commits()
+
+    def refresh_package_commits(self) -> Config:
+        from solouvm.packages import package_head
+
+        settings = self._sim_settings.get(self.active_simulator)
+        if settings is None:
+            return self
+        changes = settings.resolve_commits(
+            lambda name: package_head(self.root, self.packages[name]) or "absent",
+            path=f"simulator {self.active_simulator!r}",
+        )
+        return replace(self, **changes) if changes else self
+
+    def select_simulator(self, name: str) -> SimulatorProfile:
+        view = self.for_simulator(name)
         self.active_simulator = name
+        for field_name in SIMULATOR_SETTINGS:
+            setattr(self, field_name, getattr(view, field_name))
         return self.profile
