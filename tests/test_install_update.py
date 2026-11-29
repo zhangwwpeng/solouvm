@@ -63,6 +63,8 @@ def test_install_sh_user_precompiles_pyc_and_prints_path_guidance(tmp_path: Path
         "HOME": str(fake_home),
         "SHELL": "/bin/zsh",
     }
+    if "LD_LIBRARY_PATH" in os.environ:
+        env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
     proc = subprocess.run(
         ["bash", str(INSTALL_SH), "--user", "--python", sys.executable],
         cwd=REPO_ROOT,
@@ -110,7 +112,7 @@ def test_install_sh_user_precompiles_pyc_and_prints_path_guidance(tmp_path: Path
     # Run installed CLI inside a clean user project without any solouvm library installed there
     user_proj = tmp_path / "clean_proj"
     user_proj.mkdir()
-    clean_env = {"PATH": f"{fake_home / '.local' / 'bin'}:/usr/bin:/bin", "HOME": str(fake_home)}
+    clean_env = {**env, "PATH": f"{bin_path.parent}:/usr/bin:/bin"}
 
     ver = subprocess.run(
         [str(bin_path), "--version"],

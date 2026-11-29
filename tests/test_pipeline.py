@@ -944,6 +944,7 @@ def test_pty_live_build_and_regress_with_rich(tmp_path: Path) -> None:
         echo "UVM_ERROR :    0"
         echo "UVM_FATAL :    0"
         echo "sim time: 50000ns"
+        echo "PTY_SIM_TAIL [AXI_MON]"
         """,
     )
     comp_sh.chmod(0o755)
@@ -1026,8 +1027,11 @@ def test_pty_live_build_and_regress_with_rich(tmp_path: Path) -> None:
 
     r_rc, r_out = _run_in_pty("regress")
     assert r_rc == 0, r_out
-    assert "PTY_SIM_LINE_1 [AXI_MON]" in r_out
     r_plain = ansi_re.sub("", r_out)
+    assert "PTY_SIM_TAIL [AXI_MON]" in r_plain
+    sim_logs = list(run_dir(proj, resolve_run_id(proj, None)).glob("*/try1/sim.log"))
+    assert len(sim_logs) == 1
+    assert "PTY_SIM_LINE_1 [AXI_MON]" in sim_logs[0].read_text(encoding="utf-8").splitlines()
     assert "[info]  Compile   [build/default] cached" in r_plain
     for st in ("Generate", "Sync", "Compile", "Simulate", "Judge"):
         assert f"[info]  {st}" in r_plain

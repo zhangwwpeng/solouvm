@@ -142,7 +142,8 @@ def test_completion_scripts_pass_real_shell_syntax(tmp_path: Path) -> None:
         subprocess.run([path_bash, "-n", str(bash_file)], check=True)
 
     zsh_bin = shutil.which("zsh")
-    assert zsh_bin is not None
+    if zsh_bin is None:
+        pytest.skip("zsh not installed")
     subprocess.run([zsh_bin, "-n", str(zsh_file)], check=True)
 
 
@@ -224,7 +225,8 @@ def test_zsh_completion_live_sourcing(tmp_path: Path) -> None:
     zsh_file.write_text(generate_completion("zsh"), encoding="utf-8")
 
     zsh_bin = shutil.which("zsh")
-    assert zsh_bin is not None
+    if zsh_bin is None:
+        pytest.skip("zsh not installed")
 
     # 1. Source when compdef is not defined yet: succeeds cleanly and defines _solouvm
     proc1 = subprocess.run(
