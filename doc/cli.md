@@ -622,3 +622,8 @@ solouvm judge
 ```
 
 编译失败时 `make build` 返回非 0，`make build && make regress` 会在编译失败处停下（D-07）。
+
+## CI
+
+The Gitea Actions job installs nothing system-wide: `zsh`, `shellcheck` and
+`python3-venv` are pre-installed on the runner, and the suite runs in a throwaway venv.
