@@ -90,33 +90,72 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
     sources = {}
     for index, selected in enumerate(config.pkg_use):
         pkg = config.pkgs[selected.name]
-        file = pkg.dotf or pkg.root / "filelist.py"
-        if not file.is_file() or not os.access(file, os.R_OK):
-            error = _source_error(
-                pkg, file, "dotf" if pkg.dotf else "FILES",
-                "source filelist is unreadable on A",
-                hint=(_MIRROR_HINT if pkg.external else
-                      f"run 'solouvm pkg sync {pkg.name} --sim {config.active_simulator}'" if pkg.git else None),
+        if pkg.inline:
+            filelist = pkg.root / "filelist.py"
+            if filelist.exists() or filelist.is_symlink():
+                raise _source_error(
+                    pkg,
+                    filelist,
+                    "FILES",
+                    "inline manifest conflicts with existing filelist.py",
+                    hint="remove inline files/incdirs/defines/options or remove filelist.py",
+                )
+            if not pkg.root.is_dir() or not os.access(pkg.root, os.R_OK | os.X_OK):
+                error = _source_error(
+                    pkg,
+                    pkg.root,
+                    "FILES",
+                    "source directory is unreadable on A",
+                    hint=(
+                        _MIRROR_HINT if pkg.external else
+                        f"run 'solouvm pkg sync {pkg.name} --sim {config.active_simulator}'"
+                        if pkg.git else None
+                    ),
+                )
+                if pkg.git or config.implicit_project or not pkg.external:
+                    raise ConfigError(error.message, code="FILES_MISSING", file=pkg.root, hint=error.hint)
+                raise error
+            local_source = any(
+                config.sources.get(f"pkgs.{pkg.name}.{key}") == "local"
+                for key in ("files", "incdirs", "defines", "options")
             )
-            if pkg.git or config.implicit_project or not pkg.external:
-                raise ConfigError(error.message, code="FILES_MISSING", file=file, hint=error.hint)
-            raise error
-        try:
-            if not file.resolve().is_relative_to(pkg.root):
-                raise ConfigError("source filelist escapes the pkg root")
-            if pkg.dotf is not None:
-                groups = {"rtl": []}
-                metadata = {}
-                declared_priority = pkg.priority
-                depends = pkg.depends
-            else:
-                loaded = load_filelist_meta(pkg.root, pkg_model=True)
-                groups = _groups(loaded.spec)
-                metadata = loaded.pkg_metadata
-                declared_priority = loaded.priority if "PRIORITY" in metadata else None
-                depends = loaded.depends
-        except (ConfigError, OSError, RuntimeError) as exc:
-            raise _source_error(pkg, file, "dotf" if pkg.dotf else "FILES", str(exc)) from exc
+            file = config.root / ("solouvm.local.py" if local_source else "solouvm.conf.py")
+            groups = {"rtl": list(pkg.files)}
+            metadata = {
+                "INCDIRS": list(pkg.incdirs),
+                "DEFINES": list(pkg.defines),
+                "OPTIONS": list(pkg.options),
+            }
+            declared_priority = None
+            depends = ()
+        else:
+            file = pkg.dotf or pkg.root / "filelist.py"
+            if not file.is_file() or not os.access(file, os.R_OK):
+                error = _source_error(
+                    pkg, file, "dotf" if pkg.dotf else "FILES",
+                    "source filelist is unreadable on A",
+                    hint=(_MIRROR_HINT if pkg.external else
+                          f"run 'solouvm pkg sync {pkg.name} --sim {config.active_simulator}'" if pkg.git else None),
+                )
+                if pkg.git or config.implicit_project or not pkg.external:
+                    raise ConfigError(error.message, code="FILES_MISSING", file=file, hint=error.hint)
+                raise error
+            try:
+                if not file.resolve().is_relative_to(pkg.root):
+                    raise ConfigError("source filelist escapes the pkg root")
+                if pkg.dotf is not None:
+                    groups = {"rtl": []}
+                    metadata = {}
+                    declared_priority = pkg.priority
+                    depends = pkg.depends
+                else:
+                    loaded = load_filelist_meta(pkg.root, pkg_model=True)
+                    groups = _groups(loaded.spec)
+                    metadata = loaded.pkg_metadata
+                    declared_priority = loaded.priority if "PRIORITY" in metadata else None
+                    depends = loaded.depends
+            except (ConfigError, OSError, RuntimeError) as exc:
+                raise _source_error(pkg, file, "dotf" if pkg.dotf else "FILES", str(exc)) from exc
         if "LIB" in metadata and type(metadata["LIB"]) is not bool:
             raise _source_error(pkg, file, "LIB", "expected a boolean")
         if "PRIORITY" in metadata and metadata["PRIORITY"] is None:

@@ -212,6 +212,8 @@ CFG = {
 
 显式 `pkgs` 的生效包由 `use` 决定。仿真器条目中的 `use` 整份替换全局列表。`DEPENDS` 要求被依赖的包排在前面，当前可排入的包按 `priority`、`use` 索引排序。优先级依次取 `use(priority=...)`、包声明值、默认 100。目录包在 `filelist.py` 声明 `PRIORITY`、`DEPENDS`、`LIB`，还可声明 `INCDIRS`、`DEFINES`、`OPTIONS`。`dotf` 包在声明中使用 `priority`、`depends`、`lib`。`use(opts=...)` 为预留字段，预编译库请求会报错。
 
+对于没有也不适合放置 `filelist.py` 的目录或 Git 包（如外部共享只读源码 `${UVM_HOME}`），可在 `pkgs.<name>` 中直接声明内联清单键（均为 `list[str]`，不支持函数形式）：`files`（等价于 `FILES`）、`incdirs`（等价于 `INCDIRS`）、`defines`（等价于 `DEFINES`）、`options`（等价于 `OPTIONS`）。`path` 允许环境变量（在 A 端展开），`b_path` 仍必须是字面绝对路径。声明任一内联键时不再要求 `filelist.py`，但两者**互斥**——目录中同时存在 `filelist.py` 会报 `CFG_INVALID`；内联 `files`/`incdirs` 同样只接受包内相对路径并应用相同的 glob/`-f`/`-v` 展开与越界/重复校验。
+
 新模型的清单只接受包内相对路径。`-f` 从包根解释清单内容，`-F` 从清单所在目录解释，`-v` 可引用单文件。绝对路径、变量、`~`、越界和 `-y` 会报错。父包的 glob 自动排除子包文件，显式引用子包文件会报错。省略 `pkgs` 时，项目根 `filelist.py` 作为隐式 `project` 包读取并应用同一语法。迁移旧键见 §4.5。`doctor` 检查生效的外部包在 B 端的 `b_path`。
 
 ### 2.7 `simulators`

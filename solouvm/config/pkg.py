@@ -12,6 +12,7 @@ from solouvm.errors import ConfigError
 
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 _MIRROR_HINT = "mount the shared filesystem or configure a local mirror path in solouvm.local.py"
+_INLINE_KEYS = frozenset({"files", "incdirs", "defines", "options"})
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,11 @@ class Pkg:
     priority: int | None = None
     depends: tuple[str, ...] = ()
     lib: bool = False
+    inline: bool = False
+    files: tuple[str, ...] = ()
+    incdirs: tuple[str, ...] = ()
+    defines: tuple[str, ...] = ()
+    options: tuple[str, ...] = ()
 
 
 def _text(value: object, field: str) -> str:
@@ -80,6 +86,15 @@ def _metadata(raw: dict, prefix: str) -> tuple[int | None, tuple[str, ...], bool
     return priority, names, lib
 
 
+def _inline_list(raw: dict, key: str, prefix: str) -> tuple[str, ...]:
+    if key not in raw:
+        return ()
+    value = raw[key]
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError(f"{prefix}.{key}: expected a list of strings")
+    return tuple(value)
+
+
 def build_pkgs(root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str]) -> dict[str, Pkg]:
     if not isinstance(raw_pkgs, dict):
         raise ConfigError("pkgs: expected a mapping")
@@ -99,11 +114,18 @@ def build_pkgs(root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str
             raise ConfigError(f"{prefix}: declare exactly one of git, path, dir, or dotf")
         source_key = choices.pop()
         extra = {
-            "git": {"ref", "subdir"}, "path": {"b_path"}, "dir": {"b_path"},
+            "git": {"ref", "subdir", *_INLINE_KEYS},
+            "path": {"b_path", *_INLINE_KEYS},
+            "dir": {"b_path", *_INLINE_KEYS},
             "dotf": {"b_path", "priority", "depends", "lib"},
         }[source_key]
         if unknown := raw.keys() - {"kind", source_key} - extra:
             raise ConfigError(f"{prefix}: unsupported field(s) for {source_key}: {', '.join(sorted(map(str, unknown)))}")
+        inline = bool(raw.keys() & _INLINE_KEYS)
+        inline_files = _inline_list(raw, "files", prefix)
+        inline_incdirs = _inline_list(raw, "incdirs", prefix)
+        inline_defines = _inline_list(raw, "defines", prefix)
+        inline_options = _inline_list(raw, "options", prefix)
         field = f"{prefix}.{source_key}"
         source = _text(expand(field, _text(raw[source_key], field)), field)
         kind = _text(raw["kind"], f"{prefix}.kind") if "kind" in raw else None
@@ -146,6 +168,12 @@ def build_pkgs(root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str
                 and os.access(local, os.R_OK | (0 if dotf else os.X_OK))
             ):
                 raise ConfigError(f"{field}: external pkg is unreadable on A: {local}", hint=_MIRROR_HINT)
+            filelist = pkg_root / "filelist.py"
+            if inline and (filelist.exists() or filelist.is_symlink()):
+                raise ConfigError(
+                    f"{prefix}: inline manifest conflicts with existing filelist.py",
+                    hint="remove inline files/incdirs/defines/options or remove filelist.py",
+                )
         if other := roots.get(pkg_root):
             raise ConfigError(
                 f"{prefix}: pkg {name!r} and {other!r} share root {pkg_root}",
@@ -156,6 +184,7 @@ def build_pkgs(root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str
         packages[name] = Pkg(
             name, pkg_root, source, kind, source if source_key == "git" else None,
             ref, dotf, b_path, external, priority, depends, lib,
+            inline, inline_files, inline_incdirs, inline_defines, inline_options,
         )
     return packages
 
