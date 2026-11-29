@@ -333,9 +333,6 @@ def load_config(
 
 
 def _merge_pkg_declarations(base: object, overrides: dict) -> dict:
-    if not isinstance(base, dict):
-        return overrides
-
     def normalize(entry: object) -> object:
         if isinstance(entry, str):
             return {"git": entry}
@@ -343,20 +340,19 @@ def _merge_pkg_declarations(base: object, overrides: dict) -> dict:
             return {("path" if key == "dir" else key): value for key, value in entry.items()}
         return entry
 
-    previous = dict(base)
-    updates = dict(overrides)
-    for name, override in updates.items():
-        original = normalize(previous.get(name))
-        if original is None:
+    merged = dict(base) if isinstance(base, dict) else {}
+    for name, entry in overrides.items():
+        original = normalize(merged.get(name))
+        override = normalize(entry)
+        if not isinstance(original, dict) or not isinstance(override, dict):
+            merged[name] = entry
             continue
-        override = updates[name] = normalize(override)
-        if isinstance(original, dict) and isinstance(override, dict):
-            previous[name] = original
-            keys = {"git", "path", "dotf"}
-            new_source = override.keys() & keys
-            if new_source and original.keys() & keys != new_source:
-                previous[name] = {key: original[key] for key in ("kind",) if key in original}
-    return deep_merge(previous, updates)
+        keys = {"git", "path", "dotf"}
+        new_source = override.keys() & keys
+        if new_source and original.keys() & keys != new_source:
+            original = {key: original[key] for key in ("kind",) if key in original}
+        merged[name] = deep_merge(original, override)
+    return merged
 
 
 def _merge_simulators(base: list, layer: object) -> list:

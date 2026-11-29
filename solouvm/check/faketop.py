@@ -24,7 +24,7 @@ from solouvm.check.slang import (
     parse_text_diagnostics,
 )
 from solouvm.errors import ConfigError, InfraError
-from solouvm.gen.filelist import write_filelists
+from solouvm.gen.filelist import write_filelist_readme, write_filelists
 from solouvm.gen.makefile import expand_template
 from solouvm.gen.pkg import (
     PkgFileList,
@@ -206,6 +206,7 @@ def write_tb_filelist(config: Config, files: FileList) -> Path:
 
     dotf_path = check_dir / "filelist.tb.f"
     dotf_path.write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
+    write_filelist_readme(check_dir)
     return dotf_path
 
 

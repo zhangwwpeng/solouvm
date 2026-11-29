@@ -89,6 +89,7 @@ VERSION = __version__
 _DEFAULT_LIMIT = 50
 _HISTORICAL = {"judge", "wave", "explain", "status", "log", "stop", "cov merge", "cov report", "report", "rerun"}
 _LEGACY_READS = {"status", "log", "explain", "report"}
+_PACKAGE_CHECK_COMMANDS = {"judge", "rerun", "cov merge", "cov report"}
 
 
 def _load_project(args: argparse.Namespace) -> Config:
@@ -145,7 +146,8 @@ def _select_command(args: argparse.Namespace, config: Config) -> None:
         profile = config.select_simulator(plan.simulator)
         if profile.builtin != plan.sim_builtin:
             raise ConfigError(f"run {actual}: simulator {plan.simulator} has been rebound to a different built-in family")
-        check_plan_packages(config, plan)
+        if command in _PACKAGE_CHECK_COMMANDS:
+            check_plan_packages(config, plan)
         runtime.bind(profile)
         return
     runtime.bind(config.select_simulator(requested or config.default_simulator))
@@ -161,9 +163,6 @@ def _latest_sim_run(config: Config, simulator: str) -> str:
 def _report_payload(config: Config, run_id: str, plan: Plan | None = None) -> dict:
     directory = run_dir(config.root, run_id)
     plan = plan or read_plan(directory / "plan.json")
-    if plan.packages is not None and plan.simulator in config.simulators:
-        view = config if plan.simulator == config.active_simulator else config.for_simulator(plan.simulator)
-        check_plan_packages(view, plan)
     payload = read_results_json(directory / "results.json")
     if not plan.legacy and payload.get("simulator") != plan.simulator:
         raise RecordError(f"run {run_id}: plan and results disagree on simulator")
@@ -229,7 +228,10 @@ def _resolve_run_provider(
     plan = getattr(args, "historical_plan", None)
     if plan is None:
         plan = read_plan(run_dir(config.root, actual_run) / "plan.json")
-        if plan.packages is not None and plan.simulator in config.simulators:
+        if (
+            args.canon_cmd in _PACKAGE_CHECK_COMMANDS
+            and plan.packages is not None and plan.simulator in config.simulators
+        ):
             check_plan_packages(config.for_simulator(plan.simulator), plan)
     if getattr(args, "provider", None):
         return default_provider, plan
@@ -1346,6 +1348,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         all_files=args.all_files,
         locks=args.locks,
         local_only=args.local_only,
+        passed_jobs=args.passed_jobs,
     )
     if ui.is_json_mode():
         output.emit_json("clean", res)
@@ -1529,8 +1532,12 @@ def main(argv: list[str] | None = None) -> int:
                 ui.reset()
                 hooks.reset()
     except ConfigError as exc:
-        print(exc.message, file=sys.stderr)
-        return 2
+        if "--json" in (sys.argv[1:] if argv is None else argv):
+            payload = output.make_error_envelope("solouvm", exc)
+            print(json.dumps(payload, indent=2, ensure_ascii=False), flush=True)
+        else:
+            print(exc.message, file=sys.stderr)
+        return exc.exit_code
 
 
 def _main(argv: list[str] | None = None) -> int:

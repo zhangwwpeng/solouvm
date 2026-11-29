@@ -29,7 +29,7 @@ from solouvm.check.slang import (
     resolve_in_root,
 )
 from solouvm.errors import ConfigError, InfraError
-from solouvm.gen.filelist import _build_lines
+from solouvm.gen.filelist import FILELIST_README, _build_lines, write_filelist_readme
 from solouvm.gen.pkg import (
     PkgFileList,
     check_external_packages,
@@ -639,6 +639,7 @@ def _write_incremental_dotf(
         )
         dotf_path = check_dir / "filelist.rtl.inc.f"
         dotf_path.write_text("".join(f"{line}\n" for line in groups["rtl"]), encoding="utf-8")
+        write_filelist_readme(check_dir)
         return dotf_path
 
     outside_map = {entry.path: entry.outside_root for entry in files.entries}
@@ -687,6 +688,7 @@ def _write_incremental_dotf(
 
     dotf_path = check_dir / "filelist.rtl.inc.f"
     dotf_path.write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
+    write_filelist_readme(check_dir)
     return dotf_path
 
 
@@ -772,6 +774,7 @@ def run_incremental_rtl(
         {
             *script_files,
             dotf_path.relative_to(root).as_posix(),
+            dotf_path.with_name(FILELIST_README).relative_to(root).as_posix(),
             *package_sync_files(root, config),
         }
     )

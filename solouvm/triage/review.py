@@ -141,7 +141,7 @@ def _review_simulator(config: Config, plan: Plan) -> Iterator[Config]:
         )
     selected = config.for_simulator(profile.name)
     check_plan_packages(selected, plan)
-    with runtime.use_simulator(profile):
+    with runtime.simulator_context(profile):
         yield selected
 
 

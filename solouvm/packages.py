@@ -11,7 +11,7 @@ from pathlib import Path
 
 from solouvm import runtime
 from solouvm.collect.files import DEFAULT_FILELIST_PRIORITY, FILELIST_NAME, FileList, load_filelist_meta
-from solouvm.config.pkg import Pkg
+from solouvm.config.pkg import Pkg, check_inline_filelist
 from solouvm.config.schema import Config, PackageConfig
 from solouvm.errors import ConfigError, InfraError, SolouvmError
 from solouvm.providers.base import log_command
@@ -329,11 +329,18 @@ def list_packages(config: Config, *, all_simulators: bool = False) -> list[dict[
         error = None
         if not checkout.is_dir():
             error = "not fetched" if pkg.git else "directory missing"
+        elif pkg.inline:
+            try:
+                check_inline_filelist(filelist, f"pkg {pkg.name!r} FILES")
+            except ConfigError as exc:
+                error = exc.message
+            if error is None and (not pkg.root.is_dir() or not os.access(pkg.root, os.R_OK | os.X_OK)):
+                error = f"source directory missing or unreadable: {pkg.root}"
         elif not filelist.is_file() or not os.access(filelist, os.R_OK):
             error = f"filelist missing or unreadable: {filelist}"
         elif not pkg.dotf:
             try:
-                with runtime.use_simulator(config.simulators[simulators[0]]):
+                with runtime.simulator_context(config.simulators[simulators[0]]):
                     meta = load_filelist_meta(pkg.root, pkg_model=True)
                 priority = meta.priority
                 depends = list(meta.depends)

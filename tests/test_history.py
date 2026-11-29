@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from solouvm.backends import get_backend
+from solouvm.cli import main
 from solouvm.config import load_config
 from solouvm.errors import ConfigError
 from solouvm.history import (
@@ -81,6 +82,7 @@ def _write_results_file(
     jobs: list[dict[str, object]],
     *,
     partial: bool = False,
+    simulator: str | None = None,
 ) -> None:
     rdir = run_dir(root, run_id)
     rdir.mkdir(parents=True, exist_ok=True)
@@ -97,6 +99,7 @@ def _write_results_file(
     payload = {
         "schema": 1,
         "run_id": run_id,
+        **({"simulator": simulator} if simulator is not None else {}),
         "judged_at": judged_at.isoformat(timespec="seconds"),
         "partial": partial,
         "summary": {
@@ -470,3 +473,59 @@ def test_prune_keeps_run_while_compiling_before_first_job(tmp_path: Path) -> Non
     assert prune_history(tmp_path, keep=0)["removed_runs"] == []
     lock.rmdir()
     assert prune_history(tmp_path, keep=0)["removed_runs"] == ["compiling"]
+
+
+def test_clean_passed_jobs_honors_retention_and_preserves_diagnostics(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _make_project(tmp_path)
+    _write(root / "solouvm.local.py", 'LOCAL = {"history": {"keep": 3}}\n')
+    now = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    for age, run in enumerate(("active", "partial", "retained", "older")):
+        date = now - timedelta(hours=age)
+        pass_dir = f".solouvm/runs/{run}/pass__1"
+        fail_dir = f".solouvm/runs/{run}/fail__1"
+        jobs = [
+            {"job_id": job_id, "case": case, "seed": 1, "build": "default", "params": {},
+             "opts": [], "env": {}, "timeout_s": 60, "retry": 0, "tags": [], "dir": directory}
+            for job_id, case, directory in (("pass__1", "pass", pass_dir), ("fail__1", "fail", fail_dir))
+        ]
+        _write_plan_file(root, run, date, jobs=jobs)
+        attempts = []
+        for number, status, wave in ((1, "fail", False), (2, "pass", False), (3, "pass", True)):
+            attempt_dir = root / pass_dir / f"try{number}"
+            for name in ("sim.log", "ucli.key", "wave.vcd"):
+                _write(attempt_dir / name, "retention fixture\n")
+            attempts.append({"try": number, "status": status, "wave": wave,
+                             "log": f"{pass_dir}/try{number}/sim.log"})
+        _write(root / fail_dir / "try1/sim.log", "failed job\n")
+        _write_results_file(root, run, date, [
+            {"job_id": "pass__1", "status": "pass", "attempts": attempts},
+            {"job_id": "fail__1", "status": "fail",
+             "attempts": [{"try": 1, "status": "pass", "log": f"{fail_dir}/try1/sim.log"}]},
+        ], partial=run == "partial", simulator="fake")
+
+    _write(root / ".solouvm/runs/active/pass__1/try2/job.facts",
+           "schema=1\ngenerator=solouvm 0.1.0\nkind=job\nrun_id=active\njob_id=pass__1\n"
+           "try=2\nhost=box\npid=11\ntimeout_impl=builtin\nstarted_at=2026-11-29T00:00:00Z\nstate=running\n")
+    command = ["--json", "-c", str(root), "clean", "--passed-jobs", "--local-only"]
+    assert main(command) == 0
+    retained = run_dir(root, "retained")
+    successful = retained / "pass__1/try2"
+    removed = [successful / "sim.log", successful / "ucli.key"]
+    assert json.loads(capsys.readouterr().out)["data"]["removed"] == [
+        path.relative_to(root).as_posix() for path in removed
+    ]
+    assert all(not path.exists() for path in removed)
+    assert all((retained / name).is_file() for name in (
+        "plan.json", "results.json", "pass__1/try1/sim.log", "pass__1/try2/wave.vcd",
+        "pass__1/try3/sim.log", "fail__1/try1/sim.log",
+    ))
+    assert all((run_dir(root, run) / "pass__1/try2/sim.log").is_file() for run in ("active", "partial", "older"))
+    assert main(command) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["removed"] == []
+    _write(root / "solouvm.local.py", 'LOCAL = {"history": {"keep": 1}}\n')
+    _write(successful / "sim.log", "now outside the retention window\n")
+    assert main(command) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["removed"] == []
+    assert (successful / "sim.log").is_file()

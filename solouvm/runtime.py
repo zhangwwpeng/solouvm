@@ -64,15 +64,31 @@ def use_simulator(profile: SimulatorProfile) -> Iterator[None]:
     global _profile
     if threading.current_thread() is not threading.main_thread():
         raise ConfigError("use_simulator must run in the main thread")
-    if _loading_file is not None:
-        current_profile()
-    previous = _profile
+    previous = current_profile()
     _profile = profile
     try:
         yield
     finally:
         if _profile is profile:
             _profile = previous
+
+
+@contextmanager
+def simulator_context(profile: SimulatorProfile) -> Iterator[None]:
+    """Select a simulator for a library operation, restoring its caller's state."""
+    if _profile is not None:
+        with use_simulator(profile):
+            yield
+        return
+    if threading.current_thread() is not threading.main_thread():
+        raise ConfigError("simulator_context must run in the main thread")
+    if _loading_file is not None:
+        current_profile()
+    bind(profile)
+    try:
+        yield
+    finally:
+        reset()
 
 
 @contextmanager

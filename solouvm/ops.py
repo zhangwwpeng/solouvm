@@ -22,7 +22,7 @@ from solouvm.collect.cases import (
     _case_files,
     _load_file,
 )
-from solouvm.collect.pkg import resolve_pkgs
+from solouvm.collect.pkg import PkgResolution, resolve_pkgs
 from solouvm.config.load import expand_env, load_config
 from solouvm.errors import ERROR_CODES, ConfigError, SolouvmError
 from solouvm.gen.shell import sh_quote
@@ -52,6 +52,11 @@ __all__ = [
 _SV_DECL_RE = re.compile(
     r"^\s*(?:module|package)\s+(?:automatic\s+|static\s+)?([A-Za-z_][A-Za-z0-9_$]*)\b",
     re.MULTILINE,
+)
+_SV_MODULE_RE = re.compile(r"(?<![\w$])module\s+(?:(?:automatic|static)\s+)?([A-Za-z_][\w$]*)")
+_SV_INSTANCE_RE = re.compile(
+    r"(?<![\w$.:])([A-Za-z_][\w$]*)\s+(?:#\s*\((?:[^()]|\([^()]*\))*\)\s*)?"
+    r"([A-Za-z_][\w$]*)\s*(?:\[[^\]]*\]\s*)*\("
 )
 _SVH_LOC_RE = re.compile(r"^(.+?):(\d+):\s*(.+)$")
 _SVH_NOLINE_RE = re.compile(r"^(.+?):\s*(.+)$")
@@ -163,6 +168,37 @@ def _check_duplicate_sv_modules(
                     req="F-08",
                 )
             )
+
+
+def _check_top_group(root: Path, top: str, resolved: PkgResolution, issues: list[ValidationIssue]) -> None:
+    files = [(item.path, item.group) for item in resolved.entries]
+    files.extend((lib.path.path, lib.group) for lib in resolved.directives["libs"] if lib.path)
+    sources = {
+        (path, group): strip_sv_comments(path.read_text(encoding="utf-8", errors="replace"), blank_strings=True)
+        for path, group in files if path.suffix.lower() in {".sv", ".svh", ".v", ".vh"}
+    }
+    modules = {
+        name for (_, group), text in sources.items() if group == "rtl"
+        for name in _SV_MODULE_RE.findall(text)
+    }
+    roots = {top, "$root"}
+    roots.update(
+        name for (_, group), text in sources.items() if group == "top"
+        for module, name in _SV_INSTANCE_RE.findall(text) if module in modules
+    )
+    hierarchy = "|".join(re.escape(name) for name in sorted(roots))
+    restricted = re.compile(
+        rf"(?<![\w$\\])\bbind\b|(?<![\w$.\\])(?:{hierarchy})(?:\s*\[[^\]]*\])*\s*\."
+    )
+    for (path, group), text in sources.items():
+        if group == "top":
+            continue
+        for match in restricted.finditer(text):
+            issues.append(ValidationIssue(
+                file=_rel_display(root, path), line=text.count("\n", 0, match.start()) + 1,
+                severity="error", code="CFG_INVALID", req="F-04a",
+                message=f"{match.group().strip()!r} requires the 'top' file group (found {group!r})",
+            ))
 
 
 def _collect_cases_resilient(config: Config, issues: list[ValidationIssue]) -> list[CaseSource]:
@@ -277,6 +313,7 @@ def validate_project(
             message=exc.message, code=exc.code, hint=exc.hint,
         ))
     else:
+        _check_top_group(root, config.top, resolved, issues)
         _check_duplicate_sv_modules(root, [
             str(item.path.relative_to(root.resolve())) if not item.pkg.external else str(item.path)
             for item in resolved.entries

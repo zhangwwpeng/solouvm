@@ -886,6 +886,47 @@ def _build_is_active(build_dir: Path) -> bool:
         return raw.state == "running"
 
 
+def passed_job_artifacts(root: Path, *, keep: int) -> dict[str, list[str]]:
+    """Find disposable artifacts of passing attempts in the retained history."""
+    artifacts: dict[str, list[str]] = {}
+    for directory, _, _, results in _sorted_run_dirs(root)[:keep]:
+        if not results or results.get("partial") is not False or results.get("run_id") != directory.name:
+            continue
+        jobs = results.get("jobs")
+        if not isinstance(jobs, list):
+            continue
+        try:
+            plan = read_plan(directory / "plan.json")
+        except ConfigError:
+            continue
+        if plan.run_id != directory.name or (not plan.legacy and results.get("simulator") != plan.simulator):
+            continue
+        job_dirs = {job.job_id: job.dir for job in plan.jobs}
+        for job in jobs:
+            if (
+                not isinstance(job, dict) or job.get("status") != "pass"
+                or job.get("judged_status", "pass") != "pass"
+            ):
+                continue
+            job_id = job.get("job_id")
+            attempts = job.get("attempts")
+            if not isinstance(job_id, str) or job_id not in job_dirs or not isinstance(attempts, list):
+                continue
+            for attempt in attempts:
+                if not isinstance(attempt, dict) or attempt.get("status") != "pass" or attempt.get("wave"):
+                    continue
+                number = attempt.get("try")
+                if type(number) is not int or number < 1:
+                    continue
+                attempt_dir = f"{job_dirs[job_id]}/try{number}"
+                if attempt.get("log") != f"{attempt_dir}/sim.log":
+                    continue
+                artifacts.setdefault(directory.name, []).extend(
+                    f"{attempt_dir}/{name}" for name in ("sim.log", "transcript", "ucli.key", "xrun.history")
+                )
+    return {run: list(dict.fromkeys(paths)) for run, paths in artifacts.items()}
+
+
 def prune_history(
     root: Path,
     *,

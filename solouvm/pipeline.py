@@ -27,11 +27,13 @@ from solouvm.gen import (
     render_run_job,
     write_generated_project_files,
 )
+from solouvm.gen.filelist import FILELIST_ARTIFACTS
 from solouvm.gen.pkg import PkgFileList, check_external_packages, package_files
 from solouvm.history import (
     capture_env,
     controller_is_active,
     detect_sim_version,
+    passed_job_artifacts,
     prune_history,
     resolve_run_id,
     run_dir,
@@ -236,17 +238,19 @@ def _preview_gen(
         build_keys = _pkg_build_keys(config, provider, plan, build_keys, _b_root(config, provider))
     plan.builds = build_keys
 
-    group_files = ("filelist.f", "filelist.rtl.f", "filelist.tb.f", "filelist.top.f")
     manifest = [
         ".solouvm/Makefile",
         ".solouvm/gen/bin/fake_sim.sh",
         ".solouvm/gen/bin/launch.sh",
         ".solouvm/gen/bin/run_job.sh",
         f".solouvm/runs/{plan.run_id}/run.mk",
-        *(f".solouvm/gen/{gf}" for gf in group_files),
+        *(f".solouvm/gen/{name}" for name in FILELIST_ARTIFACTS),
     ]
     for mode, key in sorted(build_keys.items()):
-        manifest.extend(f"{build_path(mode, plan.simulator or backend.name, key)}/{gf}" for gf in group_files)
+        manifest.extend(
+            f"{build_path(mode, plan.simulator or backend.name, key)}/{name}"
+            for name in FILELIST_ARTIFACTS
+        )
     manifest.extend(package_sync_files(root, config))
     return sorted(set(manifest))
 
@@ -642,12 +646,12 @@ def _gen_manifest(
         ".solouvm/gen/bin/run_job.sh",
         f".solouvm/runs/{plan.run_id}/run.mk",
     ]
-    for group_file in ("filelist.f", "filelist.rtl.f", "filelist.tb.f", "filelist.top.f"):
+    for group_file in FILELIST_ARTIFACTS:
         rel = f".solouvm/gen/{group_file}"
         if (root / rel).is_file():
             manifest.append(rel)
     for mode, key in sorted(plan.builds.items()):
-        for group_file in ("filelist.f", "filelist.rtl.f", "filelist.tb.f", "filelist.top.f"):
+        for group_file in FILELIST_ARTIFACTS:
             rel = f"{build_path(mode, plan.simulator, key)}/{group_file}"
             if (root / rel).is_file():
                 manifest.append(rel)
@@ -3066,9 +3070,12 @@ def clean_project(
     all_files: bool = False,
     locks: bool = False,
     local_only: bool = False,
+    passed_jobs: bool = False,
 ) -> dict[str, object]:
     """Clean ``.solouvm`` artifacts on A and (unless ``local_only``) B (D23, Y-06)."""
     root = Path(config.root)
+    if passed_jobs and (run_id is not None or all_files or locks):
+        raise ConfigError("clean --passed-jobs cannot be combined with --run, --all, or --locks")
     if run_id is not None and run_id.strip() == "latest":
         raise ConfigError(
             "clean --run requires an explicit run_id, not 'latest'",
@@ -3078,6 +3085,43 @@ def clean_project(
 
     removed: list[str] = []
     is_remote = not local_only and type(provider.transport) is not LocalTransport
+    if passed_jobs:
+        for run, paths in passed_job_artifacts(root, keep=config.history.keep).items():
+            directory = run_dir(root, run)
+            if run_is_active(directory):
+                continue
+            run_provider = provider
+            if not local_only and not config.provider_override:
+                recorded = read_plan(directory / "plan.json").provider
+                if recorded and recorded != provider.name:
+                    run_provider = get_provider(config, recorded)
+            remote = not local_only and type(run_provider.transport) is not LocalTransport
+            if remote and status_run(config=config, provider=run_provider, run_id=run)["active"]:
+                continue
+            for rel in paths:
+                path = root / rel
+                local_removed = path.parent.resolve() == root.resolve() / Path(rel).parent and (
+                    path.is_symlink() or path.is_file()
+                )
+                remote_removed = False
+                if remote and run_provider.transport.exists(rel):
+                    remote_removed = run_provider.transport.exec(
+                        [
+                            "sh", "-c",
+                            'target=$1; shift; for parent do [ ! -L "$parent" ] || exit 1; done; '
+                            '[ -f "$target" ] && rm -f -- "$target"',
+                            "sh", rel, *(str(parent) for parent in Path(rel).parents if parent != Path(".")),
+                        ],
+                        cwd=".", check=False,
+                    ) == 0
+                    if not remote_removed and run_provider.transport.exists(rel):
+                        raise InfraError(f"cannot remove passing attempt artifact {rel!r} on {run_provider.name!r}")
+                if local_removed:
+                    path.unlink(missing_ok=True)
+                if local_removed or remote_removed:
+                    removed.append(rel)
+        return {"removed": removed, "mode": "passed-jobs", "local_only": local_only}
+
     if all_files:
         has_local = (root / ".solouvm").exists()
         has_remote = is_remote and provider.transport.exists(".solouvm")

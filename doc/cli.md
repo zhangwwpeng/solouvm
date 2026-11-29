@@ -562,7 +562,10 @@ EOF
 | `--run RUN_ID` | 只删除指定轮次；破坏性操作不接受 `latest` |
 | `--all` | 删除整个 `.solouvm/`（A 与 B），保留用户文件 |
 | `--locks` | 清除残留的编译锁（D23） |
+| `--passed-jobs` | 仅清理 `history.keep` 保留轮次中已完成且通过的非波形尝试，删除 `sim.log` 和已知仿真中间文件（`transcript`、`ucli.key`、`xrun.history`） |
 | `--local-only` | 只清理 A |
+
+`clean --passed-jobs` 保留判定结果、运行事实、失败尝试日志、波形和覆盖率。已删除的原始日志将无法查看或用于重新判定。
 
 ### `solouvm help TOPIC`（M4）
 

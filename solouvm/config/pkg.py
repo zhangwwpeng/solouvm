@@ -95,6 +95,14 @@ def _inline_list(raw: dict, key: str, prefix: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def check_inline_filelist(filelist: Path, field: str, *, origin: Path | None = None) -> None:
+    if filelist.exists() or filelist.is_symlink():
+        raise ConfigError(
+            f"{field}: inline manifest conflicts with existing filelist.py", file=origin,
+            hint="remove inline files/incdirs/defines/options or remove filelist.py",
+        )
+
+
 def build_pkgs(root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str]) -> dict[str, Pkg]:
     if not isinstance(raw_pkgs, dict):
         raise ConfigError("pkgs: expected a mapping")
@@ -168,12 +176,8 @@ def build_pkgs(root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str
                 and os.access(local, os.R_OK | (0 if dotf else os.X_OK))
             ):
                 raise ConfigError(f"{field}: external pkg is unreadable on A: {local}", hint=_MIRROR_HINT)
-            filelist = pkg_root / "filelist.py"
-            if inline and (filelist.exists() or filelist.is_symlink()):
-                raise ConfigError(
-                    f"{prefix}: inline manifest conflicts with existing filelist.py",
-                    hint="remove inline files/incdirs/defines/options or remove filelist.py",
-                )
+            if inline:
+                check_inline_filelist(pkg_root / "filelist.py", prefix)
         if other := roots.get(pkg_root):
             raise ConfigError(
                 f"{prefix}: pkg {name!r} and {other!r} share root {pkg_root}",

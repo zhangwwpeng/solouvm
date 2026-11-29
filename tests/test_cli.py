@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import textwrap
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from solouvm import pipeline, runtime, ui
 from solouvm.cli import VERSION, main
+from solouvm.config import load_config
+from solouvm.errors import ConfigError
 from solouvm.init import init_project
 from solouvm.model import Job, Plan
 from solouvm.plan import write_plan
@@ -33,6 +37,34 @@ def test_version_text_and_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert payload["ok"] is True
     assert payload["command"] == "version"
     assert payload["data"] == {"version": VERSION}
+
+
+def test_runtime_requires_binding_and_reentrant_json_preserves_outer_state(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    project = _make_project(tmp_path)
+    profile = load_config(project).profile
+    with pytest.raises(ConfigError, match="no active simulator"):
+        with runtime.use_simulator(profile):
+            pytest.fail("entered an unbound simulator context")
+    with runtime.command_scope():
+        runtime.bind(profile)
+        ui.setup(json_mode=False, quiet=True, verbose=0, limit=1)
+        try:
+            temporary = replace(profile, name="alternate")
+            with runtime.use_simulator(temporary):
+                assert main(["--json", "--version"]) == 2
+                captured = capsys.readouterr()
+                envelope = json.loads(captured.out)
+                assert envelope["schema"] == 1 and not envelope["ok"]
+                assert envelope["error"]["code"] == "CFG_INVALID"
+                assert "already active" in envelope["error"]["message"]
+                assert captured.err == ""
+                assert runtime.current_profile() is temporary
+                assert not ui.is_json_mode() and ui.is_quiet()
+            assert runtime.current_profile() is profile
+        finally:
+            ui.reset()
 
 
 def test_empty_args_and_unknown_subcommand(capsys: pytest.CaptureFixture[str]) -> None:
@@ -335,6 +367,11 @@ def test_cli_report_text_html_output_and_compare(
     assert json_out["ok"] is True
     assert json_out["data"]["compare"]["baseline_run_id"] == "r_base"
     assert json_out["data"]["compare"]["new_failures"][0]["job_id"] == "smoke__1"
+    results = proj / ".solouvm/runs/r_base/results.json"
+    results.write_text(json.dumps({**json.loads(results.read_text()), "simulator": "other"}))
+    for arguments in (["--run", "r_base"], ["--run", "r_cur", "--compare", "r_base"]):
+        assert main(["--json", "-c", str(proj), "report", *arguments]) == 2
+        assert json.loads(capsys.readouterr().out)["error"]["code"] == "RECORD_INVALID"
 
 
 def test_cli_shard_seed_reconstructs_random_plan(
@@ -416,6 +453,7 @@ def test_cli_invalid_budget_and_max_fail_return_structured_json(
 def test_cli_post_run_commands_follow_plan_provider(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     proj = _make_project(tmp_path / "proj")
     alt_root = tmp_path / "alt_remote"
@@ -532,3 +570,22 @@ def test_cli_post_run_commands_follow_plan_provider(
     # Explicit --provider local overrides plan.provider and sees missing remote artifacts
     assert main(["--json", "-c", str(proj), "--provider", "local", "judge", "--run", run_id]) == 2
     _ = capsys.readouterr()
+    assert main(["--json", "-c", str(proj), "judge", "--run", run_id]) == 0
+    _ = capsys.readouterr()
+
+    plan.packages = ["previous"]
+    write_plan(proj / ".solouvm" / "runs" / run_id / "plan.json", plan)
+    for command in (["status"], ["log", "smoke__1"], ["report"]):
+        assert main(["--json", "-c", str(proj), *command, "--run", run_id]) == 0
+        assert json.loads(capsys.readouterr().out)["ok"]
+    monkeypatch.setattr(pipeline, "stop_run", lambda **kwargs: {"run_id": kwargs["run_id"]})
+    assert main(["--json", "-c", str(proj), "stop", "--run", run_id]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["run_id"] == run_id
+    assert main(["--json", "-c", str(proj), "judge", "--run", run_id]) == 2
+    assert "used packages" in json.loads(capsys.readouterr().out)["error"]["message"]
+
+    assert main(["--json", "-c", str(proj), "clean", "--passed-jobs"]) == 0
+    log = try_dir / "sim.log"
+    assert json.loads(capsys.readouterr().out)["data"]["removed"] == [log.relative_to(alt_root).as_posix()]
+    assert not log.exists()
+    assert (try_dir / "job.facts").is_file()

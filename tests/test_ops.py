@@ -197,6 +197,31 @@ def test_validate_warns_duplicate_sv_modules(tmp_path: Path) -> None:
     assert any("dup_mod" in w.message and w.req == "F-08" for w in report.warnings)
 
 
+def test_validate_restricts_bind_and_dut_hierarchy_to_top_group(tmp_path: Path) -> None:
+    _write(tmp_path / "solouvm.conf.py",
+           'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
+    _write(tmp_path / "case.py", "CASES = []\n")
+    _write(tmp_path / "filelist.py", 'FILES = {"rtl": ["core.sv"], "tb": ["monitor.sv"], "top": ["top.sv"]}')
+    _write(tmp_path / "core.sv", "module core; endmodule\n")
+    _write(tmp_path / "top.sv", "module tb_top; core u_core(); bind core checker_mod inst(); endmodule\n")
+    _write(tmp_path / "monitor.sv", """\
+        // bind core checker_mod inst();
+        string message = "tb_top.u_core.state";
+        assign a = transaction.payload.state;
+        assign b = $root.tb_top.u_core.state;
+        assign c = u_core.state;
+        bind core checker_mod inst();
+        """)
+    report = validate_project(tmp_path)
+    assert [(issue.file, issue.line, issue.req, issue.code) for issue in report.errors] == [
+        ("monitor.sv", 4, "F-04a", "CFG_INVALID"),
+        ("monitor.sv", 5, "F-04a", "CFG_INVALID"),
+        ("monitor.sv", 6, "F-04a", "CFG_INVALID"),
+    ]
+    _write(tmp_path / "filelist.py", 'FILES = {"rtl": ["core.sv"], "top": ["top.sv", "monitor.sv"]}')
+    assert validate_project(tmp_path).ok
+
+
 def test_validate_reports_svh_inconsistency(tmp_path: Path) -> None:
     root = _minimal_project(tmp_path / "proj")
     _write(

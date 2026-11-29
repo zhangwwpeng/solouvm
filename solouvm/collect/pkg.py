@@ -11,7 +11,7 @@ from pathlib import Path, PureWindowsPath
 from solouvm import runtime
 from solouvm.collect.dotf import MAX_DEPTH, _tokens
 from solouvm.collect.files import DEFAULT_FILELIST_PRIORITY, _groups, load_filelist_meta
-from solouvm.config.pkg import _MIRROR_HINT, Pkg
+from solouvm.config.pkg import _MIRROR_HINT, Pkg, check_inline_filelist
 from solouvm.config.schema import Config
 from solouvm.errors import ConfigError
 
@@ -92,14 +92,7 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
         pkg = config.pkgs[selected.name]
         if pkg.inline:
             filelist = pkg.root / "filelist.py"
-            if filelist.exists() or filelist.is_symlink():
-                raise _source_error(
-                    pkg,
-                    filelist,
-                    "FILES",
-                    "inline manifest conflicts with existing filelist.py",
-                    hint="remove inline files/incdirs/defines/options or remove filelist.py",
-                )
+            check_inline_filelist(filelist, f"pkg {pkg.name!r} FILES", origin=filelist)
             if not pkg.root.is_dir() or not os.access(pkg.root, os.R_OK | os.X_OK):
                 error = _source_error(
                     pkg,
@@ -259,14 +252,16 @@ class _PkgCollector:
     def _exclusion(self, path: Path, origin: Path, field_name: str, globbed: bool) -> str | None:
         pkg = self.source.pkg
         owner = next(other for other in self.roots if path.is_relative_to(other.root))
+        if ".solouvm" in path.relative_to(pkg.root).parts or (
+            path.is_relative_to(self.managed) and pkg.git is None
+        ):
+            if not globbed:
+                raise _source_error(pkg, origin, field_name, f"{path} is inside reserved .solouvm")
+            return "ignored-dir"
         if owner != pkg and not globbed:
             raise _source_error(pkg, origin, field_name,
                                 f"{path} belongs to child pkg {owner.name!r}",
                                 hint=f"reference pkg {owner.name!r} with use(...)")
-        if ".solouvm" in path.relative_to(pkg.root).parts or (
-            path.is_relative_to(self.managed) and pkg.git is None
-        ):
-            return "ignored-dir"
         return "child-pkg" if owner != pkg else None
 
     def _check_path(self, item: PkgInput, field_name: str, *, directory: bool = False) -> os.stat_result:
@@ -486,5 +481,5 @@ class _PkgCollector:
 
 def resolve_pkgs(config: Config) -> PkgResolution:
     """Resolve the selected package view without fetching repos or writing build state."""
-    with runtime.use_simulator(config.profile):
+    with runtime.simulator_context(config.profile):
         return _PkgCollector(config, _ordered(_load_sources(config))).collect(config)
