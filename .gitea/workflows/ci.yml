@@ -10,14 +10,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tooling
+        # zsh and shellcheck are pre-installed on this runner; sudo is not available
+        # to the runner user, so the job must not apt-get.
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq zsh shellcheck python3-venv
+          zsh --version
+          shellcheck --version | head -2
+          python3 --version
       - name: Install pytest
         run: |
-          # Use the runner's own interpreter: actions/setup-python downloads a
-          # tool-cache build and takes tens of minutes on this host.
-          python3 --version
           python3 -m venv .venv-ci
           .venv-ci/bin/pip install --quiet --upgrade pip pytest
       - name: Unit and integration tests (fake backend only)
