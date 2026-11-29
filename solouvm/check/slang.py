@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import posixpath
 import re
 import shutil
@@ -20,6 +21,7 @@ from solouvm.config.load import expand_env
 from solouvm.errors import ConfigError, InfraError
 from solouvm.gen.shell import check_no_newlines, relpath, sh_quote
 from solouvm.packages import package_sync_files
+from solouvm.paths import check_path
 from solouvm.providers.base import log_command
 from solouvm.providers.transport_local import LocalTransport
 
@@ -168,14 +170,14 @@ def format_check_path(
     return relpath(norm_rel, base_rel)
 
 
-def normalize_diag_path(raw_file: str, root: Path) -> str:
+def normalize_diag_path(raw_file: str, root: Path, *, check_rel: str = CHECK_REL_DIR) -> str:
     """Convert diagnostic file paths (e.g. relative to ``.solouvm/check``) back to root-relative."""
     text = raw_file.strip().replace("\\", "/")
     if not text:
         return ""
     norm_root = Path(os.path.normpath(root.absolute()))
     resolved_root = norm_root.resolve()
-    check_dir = norm_root / CHECK_REL_DIR
+    check_dir = norm_root / check_rel
 
     p = Path(text)
     if p.is_absolute():
@@ -207,7 +209,7 @@ def normalize_diag_path(raw_file: str, root: Path) -> str:
             return posixpath.normpath(best.replace("\\", "/"))
 
     if (check_dir / text).is_file() and not (norm_root / text).is_file():
-        return posixpath.normpath(f"{CHECK_REL_DIR}/{text}")
+        return posixpath.normpath(f"{check_rel}/{text}")
     return posixpath.normpath(text)
 
 
@@ -395,7 +397,7 @@ def _resolve_uvm_lines(
         if is_outside:
             formatted = Path(os.path.normpath(str(uvm_dir))).as_posix()
         else:
-            formatted = relpath(root_rel, CHECK_REL_DIR)
+            formatted = relpath(root_rel, check_path(config.active_simulator))
         pkg_path = posixpath.join(formatted, "uvm_pkg.sv")
         return [f"+incdir+{formatted}", pkg_path]
 
@@ -412,7 +414,8 @@ def _resolve_uvm_lines(
     uvm_pkg_probe = posixpath.join(raw_uvm.rstrip("/"), "uvm_pkg.sv")
     if not provider.transport.exists(uvm_pkg_probe):
         return []
-    formatted = format_check_path(root, resolved_root, raw_uvm, expand_local=False)
+    formatted = format_check_path(root, resolved_root, raw_uvm, expand_local=False,
+                                  base_rel=check_path(config.active_simulator))
     return [f"+incdir+{formatted}", posixpath.join(formatted, "uvm_pkg.sv")]
 
 
@@ -426,7 +429,8 @@ def generate_check_dotf(
     """Generate ``.solouvm/check/check.f`` and return ``(path, files_checked)``."""
     root = Path(os.path.normpath(Path(config.root).absolute()))
     resolved_root = root.resolve()
-    check_dir = root / CHECK_REL_DIR
+    check_rel = check_path(config.active_simulator)
+    check_dir = root / check_rel
     check_dir.mkdir(parents=True, exist_ok=True)
 
     exclude_pats = [_expand_if_needed(pat) if expand_local else pat for pat in config.check.exclude]
@@ -438,7 +442,7 @@ def generate_check_dotf(
         check_no_newlines(val, field="defines")
         lines.append(f"+define+{val}")
     for incdir in config.incdirs:
-        formatted = format_check_path(root, resolved_root, incdir, expand_local=expand_local)
+        formatted = format_check_path(root, resolved_root, incdir, expand_local=expand_local, base_rel=check_rel)
         lines.append(f"+incdir+{formatted}")
 
     lines.extend(
@@ -458,7 +462,7 @@ def generate_check_dotf(
             check_no_newlines(val, field=f"files.defines[{group!r}]")
             lines.append(f"+define+{val}")
         for incdir in files.incdirs.get(group, []):
-            formatted = format_check_path(root, resolved_root, incdir, expand_local=expand_local)
+            formatted = format_check_path(root, resolved_root, incdir, expand_local=expand_local, base_rel=check_rel)
             lines.append(f"+incdir+{formatted}")
         for lib in files.libs.get(group, []):
             check_no_newlines(lib, field=f"files.libs[{group!r}]")
@@ -467,12 +471,12 @@ def generate_check_dotf(
                 if _is_excluded(target, exclude_pats):
                     continue
                 formatted = format_check_path(
-                    root, resolved_root, target, expand_local=expand_local
+                    root, resolved_root, target, expand_local=expand_local, base_rel=check_rel
                 )
                 lines.append(f"-v {formatted}")
             elif lib.startswith("-y "):
                 formatted = format_check_path(
-                    root, resolved_root, lib[3:], expand_local=expand_local
+                    root, resolved_root, lib[3:], expand_local=expand_local, base_rel=check_rel
                 )
                 lines.append(f"-y {formatted}")
             else:
@@ -486,6 +490,7 @@ def generate_check_dotf(
                 file_path,
                 expand_local=expand_local,
                 outside=outside_map.get(file_path),
+                base_rel=check_rel,
             )
             lines.append(formatted)
             files_checked += 1
@@ -509,7 +514,7 @@ def _normalize_severity(raw: object) -> str | None:
     return "error"
 
 
-def _parse_json_diag_item(item: object, root: Path) -> CheckDiagnostic | None:
+def _parse_json_diag_item(item: object, root: Path, check_rel: str) -> CheckDiagnostic | None:
     if not isinstance(item, dict):
         return None
     severity = _normalize_severity(item.get("severity") or item.get("level") or item.get("kind"))
@@ -562,7 +567,7 @@ def _parse_json_diag_item(item: object, root: Path) -> CheckDiagnostic | None:
     if hint is None and severity == "error" and _needs_uvm_hint(message):
         hint = _UVM_SRC_HINT
     return CheckDiagnostic(
-        file=normalize_diag_path(raw_file, root),
+        file=normalize_diag_path(raw_file, root, check_rel=check_rel),
         line=line,
         col=col,
         severity=severity,
@@ -581,7 +586,7 @@ def _needs_uvm_hint(message: str) -> bool:
     )
 
 
-def _try_parse_json_diagnostics(text: str, root: Path) -> list[CheckDiagnostic] | None:
+def _try_parse_json_diagnostics(text: str, root: Path, check_rel: str) -> list[CheckDiagnostic] | None:
     stripped = text.strip()
     if not stripped:
         return None
@@ -625,13 +630,13 @@ def _try_parse_json_diagnostics(text: str, root: Path) -> list[CheckDiagnostic] 
 
     diags: list[CheckDiagnostic] = []
     for item in raw_items:
-        diag = _parse_json_diag_item(item, root)
+        diag = _parse_json_diag_item(item, root, check_rel)
         if diag is not None:
             diags.append(diag)
     return diags
 
 
-def parse_text_diagnostics(text: str, root: Path) -> list[CheckDiagnostic]:
+def parse_text_diagnostics(text: str, root: Path, *, check_rel: str = CHECK_REL_DIR) -> list[CheckDiagnostic]:
     """Parse ``file:line[:col]: error|warning: message`` diagnostic lines."""
     diags: list[CheckDiagnostic] = []
     for raw_line in text.splitlines():
@@ -648,7 +653,7 @@ def parse_text_diagnostics(text: str, root: Path) -> list[CheckDiagnostic]:
         msg_str = match.group("message").strip()
         diags.append(
             CheckDiagnostic(
-                file=normalize_diag_path(match.group("file"), root),
+                file=normalize_diag_path(match.group("file"), root, check_rel=check_rel),
                 line=int(match.group("line")),
                 col=int(col_str) if col_str is not None else 0,
                 severity=severity,
@@ -659,12 +664,14 @@ def parse_text_diagnostics(text: str, root: Path) -> list[CheckDiagnostic]:
     return diags
 
 
-def parse_slang_diagnostics(stdout: str, stderr: str, root: Path) -> list[CheckDiagnostic]:
+def parse_slang_diagnostics(
+    stdout: str, stderr: str, root: Path, *, check_rel: str = CHECK_REL_DIR
+) -> list[CheckDiagnostic]:
     """Parse ``slang --diag-json -`` output, falling back to text diagnostics cleanly."""
-    json_diags = _try_parse_json_diagnostics(stdout, root)
+    json_diags = _try_parse_json_diagnostics(stdout, root, check_rel)
     if json_diags is not None:
         if stderr.strip():
-            extra = parse_text_diagnostics(stderr, root)
+            extra = parse_text_diagnostics(stderr, root, check_rel=check_rel)
             seen = {(d.file, d.line, d.col, d.severity, d.message) for d in json_diags}
             for diag in extra:
                 key = (diag.file, diag.line, diag.col, diag.severity, diag.message)
@@ -674,7 +681,7 @@ def parse_slang_diagnostics(stdout: str, stderr: str, root: Path) -> list[CheckD
         return json_diags
 
     combined = "\n".join(part for part in (stdout, stderr) if part.strip())
-    return parse_text_diagnostics(combined, root)
+    return parse_text_diagnostics(combined, root, check_rel=check_rel)
 
 
 def is_missing_binary_output(rc: int, text: str, binary: str = "") -> bool:
@@ -702,6 +709,7 @@ def _exec_slang_remote(
     *,
     provider: Provider,
     argv: list[str],
+    check_rel: str,
 ) -> tuple[int, str, str]:
     transport = provider.transport
     if provider.setup:
@@ -712,11 +720,11 @@ def _exec_slang_remote(
 
     exec_capture = getattr(transport, "exec_capture", None)
     if callable(exec_capture):
-        return exec_capture(exec_argv, cwd=CHECK_REL_DIR, check=False)
+        return exec_capture(exec_argv, cwd=check_rel, check=False)
 
     exec_output = getattr(transport, "exec_output", None)
     if callable(exec_output):
-        rc, out = exec_output(exec_argv, cwd=CHECK_REL_DIR, check=False)
+        rc, out = exec_output(exec_argv, cwd=check_rel, check=False)
         return rc, str(out), ""
 
     cmd_str = " ".join(sh_quote(part, field="slang") for part in argv)
@@ -724,9 +732,9 @@ def _exec_slang_remote(
         wrapped = f"{provider.setup} && {cmd_str} > slang.stdout 2> slang.stderr"
     else:
         wrapped = f"{cmd_str} > slang.stdout 2> slang.stderr"
-    rc = transport.exec(["bash", "-c", wrapped], cwd=CHECK_REL_DIR, check=False)
-    stdout = _read_transport_text(transport, f"{CHECK_REL_DIR}/slang.stdout")
-    stderr = _read_transport_text(transport, f"{CHECK_REL_DIR}/slang.stderr")
+    rc = transport.exec(["bash", "-c", wrapped], cwd=check_rel, check=False)
+    stdout = _read_transport_text(transport, f"{check_rel}/slang.stdout")
+    stderr = _read_transport_text(transport, f"{check_rel}/slang.stderr")
     return rc, stdout, stderr
 
 
@@ -780,8 +788,11 @@ def run_slang(
     argv = [slang_bin, "-f", "check.f", "--lint-only", "--diag-json", "-", *slang_args]
 
     start = time.monotonic()
+    check_rel = check_path(config.active_simulator)
     if effective_where == "local":
-        check_dir = root / CHECK_REL_DIR
+        check_dir = root / check_rel
+        if provider.setup:
+            argv = ["bash", "-c", f"{provider.setup} && {shlex.join(argv)}"]
         log_command(argv)
         try:
             proc = subprocess.run(
@@ -801,12 +812,12 @@ def run_slang(
             ) from exc
         rc, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
     else:
-        push_list = sorted({f"{CHECK_REL_DIR}/check.f", *package_sync_files(root, config)})
+        push_list = sorted({f"{check_rel}/check.f", *package_sync_files(root, config)})
         provider.sync.push(provider.transport, str(root), push_list)
-        rc, stdout, stderr = _exec_slang_remote(provider=provider, argv=argv)
+        rc, stdout, stderr = _exec_slang_remote(provider=provider, argv=argv, check_rel=check_rel)
     duration_s = time.monotonic() - start
 
-    diagnostics = parse_slang_diagnostics(stdout, stderr, root)
+    diagnostics = parse_slang_diagnostics(stdout, stderr, root, check_rel=check_rel)
     error_count = sum(1 for d in diagnostics if d.severity == "error")
     warning_count = sum(1 for d in diagnostics if d.severity == "warning")
 

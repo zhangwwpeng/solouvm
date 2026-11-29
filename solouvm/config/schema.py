@@ -7,8 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from solouvm.backends import EXTRA_SIM_KEYS
-from solouvm.backends.base import override_keys
+from solouvm.backends.base import SimulatorProfile
 from solouvm.errors import ConfigError
 from solouvm.model import Checks, Waiver
 from solouvm.seeds import parse_seeds
@@ -19,7 +18,8 @@ from solouvm.units import parse_duration
 # None 表示"必填"或"无默认值"；必填键在合并后检查
 DEFAULTS: dict[str, object] = {
     "project": None,  # None = 项目根目录名
-    "simulator": None,  # 必填
+    "simulators": [],
+    "default_simulator": None,
     "top": None,  # 必填
     "uvm_test": None,
     "incdirs": [],
@@ -46,7 +46,6 @@ DEFAULTS: dict[str, object] = {
         "waivers": [],
     },
     "job": {"pre": "", "post": ""},
-    "sim": {},
     "providers": {},
     "provider": "local",
     "check": {
@@ -75,7 +74,7 @@ DEFAULTS: dict[str, object] = {
     "uvm": {"templates": None},
 }
 
-REQUIRED = ("simulator", "top")
+REQUIRED = ("simulators", "top")
 
 BUILD_DEFAULTS: dict[str, object] = {
     "defines": [],
@@ -301,7 +300,8 @@ PROVIDER_SPEC: dict[str, object] = {
 
 SPEC: dict[str, object] = {
     "project": v_optional(v_nonempty_str, "non-empty str"),
-    "simulator": v_optional(v_nonempty_str, "non-empty str"),
+    "simulators": v_any,
+    "default_simulator": v_optional(v_nonempty_str, "non-empty str"),
     "top": v_optional(v_nonempty_str, "non-empty str"),
     "uvm_test": v_optional(v_nonempty_str, "non-empty str"),
     "incdirs": v_str_list,
@@ -334,8 +334,6 @@ SPEC: dict[str, object] = {
         "waivers": v_waivers,
     },
     "job": {"pre": v_str, "post": v_str},
-    # 命令可写成字符串或列表；类型细节在合并后交给 resolve_sim_backend 校验
-    "sim": dict.fromkeys(sorted(override_keys() | EXTRA_SIM_KEYS), v_any),
     "providers": {ANY_KEY: PROVIDER_SPEC},
     "provider": v_nonempty_str,
     "check": {
@@ -494,7 +492,9 @@ class PackageConfig:
 class Config:
     root: Path
     project: str
-    simulator: str
+    simulators: dict[str, SimulatorProfile]
+    default_simulator: str
+    active_simulator: str
     top: str
     uvm_test: str | None
     incdirs: list[str]
@@ -504,7 +504,6 @@ class Config:
     run: RunConfig
     checks: Checks
     job: JobHooks
-    sim: dict[str, object]
     providers: dict[str, ProviderConfig]
     provider: str
     check: CheckConfig
@@ -519,3 +518,19 @@ class Config:
     packages: dict[str, PackageConfig] = field(default_factory=dict)
     filelist_dirs: list[str] = field(default_factory=list)
     sources: dict[str, str] = field(default_factory=dict)  # 键路径 -> default|conf|local|cli
+    provider_override: str | None = None
+
+    @property
+    def profile(self) -> SimulatorProfile:
+        return self.simulators[self.active_simulator]
+
+    @property
+    def effective_provider(self) -> str:
+        return self.provider_override or self.profile.provider or self.provider
+
+    def select_simulator(self, name: str) -> SimulatorProfile:
+        if name not in self.simulators:
+            known = ", ".join(sorted(self.simulators))
+            raise ConfigError(f"unknown simulator {name!r}; declared simulators: {known}")
+        self.active_simulator = name
+        return self.profile

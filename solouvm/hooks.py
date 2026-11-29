@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import io
 import runpy
 import sys
@@ -12,10 +13,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from solouvm import output, ui
-from solouvm.errors import HookError, SolouvmError
+from solouvm import output, runtime, ui
+from solouvm.errors import ConfigError, HookError, SolouvmError
 
 if TYPE_CHECKING:
+    from solouvm.backends.base import Backend
     from solouvm.collect.files import FileList
     from solouvm.config.schema import Config
     from solouvm.model import Plan, Result
@@ -78,6 +80,8 @@ class HookContext:
     exit_code: int | None = None
     extra: dict[str, object] = field(default_factory=dict)
     source: str = ""
+    simulator: str | None = None
+    backend: Backend | None = None
 
     def log(self, message: str) -> None:
         """Emit a stage-scoped log line (collapses on stage success)."""
@@ -121,10 +125,11 @@ def find_hook(root: str | Path, phase: str, stage: str) -> Path | None:
     if stage not in HOOK_STAGES:
         raise ValueError(f"invalid hook stage {stage!r}; expected one of {HOOK_STAGES}")
     root_path = Path(root)
-    filename = f"{phase}_hook_{stage}.py"
-    for candidate in (root_path / filename, root_path / "hooks" / filename):
-        if candidate.is_file():
-            return candidate
+    for directory in (root_path, root_path / "hooks"):
+        for filename in (f"{phase}_hook_{stage}.py", f"{phase}_{stage}_hook.py"):
+            candidate = directory / filename
+            if candidate.is_file():
+                return candidate
     return None
 
 
@@ -246,6 +251,10 @@ def run_hook(
             hint="define 'def hook(ctx): ...' or pass --no-hooks",
         )
 
+    try:
+        profile = runtime.current_profile()
+    except ConfigError:
+        profile = None
     ctx = HookContext(
         stage=stage,
         phase=phase,
@@ -261,11 +270,20 @@ def run_hook(
         exit_code=exit_code,
         extra=dict(extra) if extra else {},
         source=rel,
+        simulator=profile.name if profile else None,
+        backend=profile.backend if profile else None,
     )
 
     try:
         with ui.echo_stream_scope(orig_stdout, source=rel), contextlib.redirect_stdout(buf):
-            fn(ctx)
+            signature = inspect.signature(fn)
+            try:
+                signature.bind(ctx)
+            except TypeError:
+                signature.bind()
+                fn()
+            else:
+                fn(ctx)
     except KeyboardInterrupt:
         raise
     except SolouvmError as exc:

@@ -153,7 +153,9 @@ def _write_plan_and_results(
     rdir = run_dir(root, run_id)
     rdir.mkdir(parents=True, exist_ok=True)
     plan_payload = {
-        "schema": 1,
+        "schema": 2,
+        "simulator": "vcs",
+        "sim_builtin": "vcs",
         "run_id": run_id,
         "created_at": created_at,
         "parent_run": None,
@@ -242,7 +244,7 @@ def _setup_basic_project(
     root = tmp_path / "proj"
     _write(
         root / "solouvm.conf.py",
-        f'CFG = {{"project": "demo", "simulator": "vcs", "top": "tb_top"{conf_extra}}}\n',
+        f'CFG = {{"project": "demo", "simulators": [{{"name": "vcs", "builtin": "vcs"}}], "top": "tb_top"{conf_extra}}}\n',
     )
     _write(
         root / "case.py",
@@ -983,7 +985,7 @@ def test_review_accept_effects_reject_bug_invalidation_status_and_stale(tmp_path
     )
     root = _setup_basic_project(tmp_path, case_py=case_py)
     run_id = "20261118-140000-rv"
-    _write(root / ".solouvm" / "build" / "default" / "b123" / ".ok", "")
+    _write(root / ".solouvm" / "build" / "default" / "vcs" / "b123" / ".ok", "")
 
     j_pass = _make_job(run_id, "pass_suspicious", 1)
     j_env = _make_job(run_id, "env_victim", 2)
@@ -1017,6 +1019,8 @@ def test_review_accept_effects_reject_bug_invalidation_status_and_stale(tmp_path
         selection={},
         builds={"default": "b123"},
         jobs=jobs,
+        simulator="vcs",
+        sim_builtin="vcs",
     )
     initial_results = judge_run(config=cfg, plan=plan, provider=_local_provider(root), today=TODAY)
     _write_plan_and_results(root, run_id, jobs, initial_results)
@@ -1223,7 +1227,7 @@ def test_plan_killed_xpass_weak_signals_off_case_dirs_and_stale_refresh(tmp_path
     root = tmp_path / "proj"
     _write(
         root / "solouvm.conf.py",
-        'CFG = {"project": "demo", "simulator": "vcs", "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"project": "demo", "simulators": [{"name": "vcs", "builtin": "vcs"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
     )
     _write(
         root / "cases" / "alpha.py",

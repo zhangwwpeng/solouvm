@@ -24,7 +24,7 @@ def _setup_project(tmp_path: Path) -> Path:
         root / "solouvm.conf.py",
         "CFG = {\n"
         '    "project": "axi_vip",\n'
-        '    "simulator": "fake",\n'
+        '    "simulators": [{"name": "fake", "builtin": "fake"}],\n'
         '    "top": "tb_top",\n'
         '    "doc": {"lang": "zh", "out": "docs/cases"},\n'
         "}\n",
@@ -263,7 +263,7 @@ def test_export_docs_languages_determinism_and_stale_cleanup(tmp_path: Path):
 def test_progress_no_runs(tmp_path: Path):
     root = tmp_path / "proj"
     _write(
-        root / "solouvm.conf.py", 'CFG = {"project": "empty", "simulator": "fake", "top": "tb"}\n'
+        root / "solouvm.conf.py", 'CFG = {"project": "empty", "simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb"}\n'
     )
     _write(root / "case.py", 'from solouvm import Case\nCASES = [Case(name="a")]\n')
     config = load_config(root / "solouvm.conf.py")

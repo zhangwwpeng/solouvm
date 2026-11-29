@@ -18,7 +18,7 @@ from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from solouvm.backends import resolve_sim_backend
+from solouvm.paths import build_path
 from solouvm.collect import collect_cases
 from solouvm.errors import RunActiveError
 from solouvm.history import (
@@ -77,6 +77,7 @@ _NO_LOG_KINDS = frozenset({"build", "missing", "stale", "schema"})
 @dataclass
 class _RunMeta:
     run_id: str
+    simulator: str | None
     waivers_summary: dict[str, object]
     hints: list[str]
     project: str
@@ -160,7 +161,7 @@ def _empty_scan() -> ScanResult:
 
 
 def _resolve_backend(config: Config) -> Backend:
-    return resolve_sim_backend(config.simulator, config.sim)
+    return config.profile.backend
 
 
 def _transport_path(config: Config, provider: Provider, rel_path: str) -> str:
@@ -334,8 +335,8 @@ def _resolve_build_statuses(
     modes = {job.build for job in plan.jobs}
     for mode in sorted(modes):
         key = plan.builds.get(mode, mode)
-        build_rel = f".solouvm/build/{mode}/{key}"
-        build_key_label = f"{mode}/{key}"
+        build_rel = build_path(mode, plan.simulator, key)
+        build_key_label = build_rel.removeprefix(".solouvm/build/")
         ok_path = _transport_path(config, provider, f"{build_rel}/.ok")
         if provider.transport.exists(ok_path):
             statuses[mode] = _BuildStatus(
@@ -1082,6 +1083,7 @@ def judge_run(
             job.job_id,
             judged_v.status,
             exclude_run_id=plan.run_id,
+            simulator=plan.simulator,
         )
         flaky = retry_flaky or history_flaky
 
@@ -1090,7 +1092,10 @@ def judge_run(
                 f"make -f {shlex.quote(f'.solouvm/runs/{plan.run_id}/run.mk')} "
                 f"TRY=r1 WAVE=1 {shlex.quote(f'run/{job.job_id}')}"
             ),
-            "solouvm": f"solouvm run --case {shlex.quote(job.case)} --seed {job.seed} --wave",
+            "solouvm": (
+                f"solouvm run --case {shlex.quote(job.case)} --seed {job.seed} --wave"
+                + (f" --sim {shlex.quote(plan.simulator)}" if plan.simulator else "")
+            ),
         }
 
         res = Result(
@@ -1136,7 +1141,7 @@ def judge_run(
 
         if case.name not in medians_cache:
             medians_cache[case.name] = case_historical_medians(
-                root, case.name, exclude_run_id=plan.run_id
+                root, case.name, exclude_run_id=plan.run_id, simulator=plan.simulator
             )
         res.weak_signals = _weak_signals_for(
             config=config,
@@ -1176,6 +1181,7 @@ def judge_run(
     hints = compute_run_hints(config, cases_list, results)
     results._run_meta = _RunMeta(
         run_id=plan.run_id,
+        simulator=plan.simulator,
         waivers_summary=waivers_summary,
         hints=hints,
         project=config.project,
@@ -1218,6 +1224,7 @@ def build_results_payload(
     return results_to_payload(
         results,
         run_id=plan.run_id,
+        simulator=plan.simulator,
         partial=partial,
         judged_at=judged_at,
         waivers_summary=effective_waivers,
@@ -1277,6 +1284,7 @@ def write_results(
     payload = results_to_payload(
         results,
         run_id=run_id,
+        simulator=cached.simulator if cached is not None else None,
         partial=partial,
         judged_at=judged_at,
         waivers_summary=eff_waivers,

@@ -160,6 +160,7 @@ def results_to_payload(
     results: Sequence[Result],
     *,
     run_id: str,
+    simulator: str | None = None,
     partial: bool,
     judged_at: datetime,
     waivers_summary: dict[str, object] | None = None,
@@ -179,6 +180,7 @@ def results_to_payload(
     return {
         "schema": RESULTS_SCHEMA,
         "run_id": run_id,
+        **({"simulator": simulator} if simulator is not None else {}),
         "judged_at": stamp.isoformat(timespec="seconds"),
         "partial": bool(partial),
         "summary": summary,
@@ -383,6 +385,10 @@ def compare_results(
     mode: str = "status",
 ) -> dict[str, object]:
     """Compare ``current`` against ``baseline`` for new failures, newly fixed, and still failing."""
+    current_sim = (current.get("simulator"), current.get("sim_builtin"))
+    baseline_sim = (baseline.get("simulator"), baseline.get("sim_builtin"))
+    if current.get("legacy") or baseline.get("legacy") or current_sim != baseline_sim:
+        raise ConfigError("cannot compare results across simulators or with legacy results")
     if mode not in ("status", "judged"):
         raise ConfigError(
             f"invalid compare mode {mode!r}; expected 'status' or 'judged'",

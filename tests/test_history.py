@@ -43,7 +43,7 @@ def _write(path: Path, text: str) -> Path:
 
 def _make_project(tmp_path: Path, name: str = "proj") -> Path:
     root = tmp_path / name
-    _write(root / "solouvm.conf.py", 'CFG = {"simulator": "fake", "top": "tb_top"}\n')
+    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
     _write(root / "case.py", "from solouvm import Case\nCASES = [Case(name='smoke')]\n")
     return root
 
@@ -55,12 +55,14 @@ def _write_plan_file(
     *,
     builds: dict[str, str] | None = None,
     jobs: list[dict[str, object]] | None = None,
+    legacy: bool = False,
 ) -> Path:
     rdir = run_dir(root, run_id)
     rdir.mkdir(parents=True, exist_ok=True)
     payload = {
-        "schema": 1,
+        "schema": 1 if legacy else 2,
         "run_id": run_id,
+        **({} if legacy else {"simulator": "fake", "sim_builtin": "fake"}),
         "created_at": created_at.isoformat(timespec="seconds"),
         "parent_run": None,
         "provider": "local",
@@ -192,7 +194,10 @@ def test_capture_and_write_env_non_git_and_git_dirty(tmp_path: Path) -> None:
         "sync": "none",
     }
     assert env["git"] == {"commit": None, "branch": None, "dirty": False, "diff": None}
-    assert env["simulator"] == {"name": "fake", "version": "FAKE-SIM 1.0"}
+    assert env["simulator"] == {
+        "name": "fake", "builtin": "fake", "setup": "", "version": "FAKE-SIM 1.0",
+        "coverage": {"simv": "fake_sim.sh", "build": "", "run": ""},
+    }
     assert env["b_host"] == env["a_host"]
 
     write_env(run_dir(root, "R1"), env)
@@ -397,7 +402,9 @@ def test_case_historical_medians_cache_and_fallback(tmp_path: Path) -> None:
     _write_plan_file(root, "R3", t0 + timedelta(hours=2))
     record_run_stats(root, "R3", {"burst": {"sim_end_ns": [999999.0], "log_lines": [999999]}})
 
-    med_end, med_lines = case_historical_medians(root, "burst", exclude_run_id="R3")
+    med_end, med_lines = case_historical_medians(
+        root, "burst", exclude_run_id="R3", simulator="fake"
+    )
     assert med_end == 2000.0  # median([1000.0, 3000.0])
     assert med_lines == 150.0  # median([100, 200])
 
@@ -424,7 +431,7 @@ def test_prune_history_keeps_active_and_referenced_builds(tmp_path: Path) -> Non
     )
 
     for key in ("k_old", "k_shared", "k_active", "k_orphan"):
-        bdir = root / ".solouvm" / "build" / "default" / key
+        bdir = root / ".solouvm" / "build" / "default" / "fake" / key
         bdir.mkdir(parents=True, exist_ok=True)
         (bdir / ".ok").write_text("", encoding="utf-8")
 
@@ -434,7 +441,7 @@ def test_prune_history_keeps_active_and_referenced_builds(tmp_path: Path) -> Non
     preview = prune_history(root, keep=2, dry_run=True)
     assert preview["kept_runs"] == ["R3", "R2", "R0"]
     assert preview["removed_runs"] == ["R1"]
-    assert preview["removed_builds"] == ["default/k_old", "default/k_orphan"]
+    assert preview["removed_builds"] == ["default/fake/k_old", "default/fake/k_orphan"]
     assert run_dir(root, "R1").exists()
 
     # Actual deletion
@@ -444,10 +451,10 @@ def test_prune_history_keeps_active_and_referenced_builds(tmp_path: Path) -> Non
     assert run_dir(root, "R0").exists()
     assert run_dir(root, "R2").exists()
     assert run_dir(root, "R3").exists()
-    assert not (root / ".solouvm" / "build" / "default" / "k_old").exists()
-    assert not (root / ".solouvm" / "build" / "default" / "k_orphan").exists()
-    assert (root / ".solouvm" / "build" / "default" / "k_shared").exists()
-    assert (root / ".solouvm" / "build" / "default" / "k_active").exists()
+    assert not (root / ".solouvm" / "build" / "default" / "fake" / "k_old").exists()
+    assert not (root / ".solouvm" / "build" / "default" / "fake" / "k_orphan").exists()
+    assert (root / ".solouvm" / "build" / "default" / "fake" / "k_shared").exists()
+    assert (root / ".solouvm" / "build" / "default" / "fake" / "k_active").exists()
     # latest symlink updated because R1 was removed
     assert resolve_run_id(root, "latest") == "R3"
 
@@ -455,7 +462,7 @@ def test_prune_history_keeps_active_and_referenced_builds(tmp_path: Path) -> Non
 def test_prune_keeps_run_while_compiling_before_first_job(tmp_path: Path) -> None:
     now = datetime.now(timezone.utc)
     _write_plan_file(tmp_path, "compiling", now, builds={"default": "k_build"})
-    lock = tmp_path / ".solouvm" / "build" / "default" / "k_build.lock"
+    lock = tmp_path / ".solouvm" / "build" / "default" / "fake" / "k_build.lock"
     lock.mkdir(parents=True)
 
     assert prune_history(tmp_path, keep=0, dry_run=True)["kept_runs"] == ["compiling"]

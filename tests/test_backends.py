@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import re
 import shutil
@@ -13,9 +14,11 @@ from pathlib import Path
 import pytest
 
 from solouvm.backends import BACKENDS, REQUIRED_FIELDS, Backend, fake_sim_source, get_backend
+from solouvm.cli import main
 from solouvm.collect import collect_cases, collect_files, load_filelist
 from solouvm.config import load_config
 from solouvm.errors import ConfigError
+from solouvm.history import case_durations, job_flaky_in_history
 from solouvm.pipeline import run_regression
 from solouvm.plan import build_plan
 from solouvm.providers import get_provider
@@ -311,7 +314,7 @@ def test_verilator_minimal_compile_and_run(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (proj / "solouvm.conf.py").write_text(
-        'CFG = {"project": "vdemo", "simulator": "verilator", "top": "tb_top"}\n',
+        'CFG = {"project": "vdemo", "simulators": [{"name": "verilator", "builtin": "verilator"}], "top": "tb_top"}\n',
         encoding="utf-8",
     )
     (proj / "case.py").write_text(
@@ -386,7 +389,7 @@ print("UVM_FATAL :    0")
         encoding="utf-8",
     )
     (proj / "solouvm.conf.py").write_text(
-        'CFG = {"project": "xdemo", "simulator": "xezim", "top": "tb_top", '
+        'CFG = {"project": "xdemo", "simulators": [{"name": "xezim", "builtin": "xezim"}], "top": "tb_top", '
         '"uvm_test": "smoke_test"}\n',
         encoding="utf-8",
     )
@@ -420,8 +423,165 @@ print("UVM_FATAL :    0")
     calls = invocations_log.read_text(encoding="utf-8").splitlines()
     assert any("--compile -F filelist.f -s tb_top" in line for line in calls)
     assert any(
-        re.search(r"-F \.\./\.\./\.\./\.\./build/default/[^/]+/filelist\.f -s tb_top", line)
+        re.search(r"-F \.\./\.\./\.\./\.\./build/default/xezim/[^/]+/filelist\.f -s tb_top", line)
         and "-svseed 1" in line
         and "+UVM_TESTNAME=smoke_test" in line
         for line in calls
     )
+
+
+def test_multi_simulator_isolates_builds_records_and_runtime(tmp_path, monkeypatch, capsys):
+    root = tmp_path
+    (root / "tb.sv").write_text("module tb; endmodule\n", encoding="utf-8")
+    (root / "solouvm.conf.py").write_text(
+        """
+CFG = {
+    "top": "tb",
+    "default_simulator": "first",
+    "simulators": [
+        {"name": "first", "builtin": "fake", "setup": "export PROFILE_MARK=first"},
+        {"name": "second", "builtin": "fake", "setup": "export PROFILE_MARK=second",
+         "overrides": {"run": "bash {root}/.solouvm/gen/bin/fake_sim.sh +SOLOUVM_FAKE_MODE=uvm_error"}},
+    ],
+}
+""",
+        encoding="utf-8",
+    )
+    (root / "filelist.py").write_text(
+        'from solouvm import current_simulator\n'
+        'def files():\n    assert current_simulator() in {"first", "second"}\n'
+        '    return {"top": ["tb.sv"]}\n',
+        encoding="utf-8",
+    )
+    (root / "case.py").write_text(
+        'from solouvm import Case, current_simulator\n'
+        'def cases():\n    assert current_simulator() in {"first", "second"}\n'
+        '    return [Case(name="smoke", seeds=[1])]\n',
+        encoding="utf-8",
+    )
+    (root / "pre_run_hook.py").write_text(
+        'from pathlib import Path\nfrom solouvm import current_simulator\n'
+        'def hook():\n'
+        '    with Path(__file__).with_name("hook.log").open("a") as stream:\n'
+        '        stream.write(current_simulator() + "\\n")\n',
+        encoding="utf-8",
+    )
+    for run_id, simulator, command, status in (
+        ("initial-a", "first", "build", 0),
+        ("initial-b", "second", "build", 0),
+        ("run-a", "first", "regress", 0),
+        ("run-b", "second", "regress", 1),
+    ):
+        monkeypatch.setenv("SOLOUVM_RUN_ID", run_id)
+        assert main(["-c", str(root), command, "--sim", simulator]) == status
+    for first, second, simulator in (
+        ("initial-a", "run-a", "first"), ("initial-b", "run-b", "second"),
+    ):
+        plans = [json.loads((root / ".solouvm" / "runs" / rid / "plan.json").read_text())
+                 for rid in (first, second)]
+        assert all(plan["simulator"] == simulator for plan in plans)
+        assert plans[0]["builds"] == plans[1]["builds"]
+        directory = root / ".solouvm" / "build" / "default" / simulator / plans[0]["builds"]["default"]
+        assert (directory / ".ok").is_file()
+        assert (directory / "build.log").read_text().count("FAKE-SIM 1.0: simulation started") == 1
+        for name in ("env", "results"):
+            data = json.loads((root / ".solouvm" / "runs" / second / f"{name}.json").read_text())
+            assert (data["simulator"]["name"] if name == "env" else data["simulator"]) == simulator
+    assert (root / "hook.log").read_text().splitlines() == ["first", "second"]
+    assert set(case_durations(root, simulator="first")) == {"smoke"}
+    assert not job_flaky_in_history(root, "smoke__1", "pass", simulator="first")
+    assert main(["-c", str(root), "report", "--run", "run-a", "--compare", "run-b"]) == 2
+    assert "across simulators" in capsys.readouterr().err
+
+    assert main(["-c", str(root), "judge", "--run", "run-a", "--sim", "second"]) == 2
+    diagnostic = capsys.readouterr().err
+    assert "run-a" in diagnostic and "first" in diagnostic and "second" in diagnostic
+
+    monkeypatch.setenv("SOLOUVM_RUN_ID", "rerun-on-b")
+    assert main(["-c", str(root), "rerun", "--run", "run-a", "--status", "pass", "--sim", "second"]) == 1
+    rerun = json.loads((root / ".solouvm" / "runs" / "rerun-on-b" / "plan.json").read_text())
+    assert rerun["simulator"] == "second" and rerun["parent_run"] == "run-a"
+
+    directory = root / ".solouvm" / "runs" / "run-a"
+    plan = json.loads((directory / "plan.json").read_text())
+    del plan["simulator"], plan["sim_builtin"]
+    plan["schema"] = 1
+    (directory / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    capsys.readouterr()
+    assert main(["-c", str(root), "status", "--json"]) == 0
+    history = json.loads(capsys.readouterr().out)["data"]["runs"]
+    record = next(entry for entry in history if entry["run_id"] == "run-a")
+    assert record["legacy"] and record["simulator"] == "first"
+    assert case_durations(root, simulator="first") == {}
+    assert main(["-c", str(root), "judge", "--run", "run-a"]) == 2
+    assert "legacy record" in capsys.readouterr().err
+
+
+def test_check_uses_instance_setup_only_for_simulator(tmp_path, capsys):
+    root = tmp_path
+    for filename, source in (
+        ("tb.sv", "module tb; endmodule\n"),
+        ("pkg.sv", "package demo_pkg; endpackage\n"),
+        ("filelist.py", 'FILES = {"tb": ["pkg.sv"], "top": ["tb.sv"]}\n'),
+    ):
+        (root / filename).write_text(source, encoding="utf-8")
+    slang = root / "slang"
+    slang.write_text(
+        '#!/bin/sh\nprintf "%s,%s\\n" "$SITE_MARK" "${SIM_MARK-unset}" > slang-env\nprintf "[]\\n"\n',
+        encoding="utf-8",
+    )
+    slang.chmod(0o755)
+    config = {
+        "top": "tb", "default_simulator": "first",
+        "providers": {"local": {"setup": "export SITE_MARK=site"}},
+        "check": {"slang": str(slang), "where": "local", "uvm_src": ""},
+        "simulators": [
+            {"name": name, "builtin": "fake", "setup": f"export SIM_MARK={name}",
+             "overrides": {"compile_only": 'sh -c \'printf "%s,%s\\n" "$SITE_MARK" "$SIM_MARK" > simulator-env\''}}
+            for name in ("first", "second")
+        ],
+    }
+    (root / "solouvm.conf.py").write_text(f"CFG = {config!r}\n", encoding="utf-8")
+    for name in ("first", "second"):
+        assert main(["-c", str(root), "check", "--sim", name]) == 0
+    for name in ("first", "second"):
+        check = root / ".solouvm" / "check" / name
+        assert (check / "slang-env").read_text() == "site,unset\n"
+        assert (check / "simulator-env").read_text() == f"site,{name}\n"
+    capsys.readouterr()
+
+
+def test_generated_run_works_with_no_python_on_b_path(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "tb.sv").write_text("module tb; endmodule\n", encoding="utf-8")
+    (root / "solouvm.conf.py").write_text(
+        'CFG = {"top": "tb", "simulators": [{"name": "fake", "builtin": "fake"}]}\n',
+        encoding="utf-8",
+    )
+    (root / "filelist.py").write_text('FILES = {"top": ["tb.sv"]}\n', encoding="utf-8")
+    (root / "case.py").write_text(
+        'from solouvm import Case\nCASES = [Case(name="smoke", seeds=[1])]\n',
+        encoding="utf-8",
+    )
+    assert main(["-c", str(root), "gen"]) == 0
+    run_id = (root / ".solouvm" / "runs" / "latest").resolve().name
+    makefile = f".solouvm/runs/{run_id}/run.mk"
+    tools = tmp_path / "b-tools"
+    tools.mkdir()
+    for name in ("bash", "make", "awk", "date", "dirname", "hostname", "mkdir", "mktemp",
+                 "mv", "rm", "sleep", "tail", "touch", "env", "wc", "tr", "grep"):
+        executable = shutil.which(name)
+        assert executable is not None, name
+        (tools / name).symlink_to(executable)
+    env = {**os.environ, "PATH": str(tools), "SOLOUVM_TIMEOUT_IMPL": "builtin"}
+    assert shutil.which("python", path=env["PATH"]) is None
+    assert shutil.which("python3", path=env["PATH"]) is None
+    for filename in [root / makefile, *(root / ".solouvm" / "gen" / "bin").glob("*.sh")]:
+        assert "python" not in filename.read_text().lower()
+    process = subprocess.run(
+        ["make", "-f", makefile, "regress"], cwd=root, env=env, capture_output=True, text=True,
+        timeout=30, check=False,
+    )
+    assert process.returncode == 0, process.stdout + process.stderr
+    assert (root / ".solouvm" / "runs" / run_id / "smoke__1" / "try1" / "job.facts").is_file()

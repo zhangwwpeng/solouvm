@@ -111,7 +111,7 @@ def test_validate_multi_error_aggregation_across_case_files(tmp_path: Path) -> N
     root = _minimal_project(tmp_path / "proj")
     _write(
         root / "solouvm.conf.py",
-        'CFG = {"simulator": "fake", "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
     )
     _write(root / "case.py", "CASES = []\n")
     _write(root / "cases" / "bad1.py", "raise RuntimeError('first broken file')\n")
@@ -135,7 +135,7 @@ def test_show_config_sources_and_filtering(tmp_path: Path) -> None:
     cfg = load_config(root, cli={"regress": {"retry": 2}})
     entries = show_config(cfg)
     by_key = {item["key"]: item for item in entries}
-    assert by_key["simulator"]["source"] == "conf"
+    assert by_key["simulators.fake.name"]["source"] == "conf"
     assert by_key["regress.jobs"]["value"] == 32
     assert by_key["regress.jobs"]["source"] == "local"
     assert by_key["regress.retry"]["value"] == 2
@@ -190,7 +190,7 @@ def test_run_doctor_fails_when_simulator_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _minimal_project(tmp_path / "proj")
-    _write(root / "solouvm.conf.py", 'CFG = {"simulator": "vcs", "top": "tb_top"}\n')
+    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "vcs", "builtin": "vcs"}], "top": "tb_top"}\n')
     cfg = load_config(root)
     provider = get_provider(cfg)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.path.dirname(os.sys.executable)}:/usr/bin:/bin")

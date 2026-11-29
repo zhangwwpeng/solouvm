@@ -126,12 +126,11 @@ EOF
 
   cat > "${DEMO_DIR}/solouvm.conf.py" <<'EOF'
 CFG = {
-    "simulator": "fake",
     "top": "tb_top",
-    "sim": {
+    "simulators": [{"name": "fake", "builtin": "fake", "overrides": {
         "build": "touch {simv}",
         "run": "bash {root}/sim_verbose_uvm.sh",
-    },
+    }}],
 }
 EOF
 
@@ -262,7 +261,7 @@ ssh -o ControlMaster=auto -o ControlPersist=120 -o "ControlPath=${CTL_PATH}" "${
 
 cat > "${DEMO_DIR}/solouvm.conf.py" <<EOF
 CFG = {
-    "simulator": "${SIM}",
+    "simulators": [{"name": "${SIM}", "builtin": "${SIM}", "provider": "remote", "setup": '${SETUP}'}],
     "top": "tb_top",
     "provider": "remote",
     "builds": ${BUILDS},
@@ -280,7 +279,6 @@ CFG = {
             },
             "sync": {"kind": "rsync"},
             "launcher": {"kind": "make"},
-            "setup": '${SETUP}',
         },
     },
 }

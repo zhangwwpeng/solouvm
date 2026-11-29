@@ -34,7 +34,7 @@ solouvm cov report [--run RUN_ID] [--merged-dir DIR]
   - `vcs` -> `urg`
   - `xrun` -> `imc`
   - `questa` -> `vcover`
-  - `verilator` -> `verilator_coverage`（仅 report；可配 `CFG["sim"]["cov_merge"]` / `CFG["sim"]["cov_report"]` 自定义命令）
+  - `verilator` -> `verilator_coverage`。可在对应仿真器条目的 `overrides` 配置 `cov_merge` 和 `cov_report` 命令。
 
 > 注意：真实商业库上的 `urg` / `imc` / `vcover` 文本输出解析细节需按具体版本核对（`§26` 第 5 项）；覆盖率阈值门禁（`V-05`）属 **待定**。
 
@@ -48,4 +48,4 @@ solouvm wave smoke__1 --signals tb_top.aclk,tb_top.aresetn --all
 ```
 
 - **VCD 原生流式解析**：对 `.vcd` 文件直接在 Python 中流式切片、匹配通配信号并按 `--changes`（默认仅输出变化时刻）或 `--all` 渲染 ASCII 表格。
-- **专有格式（`.fsdb` / `.wlf` / `.shm`）**：通过执行机侧可配置的 `CFG["sim"]["wave_export"]`（或内置探针命令调用工具转成局部时间窗 VCD / 文本表格）回传结果；具体厂商导出工具在 `requirements.md §26` 第 13 项中标注需按站点环境配置核验。
+- **专有格式（`.fsdb` / `.wlf` / `.shm`）**由所选仿真器条目的 `overrides.wave_export` 或内置探针在执行机上导出局部时间窗，再回传结果。具体厂商导出工具需按站点环境核验，见 `requirements.md §26` 第 13 项。

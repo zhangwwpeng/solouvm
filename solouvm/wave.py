@@ -747,7 +747,11 @@ def query_wave(
 
     wave_path = find_waveform(provider, run_id, job_id, try_num=try_num)
     ext = posixpath.splitext(wave_path)[1].lower()
-    custom_export = config.sim.get("wave_export") if hasattr(config, "sim") else None
+    from dataclasses import replace
+    from solouvm.backends import combine_setup
+
+    custom_export = config.profile.extras.get("wave_export")
+    provider = replace(provider, setup=combine_setup(provider.setup, config.profile.setup))
 
     if custom_export is not None and ext != ".vcd":
         tmp_vcd = f"{wave_path}.solouvm-{uuid4().hex}.vcd"

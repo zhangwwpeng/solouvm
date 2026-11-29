@@ -178,7 +178,7 @@ def _run_live_simulator(
     )
 
     cfg = {
-        "simulator": simulator,
+        "simulators": [{"name": simulator, "builtin": simulator}],
         "top": "tb_top",
         "provider": "remote",
         "builds": builds,

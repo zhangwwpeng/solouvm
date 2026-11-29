@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from solouvm.backends import get_backend
+from solouvm.backends import resolve_sim_profile, get_backend
 from solouvm.collect.files import FileEntry, FileList
 from solouvm.config.schema import (
     BuildConfig,
@@ -45,10 +45,13 @@ TZ = timezone(timedelta(hours=8))
 
 
 def _make_config(root: Path, **overrides: object) -> Config:
+    simulator = str(overrides.pop("simulator", "vcs"))
     defaults: dict[str, object] = {
         "root": root,
         "project": "demo",
-        "simulator": "vcs",
+        "simulators": {simulator: resolve_sim_profile({"name": simulator, "builtin": simulator})},
+        "default_simulator": simulator,
+        "active_simulator": simulator,
         "top": "tb_top",
         "uvm_test": "axi_smoke_test",
         "incdirs": [],
@@ -58,7 +61,6 @@ def _make_config(root: Path, **overrides: object) -> Config:
         "run": RunConfig(),
         "checks": Checks(),
         "job": JobHooks(),
-        "sim": {},
         "providers": {"local": ProviderConfig(name="local")},
         "provider": "local",
         "check": CheckConfig(),
@@ -404,7 +406,7 @@ def test_render_run_mk_structure_and_determinism(tmp_path: Path) -> None:
     assert "run/cov_case__7: $(B_cov)/.ok" in mk1
     assert "regress: run/axi-burst.v1__4417 run/cov_case__7" in mk1
     assert "\t$(SUBMIT) $(RUN_JOB)" in mk1
-    assert "../../../../build/default/3c9e1f2a1234/simv" in mk1
+    assert "../../../../build/default/vcs/3c9e1f2a1234/simv" in mk1
     assert "+UVM_TESTNAME=axi_burst_test" in mk1
     assert "+ntb_random_seed=4417" in mk1
     assert "+SOLOUVM_SEED=4417" in mk1
@@ -554,7 +556,7 @@ def test_write_generated_project_files_and_real_make_with_fake_backend(tmp_path:
     )
     assert res.returncode == 0, res.stdout + res.stderr
 
-    build_dir = tmp_path / ".solouvm" / "build" / "default" / "112233445566"
+    build_dir = tmp_path / ".solouvm" / "build" / "default" / "fake" / "112233445566"
     assert (build_dir / ".ok").is_file()
     build_facts = read_facts(build_dir / "job.facts")
     assert build_facts is not None
@@ -623,7 +625,7 @@ def test_make_with_spaces_in_project_root_succeeds(tmp_path: Path) -> None:
         check=False,
     )
     assert res.returncode == 0, res.stdout + res.stderr
-    assert (proj / ".solouvm" / "build" / "default" / "112233445566" / ".ok").is_file()
+    assert (proj / ".solouvm" / "build" / "default" / "fake" / "112233445566" / ".ok").is_file()
     facts = read_facts(proj / ".solouvm" / "runs" / run_id / "smoke__1" / "try1" / "job.facts")
     assert facts is not None and facts.rc == 0
 
@@ -692,7 +694,7 @@ def test_make_compound_build_executes_sequentially_and_propagates_failure(tmp_pa
         check=False,
     )
     assert res_ok.returncode == 0, res_ok.stdout + res_ok.stderr
-    bdir = tmp_path / ".solouvm" / "build" / "default" / "aabbccddeeff"
+    bdir = tmp_path / ".solouvm" / "build" / "default" / "fake" / "aabbccddeeff"
     assert (bdir / ".ok").is_file()
     for step in ("step1.flag", "step2.flag", "step3.flag"):
         assert (bdir / step).is_file()
@@ -713,7 +715,7 @@ def test_make_compound_build_executes_sequentially_and_propagates_failure(tmp_pa
         check=False,
     )
     assert res_fail.returncode != 0
-    fail_bdir = tmp_path / ".solouvm" / "build" / "default" / "112233445500"
+    fail_bdir = tmp_path / ".solouvm" / "build" / "default" / "fake" / "112233445500"
     assert (fail_bdir / "s1.flag").is_file()
     assert not (fail_bdir / "s3.flag").exists()
     assert not (fail_bdir / ".ok").exists()

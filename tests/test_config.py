@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import shlex
 import textwrap
 from pathlib import Path
 
 import pytest
 
+from solouvm.cli import main
 from solouvm.config import (
     DEFAULTS,
     BuildConfig,
@@ -19,7 +22,7 @@ from solouvm.config import (
 from solouvm.errors import ConfigError
 from solouvm.model import Checks, Waiver
 
-MINIMAL = 'CFG = {"simulator": "fake", "top": "tb_top"}\n'
+MINIMAL = 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n'
 
 
 def write(path: Path, text: str) -> Path:
@@ -81,7 +84,7 @@ def test_load_config_accepts_dir_and_file(project: Path) -> None:
 def test_minimal_config_loads(project: Path) -> None:
     cfg = load_config(project / "solouvm.conf.py")
     assert isinstance(cfg, Config)
-    assert cfg.simulator == "fake"
+    assert cfg.active_simulator == cfg.default_simulator == "fake"
     assert cfg.top == "tb_top"
     assert cfg.project == "proj"
     assert cfg.uvm_test is None
@@ -117,7 +120,8 @@ def test_defaults_match_doc_table() -> None:
     assert DEFAULTS["triage"]["packet_limit"] == 20000
     assert DEFAULTS["check"]["slang"] == "slang"
     assert DEFAULTS["builds"] == {"default": {}}
-    assert DEFAULTS["simulator"] is None
+    assert DEFAULTS["simulators"] == []
+    assert DEFAULTS["default_simulator"] is None
     assert DEFAULTS["top"] is None
     assert DEFAULTS["filelist_dirs"] == []
 
@@ -141,7 +145,7 @@ def test_full_example_loads(project: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
         CFG = {
             "project": "axi_vip",
-            "simulator": "vcs",
+            "simulators": [{"name": "vcs", "builtin": "vcs"}],
             "top": "tb_top",
             "uvm_test": None,
             "incdirs": ["ip/common/include"],
@@ -197,7 +201,7 @@ def test_full_example_loads(project: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_unknown_top_key_suggests(project: Path) -> None:
-    conf(project, 'CFG = {"simulator": "fake", "top": "t", "regres": {}}\n')
+    conf(project, 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "regres": {}}\n')
     err = raises("CFG_UNKNOWN_KEY", load_config, project)
     assert "regres" in err.message
     assert "regress" in err.message.replace("'regres'", "")
@@ -205,27 +209,29 @@ def test_unknown_top_key_suggests(project: Path) -> None:
 
 
 def test_unknown_nested_key_suggests(project: Path) -> None:
-    conf(project, 'CFG = {"simulator": "fake", "top": "t", "regress": {"jobz": 3}}\n')
+    conf(project, 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "regress": {"jobz": 3}}\n')
     err = raises("CFG_UNKNOWN_KEY", load_config, project)
     assert "regress.jobz" in err.message
     assert "regress.jobs" in err.message
 
 
 def test_unknown_key_in_named_build(project: Path) -> None:
-    conf(project, 'CFG = {"simulator": "fake", "top": "t", "builds": {"g": {"defnes": []}}}\n')
+    conf(project, 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "builds": {"g": {"defnes": []}}}\n')
     err = raises("CFG_UNKNOWN_KEY", load_config, project)
     assert "builds.g.defnes" in err.message
     assert "defines" in err.message
 
 
 def test_unknown_sim_key(project: Path) -> None:
-    conf(project, 'CFG = {"simulator": "fake", "top": "t", "sim": {"buld": "x"}}\n')
-    err = raises("CFG_UNKNOWN_KEY", load_config, project)
-    assert "sim.build" in err.message
+    conf(project, 'CFG = {"simulators": [{"name": "fake", "builtin": "fake", '
+                  '"overrides": {"buld": "x"}}], "top": "t"}\n')
+    err = raises("CFG_INVALID", load_config, project)
+    assert "(fake).overrides.buld" in err.message
+    assert "build" in err.message
 
 
 def test_wrong_type_names_key_path(project: Path) -> None:
-    conf(project, 'CFG = {"simulator": "fake", "top": "t", "regress": {"jobs": "16"}}\n')
+    conf(project, 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "regress": {"jobs": "16"}}\n')
     err = raises("CFG_INVALID", load_config, project)
     assert "regress.jobs" in err.message
     assert "int" in err.message
@@ -251,33 +257,122 @@ def test_wrong_type_names_key_path(project: Path) -> None:
         '"regress": 4',
         '"provider": "farm"',
         '"providers": {"farm": {"transport": {"kind": "telnet"}}}',
-        '"sim": {"build": 3}',
+        '"simulators": [{"name": "fake", "builtin": "fake", "overrides": {"build": 3}}]',
         '"builds": {"bad name": {}}',
     ],
 )
 def test_invalid_values(project: Path, body: str) -> None:
-    conf(project, f'CFG = {{"simulator": "fake", "top": "t", {body}}}\n')
+    conf(project, f'CFG = {{"simulators": [{{"name": "fake", "builtin": "fake"}}], "top": "t", {body}}}\n')
     raises("CFG_INVALID", load_config, project)
 
 
 def test_custom_simulator_needs_full_sim(project: Path) -> None:
-    conf(project, 'CFG = {"simulator": "mysim", "top": "t"}\n')
+    conf(project, 'CFG = {"simulators": [{"name": "mysim"}], "top": "t"}\n')
     raises("CFG_INVALID", load_config, project)
 
 
 def test_sim_commands_may_be_lists(project: Path) -> None:
-    conf(project, 'CFG = {"simulator": "fake", "top": "t", "sim": {"run": ["{simv}", "-l"]}}\n')
+    conf(project, 'CFG = {"simulators": [{"name": "fake", "builtin": "fake", '
+                  '"overrides": {"run": ["{simv}", "-l"]}}], "top": "t"}\n')
     cfg = load_config(project)
-    assert cfg.sim == {"run": ["{simv}", "-l"]}
+    assert shlex.split(cfg.profile.backend.run) == ["{simv}", "-l"]
 
 
-@pytest.mark.parametrize("missing", ["top", "simulator"])
+@pytest.mark.parametrize("missing", ["top", "simulators"])
 def test_missing_required(project: Path, missing: str) -> None:
-    values = {"simulator": "fake", "top": "t"}
+    values = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t"}
     del values[missing]
     conf(project, f"CFG = {values!r}\n")
     err = raises("CFG_INVALID", load_config, project)
     assert missing in err.message
+
+
+@pytest.mark.parametrize(
+    ("entries", "default", "error"),
+    [
+        ([{}], None, "simulators[0].name"),
+        ([{"name": "Bad"}], None, "simulators[0].name"),
+        ([{"name": "fake", "builtin": "fake"}] * 2, None, "simulators[0].name"),
+        ([{"name": "vcs"}], None, "(vcs).builtin"),
+        ([{"name": "alias", "builtin": "missing"}], None, "(alias).builtin"),
+        ([{"name": "alias", "builtin": "fake", "overrides": {"provider": "local"}}], None, "(alias).overrides.provider"),
+        ([{"name": "custom"}], None, "build, run, simv, seed, wave, compile_only"),
+        ([{"name": "alias", "builtin": "fake", "overrides": {"error_regex": ["("]}}], None, "error_regex"),
+        ([{"name": "alias", "builtin": "fake", "overrides": {"build": "echo {unknown}"}}], None, "{unknown}"),
+        ([{"name": "alias", "builtin": "fake", "setup": 42}], None, "(alias).setup"),
+        ([], None, "simulators"),
+        ([{"name": "first", "builtin": "fake"}, {"name": "second", "builtin": "fake"}], None, "default_simulator"),
+        ([{"name": "first", "builtin": "fake"}], "missing", "default_simulator 'missing'"),
+        ([{"name": "alias", "builtin": "fake", "provider": "missing"}], None, "(alias).provider"),
+    ],
+)
+def test_simulator_entry_validation(project: Path, entries, default, error: str) -> None:
+    cfg = {"simulators": entries, "top": "t", "default_simulator": default}
+    conf(project, f"CFG = {cfg!r}\n")
+    assert error in raises("CFG_INVALID", load_config, project).message
+
+
+def test_simulator_local_merge_and_default(project: Path) -> None:
+    conf(project, 'CFG = {"top": "t", "default_simulator": "vcs", "simulators": '
+                  '[{"name": "vcs", "builtin": "xrun", "overrides": {"simv": "site.out", "wave": ""}}]}\n')
+    (project / "solouvm.local.py").write_text(
+        'LOCAL = {"default_simulator": "second", "simulators": '
+        '[{"name": "vcs", "overrides": {"wave": "-wave"}, "provider": "local"}, '
+        '{"name": "second", "builtin": "fake"}]}\n', encoding="utf-8",
+    )
+    config = load_config(project)
+    assert config.default_simulator == "second"
+    assert config.simulators["vcs"].backend.family == "xrun"
+    assert config.simulators["vcs"].backend.simv == "site.out"
+    assert config.simulators["vcs"].backend.wave == "-wave"
+    assert config.simulators["vcs"].provider == "local"
+
+
+@pytest.mark.parametrize("in_local", [False, True])
+def test_legacy_simulator_keys_require_migration(project: Path, in_local: bool) -> None:
+    legacy = '{"simulator": "fake", "sim": {}}'
+    conf(project, MINIMAL if in_local else f"CFG = {legacy}\n")
+    if in_local:
+        (project / "solouvm.local.py").write_text(f"LOCAL = {legacy}\n", encoding="utf-8")
+    exc = raises("CFG_INVALID", load_config, project)
+    assert "legacy configuration keys: sim, simulator" in exc.message
+    assert "overrides" in exc.hint
+
+
+def test_top_level_config_cannot_read_simulator(project: Path) -> None:
+    conf(project, "from solouvm import current_simulator\ncurrent_simulator()\n" + MINIMAL)
+    exc = raises("CFG_INVALID", load_config, project)
+    assert "move the read into files()/cases()/hooks" in exc.message
+
+
+def test_provider_precedence_is_recorded(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    providers = {
+        name: {"transport": {"kind": "ssh", "host": f"{name}-host", "workdir": "/tmp/work"}}
+        for name in ("project", "entry", "local_override", "command")
+    }
+    config = {
+        "top": "tb", "provider": "project", "providers": providers,
+        "simulators": [{"name": "legacy_tool", "builtin": "fake", "provider": "entry"}],
+    }
+    conf(project, f"CFG = {config!r}\n")
+    write(project / "filelist.py", 'FILES = {"top": ["tb.sv"]}\n')
+    write(project / "tb.sv", "module tb; endmodule\n")
+    write(project / "case.py", 'from solouvm import Case\nCASES = [Case(name="smoke", seeds=[1])]\n')
+    for provider in ("entry", "local_override", "command"):
+        if provider == "local_override":
+            write(project / "solouvm.local.py", 'LOCAL = {"simulators": '
+                  '[{"name": "legacy_tool", "provider": "local_override"}]}\n')
+        monkeypatch.setenv("SOLOUVM_RUN_ID", provider)
+        argv = ["-c", str(project), "gen"]
+        if provider == "command":
+            argv.extend(["--provider", provider])
+        assert main(argv) == 0
+        records = project / ".solouvm" / "runs" / provider
+        env = json.loads((records / "env.json").read_text())
+        assert env["provider"]["name"] == provider
+        assert env["b_host"] == f"{provider}-host"
+        launch = project / ".solouvm" / "gen" / "bin" / "launch.sh"
+        assert f"# transport-host: {provider}-host" in launch.read_text()
 
 
 def test_config_raises(project: Path) -> None:
@@ -311,7 +406,7 @@ def test_shadowing_solouvm_py(project: Path) -> None:
 
 def test_config_can_import_project_module(project: Path) -> None:
     write(project / "proj_settings_t10.py", 'TOP = "imported_top"\n')
-    conf(project, 'from proj_settings_t10 import TOP\nCFG = {"simulator": "fake", "top": TOP}\n')
+    conf(project, 'from proj_settings_t10 import TOP\nCFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": TOP}\n')
     assert load_config(project).top == "imported_top"
 
 
@@ -321,7 +416,7 @@ def test_config_can_import_project_module(project: Path) -> None:
 def test_local_overrides_cfg(project: Path) -> None:
     conf(
         project,
-        'CFG = {"simulator": "fake", "top": "t", "regress": {"jobs": 16}, "defines": ["A"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "regress": {"jobs": 16}, "defines": ["A"]}\n',
     )
     write(project / "solouvm.local.py", 'LOCAL = {"regress": {"jobs": 32}, "defines": ["B"]}\n')
     cfg = load_config(project)
@@ -348,7 +443,7 @@ def test_local_merges_provider_fields(project: Path) -> None:
     conf(
         project,
         """
-        CFG = {"simulator": "fake", "top": "t", "providers": {"farm": {
+        CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "providers": {"farm": {
             "transport": {"kind": "ssh", "host": "a", "workdir": "/w"},
             "launcher": {"kind": "lsf", "queue": "normal"},
             "setup": "module load vcs"}}}
@@ -430,7 +525,7 @@ def test_b_side_fields_not_expanded(project: Path, monkeypatch: pytest.MonkeyPat
     conf(
         project,
         """
-        CFG = {"simulator": "fake", "top": "t",
+        CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t",
                "incdirs": ["${PROJ_DATA}/inc"], "defines": ["D=${PROJ_DATA}"],
                "builds": {"default": {"compile_opts": ["-f ${PROJ_DATA}/x.f"]}},
                "run": {"env": {"P": "${PROJ_DATA}/x"}, "opts": ["+d=${PROJ_DATA}"]},
@@ -454,7 +549,7 @@ def test_a_side_fields_expanded(project: Path, monkeypatch: pytest.MonkeyPatch) 
     conf(
         project,
         """
-        CFG = {"simulator": "fake", "top": "t",
+        CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t",
                "providers": {"farm": {"transport": {"kind": "ssh", "host": "${SIMHOST}",
                                                     "workdir": "${NOPE:-/work}",
                                                     "ssh_opts": ["-p", "${SIMPORT:-22}"]}}},
@@ -477,7 +572,7 @@ def test_a_side_unset_var_errors(project: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.delenv("NOPE", raising=False)
     conf(
         project,
-        'CFG = {"simulator": "fake", "top": "t", '
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", '
         '"providers": {"farm": {"transport": {"kind": "ssh", "host": "${NOPE}"}}}}\n',
     )
     err = raises("CFG_INVALID", load_config, project)
@@ -488,15 +583,15 @@ def test_a_side_unset_var_errors(project: Path, monkeypatch: pytest.MonkeyPatch)
 def test_filelist_dirs_normalizes_relative_and_rejects_absolute(project: Path) -> None:
     conf(
         project,
-        'CFG = {"simulator": "fake", "top": "t", "filelist_dirs": ["./", "../rtl/", "extra/fl"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "filelist_dirs": ["./", "../rtl/", "extra/fl"]}\n',
     )
     cfg = load_config(project)
     assert cfg.filelist_dirs == [".", "../rtl", "extra/fl"]
 
-    conf(project, 'CFG = {"simulator": "fake", "top": "t", "filelist_dirs": ["/abs/rtl"]}\n')
+    conf(project, 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "filelist_dirs": ["/abs/rtl"]}\n')
     err = raises("CFG_INVALID", load_config, project)
     assert "filelist_dirs" in err.message
     assert "relative" in err.message
 
-    conf(project, 'CFG = {"simulator": "fake", "top": "t", "filelist_dirs": [""]}\n')
+    conf(project, 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "filelist_dirs": [""]}\n')
     raises("CFG_INVALID", load_config, project)

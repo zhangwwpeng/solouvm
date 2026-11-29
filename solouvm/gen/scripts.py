@@ -746,7 +746,12 @@ def render_run_job(version: str = "0.1.0") -> str:
     return RUN_JOB_SH.replace("__SOLOUVM_VERSION__", version)
 
 
-def render_launch(version: str = "0.1.0") -> str:
+def render_launch(version: str = "0.1.0", *, transport_host: str | None = None) -> str:
     """Render ``launch.sh`` with ``version`` embedded in the header."""
     check_no_newlines(version, field="version")
-    return LAUNCH_SH.replace("__SOLOUVM_VERSION__", version)
+    script = LAUNCH_SH.replace("__SOLOUVM_VERSION__", version)
+    if transport_host:
+        check_no_newlines(transport_host, field="transport host")
+        shebang, _, body = script.partition("\n")
+        return f"{shebang}\n# transport-host: {transport_host}\n{body}"
+    return script

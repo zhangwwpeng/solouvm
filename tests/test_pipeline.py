@@ -130,9 +130,8 @@ def test_build_reuses_ok_and_rebuild_forces_new_dir_and_fail_reports_line(tmp_pa
         root / "solouvm.conf.py",
         f"""\
         CFG = {{
-            "simulator": "fake",
+            "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"build": "bash {comp_script}"}}}}],
             "top": "tb_top",
-            "sim": {{"build": "bash {comp_script}"}},
         }}
         """,
     )
@@ -196,7 +195,7 @@ def test_regress_mixed_build_failure_runs_healthy_mode_and_exits_2(tmp_path: Pat
         """,
         conf_extra="""\
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
             "top": "tb_top",
             "builds": {
                 "good": {},
@@ -315,10 +314,9 @@ def test_retry_wave_on_fail_and_rerun_and_log_and_clean(tmp_path: Path) -> None:
         root / "solouvm.conf.py",
         f"""\
         CFG = {{
-            "simulator": "fake",
+            "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"run": "bash {flaky_sim}"}}}}],
             "top": "tb_top",
             "regress": {{"retry_on": ["error"], "wave_on_fail": "per_signature"}},
-            "sim": {{"run": "bash {flaky_sim}"}},
         }}
         """,
     )
@@ -351,7 +349,7 @@ def test_retry_wave_on_fail_and_rerun_and_log_and_clean(tmp_path: Path) -> None:
         root / "solouvm.conf.py",
         """\
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
             "top": "tb_top",
             "regress": {"wave_on_fail": "per_signature"},
         }
@@ -450,7 +448,7 @@ def test_gen_uses_passed_provider_setup_for_build_key(tmp_path: Path) -> None:
         tmp_path / "proj",
         conf_extra="""\
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
             "top": "tb_top",
             "provider": "local",
             "providers": {
@@ -530,9 +528,8 @@ def test_regress_budget_exceeded_during_slow_build_is_incomplete(tmp_path: Path)
         case_body='from solouvm import Case\nCASES = [Case(name="smoke", expect=[])]\n',
         conf_extra="""\
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake", "overrides": {"build": "sleep 5"}}],
             "top": "tb_top",
-            "sim": {"build": "sleep 5"},
         }
         """,
     )
@@ -567,10 +564,9 @@ def test_regress_budget_shared_across_retry_and_wave_on_fail(tmp_path: Path) -> 
         root / "solouvm.conf.py",
         f"""\
         CFG = {{
-            "simulator": "fake",
+            "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"run": "bash {sim_sh}"}}}}],
             "top": "tb_top",
             "regress": {{"retry_on": ["error"], "wave_on_fail": "per_signature"}},
-            "sim": {{"run": "bash {sim_sh}"}},
         }}
         """,
     )
@@ -657,9 +653,8 @@ def test_max_fail_counts_zero_exit_uvm_error(tmp_path: Path) -> None:
         root / "solouvm.conf.py",
         f"""\
         CFG = {{
-            "simulator": "fake",
+            "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"run": "bash {sim_sh}"}}}}],
             "top": "tb_top",
-            "sim": {{"run": "bash {sim_sh}"}},
         }}
         """,
     )
@@ -754,13 +749,12 @@ def test_build_live_log_streaming_cached_multimode_json_and_quiet(
         root / "solouvm.conf.py",
         f"""\
         CFG = {{
-            "simulator": "fake",
+            "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"build": "bash {comp_sh}"}}}}],
             "top": "tb_top",
             "builds": {{
                 "default": {{}},
                 "cov": {{"coverage": True}},
             }},
-            "sim": {{"build": "bash {comp_sh}"}},
         }}
         """,
     )
@@ -897,9 +891,8 @@ def test_run_regression_streams_build_and_sim_logs_without_duplication(
         root / "solouvm.conf.py",
         f"""\
         CFG = {{
-            "simulator": "fake",
+            "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"build": "bash {comp_sh}", "run": "bash {sim_sh}"}}}}],
             "top": "tb_top",
-            "sim": {{"build": "bash {comp_sh}", "run": "bash {sim_sh}"}},
         }}
         """,
     )
@@ -959,9 +952,8 @@ def test_pty_live_build_and_regress_with_rich(tmp_path: Path) -> None:
         proj / "solouvm.conf.py",
         f"""\
         CFG = {{
-            "simulator": "fake",
+            "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"build": "bash {comp_sh}", "run": "bash {sim_sh}"}}}}],
             "top": "tb_top",
-            "sim": {{"build": "bash {comp_sh}", "run": "bash {sim_sh}"}},
         }}
         """,
     )

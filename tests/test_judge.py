@@ -101,7 +101,7 @@ def _setup_project(
     root = tmp_path / "proj"
     _write(
         root / "solouvm.conf.py",
-        f'CFG = {{"project": "demo_vip", "simulator": "vcs", "top": "tb_top"{conf_extra}}}\n',
+        f'CFG = {{"project": "demo_vip", "simulators": [{{"name": "vcs", "builtin": "vcs"}}], "top": "tb_top"{conf_extra}}}\n',
     )
     if case_py is not None:
         _write(root / "case.py", case_py)
@@ -130,6 +130,8 @@ def _setup_project(
         created_at=T0,
         parent_run=None,
         provider="local",
+        simulator="vcs",
+        sim_builtin="vcs",
         selection={},
         builds={"default": "b123456789ab"},
         jobs=[],
@@ -158,7 +160,7 @@ def _make_job(run_id: str, case: str, seed: int, build: str = "default") -> Job:
 
 
 def _mark_build_ok(root: Path, mode: str = "default", key: str = "b123456789ab") -> None:
-    _write(root / ".solouvm" / "build" / mode / key / ".ok", "")
+    _write(root / ".solouvm" / "build" / mode / "vcs" / key / ".ok", "")
 
 
 def _local_provider(root: Path) -> Provider:
@@ -278,7 +280,7 @@ def test_judge_build_failure_and_corrupted_facts_isolation(tmp_path: Path) -> No
 
     _write(
         root / "solouvm.conf.py",
-        'CFG = {"project": "demo", "simulator": "vcs", "top": "tb", '
+        'CFG = {"project": "demo", "simulators": [{"name": "vcs", "builtin": "vcs"}], "top": "tb", '
         '"builds": {"default": {}, "gate": {"defines": ["G"]}}}\n',
     )
     plan.builds = {"default": "b1", "gate": "b2"}
@@ -295,11 +297,11 @@ def test_judge_build_failure_and_corrupted_facts_isolation(tmp_path: Path) -> No
 
     # gate build failed at line 2 of build.log
     _write(
-        root / ".solouvm" / "build" / "gate" / "b2" / "job.facts",
+        root / ".solouvm" / "build" / "gate" / "vcs" / "b2" / "job.facts",
         _facts_text(run_id="R1", job_id="build__gate__b2", kind="build", rc=2),
     )
     _write(
-        root / ".solouvm" / "build" / "gate" / "b2" / "build.log",
+        root / ".solouvm" / "build" / "gate" / "vcs" / "b2" / "build.log",
         "compiling...\nError-[SV-SYNTAX] syntax error\n",
     )
 
@@ -309,7 +311,7 @@ def test_judge_build_failure_and_corrupted_facts_isolation(tmp_path: Path) -> No
     assert results[1].status == "error"
     assert "schema 99" in results[1].reason
     assert results[2].status == "error"
-    assert results[2].reason == "build failed: gate/b2, see build.log line 2"
+    assert results[2].reason == "build failed: gate/vcs/b2, see build.log line 2"
     assert judge_exit_code(results) == 2
 
     # Build not run (no build job.facts, no .ok) also returns exit code 2
@@ -420,11 +422,16 @@ def test_judge_weak_signals_triage_known_custom_and_hints(tmp_path: Path) -> Non
     _write(
         root / "solouvm.conf.py",
         "from solouvm import Waiver\n"
-        f'CFG = {{"project": "demo_vip", "simulator": "vcs", "top": "tb_top"{conf_extra}}}\n',
+        f'CFG = {{"project": "demo_vip", "simulators": [{{"name": "vcs", "builtin": "vcs"}}], "top": "tb_top"{conf_extra}}}\n',
     )
     _mark_build_ok(root)
 
     # Prior run R0 for median baseline + cross-run flaky history
+    _write(run_dir(root, "R0") / "plan.json", json.dumps({
+        "schema": 2, "simulator": "vcs", "sim_builtin": "vcs", "run_id": "R0",
+        "created_at": T0.isoformat(), "parent_run": None, "provider": "local",
+        "selection": {}, "builds": {}, "jobs": [],
+    }))
     record_run_stats(root, "R0", {"noexp": {"sim_end_ns": [100000.0], "log_lines": [1000]}})
     _write(
         run_dir(root, "R0") / "results.json",
@@ -738,6 +745,11 @@ def test_judge_run_writes_medians_and_respects_weak_signals_disabled(tmp_path: P
 
     cfg = load_config(root)
     res1 = judge_run(config=cfg, plan=plan1, provider=_local_provider(root), today=TODAY)
+    _write(run_dir(root, "R1") / "plan.json", json.dumps({
+        "schema": 2, "simulator": "vcs", "sim_builtin": "vcs", "run_id": "R1",
+        "created_at": T0.isoformat(), "parent_run": None, "provider": "local",
+        "selection": {}, "builds": {}, "jobs": [],
+    }))
     write_results(run_dir(root, "R1"), res1, run_id="R1", partial=False, judged_at=T0, config=cfg)
 
     # Run 2: short log & short sim time -> weak signals triggered against R1 median
@@ -746,6 +758,8 @@ def test_judge_run_writes_medians_and_respects_weak_signals_disabled(tmp_path: P
         created_at=T0,
         parent_run=None,
         provider="local",
+        simulator="vcs",
+        sim_builtin="vcs",
         selection={},
         builds={"default": "b123456789ab"},
         jobs=[_make_job("R2", "smoke", 1)],
@@ -820,6 +834,8 @@ def test_triage_verdict_is_scoped_to_run_id(tmp_path: Path) -> None:
         created_at=T0,
         parent_run=None,
         provider="local",
+        simulator="vcs",
+        sim_builtin="vcs",
         selection={},
         builds={"default": "b123456789ab"},
         jobs=[_make_job("audit-b", "smoke", 1)],

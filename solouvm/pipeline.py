@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from solouvm import __version__, hooks, output, ui
-from solouvm.backends import fake_sim_source, resolve_sim_backend
+from solouvm.backends import fake_sim_source
 from solouvm.buildkey import compute_build_keys
 from solouvm.collect import collect_cases
 from solouvm.errors import BuildError, ConfigError, InfraError, RunActiveError
@@ -34,6 +34,7 @@ from solouvm.history import (
     prune_history,
     resolve_run_id,
     run_dir,
+    run_identity,
     run_is_active,
     runs_dir,
     track_run_activity,
@@ -44,6 +45,7 @@ from solouvm.judge import judge_completed_attempt, judge_exit_code, judge_run, w
 from solouvm.judge.facts import FactsError, parse_facts
 from solouvm.model import Bug, Case, Facts, Job, Plan, Result
 from solouvm.packages import collect_project_files, package_sync_files
+from solouvm.paths import build_path
 from solouvm.plan import enforce_job_limit, read_plan, write_plan
 from solouvm.providers import get_provider
 from solouvm.providers.sync_rsync import RsyncSync
@@ -77,7 +79,7 @@ _SAFE_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z", re.ASCII)
 
 
 def _backend_for(config: Config) -> Backend:
-    return resolve_sim_backend(config.simulator, config.sim)
+    return config.profile.backend
 
 
 def _local_hostnames() -> set[str]:
@@ -103,7 +105,7 @@ def _preview_gen(
     backend = _backend_for(config)
     plan.provider = provider.name
     eff_sim_version: str | None = None
-    if backend.name == "fake":
+    if backend.family == "fake":
         eff_sim_version = "FAKE-SIM 1.0"
     elif type(provider.transport) is LocalTransport:
         eff_sim_version = detect_sim_version(backend, provider, root)
@@ -138,7 +140,7 @@ def _preview_gen(
         *(f".solouvm/gen/{gf}" for gf in group_files),
     ]
     for mode, key in sorted(build_keys.items()):
-        manifest.extend(f".solouvm/build/{mode}/{key}/{gf}" for gf in group_files)
+        manifest.extend(f"{build_path(mode, plan.simulator or backend.name, key)}/{gf}" for gf in group_files)
     manifest.extend(package_sync_files(root, config))
     return sorted(set(manifest))
 
@@ -252,6 +254,16 @@ def gen(
     eff_provider = provider or get_provider(config, plan.provider)
 
     def _body() -> dict[str, object]:
+        if plan.simulator is None:
+            plan.simulator = config.active_simulator
+            plan.sim_builtin = config.profile.builtin
+        if (plan.simulator, plan.sim_builtin) != (config.active_simulator, config.profile.builtin):
+            raise ConfigError(f"run {plan.run_id} is bound to simulator {plan.simulator}")
+        existing = rpath / "plan.json"
+        if existing.is_file():
+            previous = read_plan(existing)
+            if (previous.simulator, previous.sim_builtin) != (plan.simulator, plan.sim_builtin):
+                raise ConfigError(f"run {plan.run_id} already belongs to another simulator")
         if not allow_overwrite and rpath.exists():
             has_artifacts = (
                 (rpath / "results.json").exists()
@@ -283,12 +295,13 @@ def gen(
         _stage_bin_scripts(root, solouvm_version)
 
         eff_sim_version = sim_version
-        if eff_sim_version is None and backend.name == "fake":
+        if eff_sim_version is None and backend.family == "fake" and not backend.setup and not eff_provider.setup:
             eff_sim_version = "FAKE-SIM 1.0"
         elif eff_sim_version is None:
             eff_sim_version = detect_sim_version(backend, eff_provider, root)
-        if eff_sim_version is None and type(eff_provider.transport) is not LocalTransport:
-            eff_sim_version = f"unverified:{plan.run_id}"
+        key_sim_version = eff_sim_version
+        if key_sim_version is None and type(eff_provider.transport) is not LocalTransport:
+            key_sim_version = f"unverified:{plan.run_id}"
 
         used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
         bk = compute_build_keys(
@@ -297,7 +310,7 @@ def gen(
             backend=backend,
             modes=used_modes,
             run_id=plan.run_id,
-            sim_version=eff_sim_version,
+            sim_version=key_sim_version,
             solouvm_version=solouvm_version,
             provider=eff_provider.name,
             provider_setup=eff_provider.setup,
@@ -318,6 +331,8 @@ def gen(
             backend=backend,
             build_keys=build_keys,
             version=solouvm_version,
+            provider_setup=eff_provider.setup,
+            transport_host=getattr(eff_provider.transport, "host", None),
         )
 
         write_plan(rpath / "plan.json", plan)
@@ -438,7 +453,7 @@ def _check_build_outputs(
         key = plan.builds.get(mode)
         if not key:
             continue
-        rel_dir = f".solouvm/build/{mode}/{key}"
+        rel_dir = build_path(mode, plan.simulator, key)
         if provider.transport.exists(f"{rel_dir}/.ok"):
             continue
         log_rel = f"{rel_dir}/build.log"
@@ -497,22 +512,22 @@ def _push_generated(
 
 
 def _gen_manifest(
-    root: Path, run_id: str, builds: dict[str, str], config: Config | None = None
+    root: Path, plan: Plan, config: Config | None = None
 ) -> list[str]:
     manifest = [
         ".solouvm/Makefile",
         ".solouvm/gen/bin/fake_sim.sh",
         ".solouvm/gen/bin/launch.sh",
         ".solouvm/gen/bin/run_job.sh",
-        f".solouvm/runs/{run_id}/run.mk",
+        f".solouvm/runs/{plan.run_id}/run.mk",
     ]
     for group_file in ("filelist.f", "filelist.rtl.f", "filelist.tb.f", "filelist.top.f"):
         rel = f".solouvm/gen/{group_file}"
         if (root / rel).is_file():
             manifest.append(rel)
-    for mode, key in sorted(builds.items()):
+    for mode, key in sorted(plan.builds.items()):
         for group_file in ("filelist.f", "filelist.rtl.f", "filelist.tb.f", "filelist.top.f"):
-            rel = f".solouvm/build/{mode}/{key}/{group_file}"
+            rel = f"{build_path(mode, plan.simulator, key)}/{group_file}"
             if (root / rel).is_file():
                 manifest.append(rel)
     if config is not None:
@@ -631,7 +646,7 @@ class _BuildMonitor:
 
         for mode in ordered_modes:
             key = plan.builds[mode]
-            rel_dir = f".solouvm/build/{mode}/{key}"
+            rel_dir = build_path(mode, self._plan.simulator, key)
             if self._transport.exists(f"{rel_dir}/.ok"):
                 self.pre_cached.append((mode, key))
             else:
@@ -711,7 +726,7 @@ class _BuildMonitor:
         for mode, key in self.active_modes:
             if mode in self._done:
                 continue
-            rel_dir = f".solouvm/build/{mode}/{key}"
+            rel_dir = build_path(mode, self._plan.simulator, key)
             facts = self._read_build_facts(f"{rel_dir}/job.facts")
             if facts is None:
                 continue
@@ -1078,7 +1093,7 @@ def build(
                 rebuild=rebuild,
             )
         else:
-            manifest = _gen_manifest(root, plan.run_id, plan.builds, config=config)
+            manifest = _gen_manifest(root, plan, config=config)
         for m in selected_modes:
             if m not in plan.builds:
                 avail = ", ".join(sorted(plan.builds))
@@ -1116,7 +1131,7 @@ def build(
                 emit_json_events=True,
             )
         else:
-            manifest = _gen_manifest(root, plan.run_id, plan.builds, config=config)
+            manifest = _gen_manifest(root, plan, config=config)
             push_start = _format_push_detail(provider, len(manifest), verb="uploading")
             with _pipeline_stage(
                 "push",
@@ -2081,7 +2096,7 @@ def run_regression(
                 for mode in mon_modes:
                     key = plan.builds.get(mode)
                     ok_modes[mode] = bool(
-                        key and provider.transport.exists(f".solouvm/build/{mode}/{key}/.ok")
+                        key and provider.transport.exists(f"{build_path(mode, plan.simulator, key)}/.ok")
                     )
                 hooks.run_hook(
                     phase="post",
@@ -2434,6 +2449,8 @@ def _build_rerun_from_run(
     actual_base = resolve_run_id(root, run_id)
     base_dir = run_dir(root, actual_base)
     base_plan = read_plan(base_dir / "plan.json")
+    if base_plan.legacy:
+        raise ConfigError(f"run {actual_base} is a legacy record; regenerate it with the current configuration")
     res_path = base_dir / "results.json"
     if not res_path.is_file():
         raise ConfigError(
@@ -2537,6 +2554,8 @@ def rerun(
                 failed=failed,
                 statuses=statuses,
             )
+        new_plan.simulator = config.active_simulator
+        new_plan.sim_builtin = config.profile.builtin
         enforce_job_limit(config, len(new_plan.jobs), force=force)
         files = collect_project_files(config, auto_fetch=not dry_run)
         results, payload, code = run_regression(
@@ -2621,7 +2640,7 @@ def status_run(
         done_exists = provider.transport.exists(f".solouvm/runs/{actual_run_id}/launch.done")
         alive = False if done_exists else _launch_pid_alive(provider, actual_run_id)
         active_build = any(
-            provider.transport.exists(f".solouvm/build/{mode}/{key}.lock")
+            provider.transport.exists(f"{build_path(mode, plan.simulator, key)}.lock")
             for mode, key in plan.builds.items()
         )
         running_flag = (  # type: ignore[arg-type]
@@ -2630,6 +2649,7 @@ def status_run(
         )
         return {
             "run_id": actual_run_id,
+            **run_identity(root, plan),
             "active": running_flag,
             "summary": summary,
             "jobs": [
@@ -2788,9 +2808,10 @@ def read_job_log(
                 f"build mode {build_mode!r} not used in run {actual_run_id!r}",
                 code="JOB_NOT_FOUND",
             )
-        rel_log = f".solouvm/build/{build_mode}/{plan.builds[build_mode]}/build.log"
+        build_directory = build_path(build_mode, plan.simulator, plan.builds[build_mode])
+        rel_log = f"{build_directory}/build.log"
         target_label = f"build/{build_mode}"
-        facts_rel: str | None = f".solouvm/build/{build_mode}/{plan.builds[build_mode]}/job.facts"
+        facts_rel: str | None = f"{build_directory}/job.facts"
     else:
         if not job_id:
             raise ConfigError("missing JOB_ID (or pass --build MODE)", code="JOB_NOT_FOUND")

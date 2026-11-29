@@ -9,6 +9,16 @@ from typing import Any
 from solouvm.update import DEFAULT_UPDATE_REPO
 
 Handler = Callable[[argparse.Namespace], int]
+SIM_COMMANDS = frozenset({
+    "gen", "build", "run", "regress", "check", "files", "list", "config", "validate",
+    "doctor", "cov merge", "cov report", "judge", "wave", "explain", "status", "log",
+    "stop", "rerun", "report",
+})
+
+
+def _add_sim_flag(parser: argparse.ArgumentParser, *, dest: str = "sim") -> None:
+    parser.add_argument("--sim", dest=dest, action="append", default=argparse.SUPPRESS, metavar="NAME",
+                        help="Select a declared simulator instance")
 
 
 def add_global_flags(parser: argparse.ArgumentParser, *, suppress: bool) -> None:
@@ -99,6 +109,11 @@ def add_exec_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--rebuild", action="store_true", help="Force clean rebuild")
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
+
 def _add_sub(
     subparsers: Any,
     name: str,
@@ -107,20 +122,25 @@ def _add_sub(
     common: argparse.ArgumentParser,
     help_text: str,
 ) -> argparse.ArgumentParser:
-    p = subparsers.add_parser(name, parents=[common], help=help_text)
+    parents = [common]
+    if canon in SIM_COMMANDS:
+        simulator = _ArgumentParser(add_help=False)
+        _add_sim_flag(simulator)
+        parents.append(simulator)
+    p = subparsers.add_parser(name, parents=parents, help=help_text)
     p.set_defaults(canon_cmd=canon, func=handlers[canon])
     return p
 
 
 def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     """Build the complete CLI parser wiring every command from ``cli.md``."""
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="solouvm",
         description="SystemVerilog/UVM regression runner and scaffolding toolkit",
     )
     add_global_flags(parser, suppress=False)
 
-    common = argparse.ArgumentParser(add_help=False)
+    common = _ArgumentParser(add_help=False)
     add_global_flags(common, suppress=True)
 
     sub = parser.add_subparsers(dest="command", required=False)
@@ -363,6 +383,7 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     _add_sub(sub, "progress", "progress", handlers, common, "Show verification progress overview")
 
     cov_grp = sub.add_parser("cov", parents=[common], help="Coverage merge and reporting")
+    _add_sim_flag(cov_grp, dest="group_sim")
     cov_sub = cov_grp.add_subparsers(dest="cov_command", required=True)
     p = _add_sub(cov_sub, "merge", "cov merge", handlers, common, "Merge coverage databases")
     p.add_argument("--run", dest="run_id", default=None)

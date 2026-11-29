@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from solouvm.backends import get_backend
+from solouvm.backends import get_backend, resolve_sim_profile
 from solouvm.backends.base import Backend
 from solouvm.collect.files import FileEntry, FileList
 from solouvm.config.schema import (
@@ -35,7 +35,6 @@ from solouvm.providers.sync_none import NoneSync
 from solouvm.providers.transport_local import LocalTransport
 
 from solouvm.check import (  # isort: skip
-    FAST_STATE_REL,
     HIER_REF_HINT,
     CheckDiagnostic,
     CheckResult,
@@ -62,7 +61,11 @@ def _make_config(
     return Config(
         root=root,
         project="demo",
-        simulator=simulator,
+        simulators={simulator: resolve_sim_profile(
+            {"name": simulator, "builtin": simulator, "overrides": sim or {}}
+        )},
+        default_simulator=simulator,
+        active_simulator=simulator,
         top="tb_top",
         uvm_test="smoke_test",
         incdirs=incdirs if incdirs is not None else [],
@@ -72,7 +75,6 @@ def _make_config(
         run=RunConfig(),
         checks=Checks(),
         job=JobHooks(),
-        sim=sim if sim is not None else {},
         providers={"local": ProviderConfig(name="local")},
         provider="local",
         check=check if check is not None else CheckConfig(),
@@ -254,13 +256,13 @@ def test_generate_check_dotf_exclude_uvm_and_env_expansion(
 
     assert count == 6
     assert "+define+SIM" in lines
-    assert "+incdir+../../global_inc" in lines
+    assert "+incdir+../../../global_inc" in lines
     assert f"+incdir+{uvm_dir.as_posix()}" in lines
     assert f"{uvm_dir.as_posix()}/uvm_pkg.sv" in lines
-    assert lines.index(f"{uvm_dir.as_posix()}/uvm_pkg.sv") < lines.index("../../rtl/axi_pkg.sv")
-    assert "../../rtl/axi_pkg.sv" in lines
-    assert "../../tb/pkg/axi_env_pkg.sv" in lines
-    assert "../../tb/tb_top.sv" in lines
+    assert lines.index(f"{uvm_dir.as_posix()}/uvm_pkg.sv") < lines.index("../../../rtl/axi_pkg.sv")
+    assert "../../../rtl/axi_pkg.sv" in lines
+    assert "../../../tb/pkg/axi_env_pkg.sv" in lines
+    assert "../../../tb/tb_top.sv" in lines
     assert "/opt/ext/ext_ip.sv" in lines
     assert f"{(tmp_path / 'ip_ext').as_posix()}/var_ip.sv" in lines
     assert all("secret.sv" not in ln and "vendor_vip.sv" not in ln for ln in lines)
@@ -337,12 +339,12 @@ def test_slang_json_pass_and_fail(tmp_path: Path) -> None:
             {
                 "severity": "error",
                 "message": "use of undeclared identifier 'addr_nxt'",
-                "location": {"file": "../../rtl/axi_slv.sv", "line": 120, "column": 14},
+                "location": {"file": "../../../rtl/axi_slv.sv", "line": 120, "column": 14},
             },
             {
                 "severity": "warning",
                 "message": "unused variable 'cnt'",
-                "location": {"file": "../../tb/pkg/axi_env_pkg.sv", "line": 45, "column": 3},
+                "location": {"file": "../../../tb/pkg/axi_env_pkg.sv", "line": 45, "column": 3},
             },
         ]
     )
@@ -382,8 +384,8 @@ def test_slang_text_fallback_and_formats(tmp_path: Path) -> None:
     stub_text = _write_exec(
         tmp_path / "bin" / "slang_text",
         "#!/usr/bin/env bash\n"
-        "echo \"../../rtl/axi_slv.sv:120:14: error: use of undeclared identifier 'addr_nxt'\"\n"
-        "echo \"../../tb/pkg/axi_env_pkg.sv:45:3: warning: unused variable 'cnt'\"\n"
+        "echo \"../../../rtl/axi_slv.sv:120:14: error: use of undeclared identifier 'addr_nxt'\"\n"
+        "echo \"../../../tb/pkg/axi_env_pkg.sv:45:3: warning: unused variable 'cnt'\"\n"
         "exit 1\n",
     )
     cfg = _make_config(proj, check=CheckConfig(slang=str(stub_text), faketop=False))
@@ -451,9 +453,9 @@ def test_where_remote_and_auto_fallback(tmp_path: Path, monkeypatch: pytest.Monk
 
     def remote_handler(argv: list[str], cwd: str, rroot: Path) -> int:
         # Handle wrapped bash -c "... > slang.stdout 2> slang.stderr"
-        assert cwd == ".solouvm/check"
+        assert cwd == ".solouvm/check/vcs"
         assert argv[0] == "bash" and argv[1] == "-c"
-        check_dir = rroot / ".solouvm" / "check"
+        check_dir = rroot / ".solouvm" / "check" / "vcs"
         (check_dir / "slang.stdout").write_text("[]\n", encoding="utf-8")
         (check_dir / "slang.stderr").write_text("", encoding="utf-8")
         return 0
@@ -473,7 +475,7 @@ def test_where_remote_and_auto_fallback(tmp_path: Path, monkeypatch: pytest.Monk
     )
     assert rc == 0
     assert res.where == "remote"
-    assert ".solouvm/check/check.f" in sync.pushed_manifests[0]
+    assert ".solouvm/check/vcs/check.f" in sync.pushed_manifests[0]
 
     # 2. auto with local slang present AND outside_root -> switches to remote with notice
     stub_local = _write_exec(
@@ -526,7 +528,7 @@ def test_remote_missing_slang_raises_check_unavailable(tmp_path: Path) -> None:
 
     def missing_handler(argv: list[str], cwd: str, rroot: Path) -> int:
         _ = argv, cwd
-        check_dir = rroot / ".solouvm" / "check"
+        check_dir = rroot / ".solouvm" / "check" / "vcs"
         (check_dir / "slang.stdout").write_text("", encoding="utf-8")
         (check_dir / "slang.stderr").write_text(
             "bash: slang: command not found\n", encoding="utf-8"
@@ -589,7 +591,7 @@ def test_extract_tb_packages_and_faketop_pass_and_e05_hint(tmp_path: Path) -> No
             )
         },
     )
-    backend = get_backend("vcs", cfg.sim)
+    backend = cfg.profile.backend
     res, rc = run_check(
         config=cfg,
         files=files,
@@ -600,7 +602,7 @@ def test_extract_tb_packages_and_faketop_pass_and_e05_hint(tmp_path: Path) -> No
     assert res.ok is True
     assert res.layers == ["slang", "faketop"]
     assert (proj / ".solouvm" / "gen" / "bin" / "run_job.sh").is_file()
-    fake_top_sv = (proj / ".solouvm" / "check" / "fake_top.sv").read_text(encoding="utf-8")
+    fake_top_sv = (proj / ".solouvm" / "check" / "vcs" / "fake_top.sv").read_text(encoding="utf-8")
     assert "module solouvm_fake_top;" in fake_top_sv
     assert "import uvm_pkg::*;" in fake_top_sv
     assert "import axi_mst_pkg::*;" in fake_top_sv
@@ -612,7 +614,7 @@ def test_extract_tb_packages_and_faketop_pass_and_e05_hint(tmp_path: Path) -> No
         "-top",
         "solouvm_fake_top",
     ]
-    assert (proj / ".solouvm" / "check" / "check_faketop.log").is_file()
+    assert (proj / ".solouvm" / "check" / "vcs" / "check_faketop.log").is_file()
 
     # E-05 hierarchical reference error detection (VCS XMRE multi-line)
     stub_sim_xmre = _write_exec(
@@ -620,7 +622,7 @@ def test_extract_tb_packages_and_faketop_pass_and_e05_hint(tmp_path: Path) -> No
         "#!/usr/bin/env bash\n"
         "echo 'Error-[XMRE] Cross-module reference resolution error'\n"
         "echo 'Error found while trying to resolve cross-module reference.'\n"
-        "echo '\"../../tb/pkg/b_pkg.sv\", 88: tb_top.dut.u_core.state'\n"
+        "echo '\"../../../tb/pkg/b_pkg.sv\", 88: tb_top.dut.u_core.state'\n"
         "exit 1\n",
     )
     cfg_xmre = _make_config(
@@ -632,7 +634,7 @@ def test_extract_tb_packages_and_faketop_pass_and_e05_hint(tmp_path: Path) -> No
     res_xmre, rc_xmre = run_check(
         config=cfg_xmre,
         files=files,
-        backend=get_backend("vcs", cfg_xmre.sim),
+        backend=cfg_xmre.profile.backend,
         provider=_local_provider(proj),
     )
     assert rc_xmre == 1
@@ -669,7 +671,7 @@ def test_faketop_empty_tb_warns_and_skips(tmp_path: Path) -> None:
     assert res.ok is True
     assert res.layers == ["slang"]
     assert any("tb file group is empty" in w for w in res.warnings)
-    assert not (proj / ".solouvm" / "check" / "fake_top.sv").exists()
+    assert not (proj / ".solouvm" / "check" / "vcs" / "fake_top.sv").exists()
 
 
 def test_faketop_missing_sim_raises_check_unavailable(
@@ -689,7 +691,7 @@ def test_faketop_missing_sim_raises_check_unavailable(
         run_check(
             config=cfg,
             files=files,
-            backend=get_backend("vcs", cfg.sim),
+            backend=cfg.profile.backend,
             provider=_local_provider(proj),
         )
     assert exc_info.value.code == "CHECK_UNAVAILABLE"
@@ -737,7 +739,7 @@ def test_incremental_rtl_propagation_fallback_and_state_update(
         stub_bin / "vlogan",
         "#!/usr/bin/env bash\n"
         f"if [ -f {vlogan_flag} ]; then\n"
-        "  echo '../../rtl/pkg_a.sv:1:1: error: syntax error'\n"
+        "  echo '../../../rtl/pkg_a.sv:1:1: error: syntax error'\n"
         "  exit 1\n"
         "fi\n"
         "exit 0\n",
@@ -764,7 +766,7 @@ def test_incremental_rtl_propagation_fallback_and_state_update(
         "rtl/mod_x.sv",
         "rtl/mod_y.sv",
     ]
-    state_path = proj / FAST_STATE_REL
+    state_path = proj / ".solouvm" / "check" / "vcs" / "fast_state.json"
     state1 = read_fast_state(state_path)
     assert state1 is not None
     assert state1["schema"] == 1
@@ -950,14 +952,14 @@ def test_faketop_remote_and_untrackable_macro_include(tmp_path: Path) -> None:
     files = _make_stub_project(proj)
 
     def remote_handler(argv: list[str], cwd: str, rroot: Path) -> int:
-        if cwd == ".solouvm/check":
-            check_dir = rroot / ".solouvm" / "check"
+        if cwd == ".solouvm/check/vcs":
+            check_dir = rroot / ".solouvm" / "check" / "vcs"
             (check_dir / "slang.stdout").write_text("[]\n", encoding="utf-8")
             (check_dir / "slang.stderr").write_text("", encoding="utf-8")
             return 0
         # faketop run_job.sh invocation at cwd="."
         assert argv[:2] == ["bash", ".solouvm/gen/bin/run_job.sh"]
-        check_dir = rroot / ".solouvm" / "check"
+        check_dir = rroot / ".solouvm" / "check" / "vcs"
         (check_dir / "check_faketop.log").write_text("compile ok\n", encoding="utf-8")
         return 0
 
@@ -969,8 +971,8 @@ def test_faketop_remote_and_untrackable_macro_include(tmp_path: Path) -> None:
     assert rc == 0
     assert res.where == "remote"
     assert res.layers == ["slang", "faketop"]
-    assert (remote_root / ".solouvm" / "check" / "fake_top.sv").is_file()
-    assert (remote_root / ".solouvm" / "check" / "filelist.tb.f").is_file()
+    assert (remote_root / ".solouvm" / "check" / "vcs" / "fake_top.sv").is_file()
+    assert (remote_root / ".solouvm" / "check" / "vcs" / "filelist.tb.f").is_file()
 
     # Macro `include triggers untrackable full-compile fallback
     proj2 = tmp_path / "proj2"
@@ -989,7 +991,7 @@ def test_faketop_remote_and_untrackable_macro_include(tmp_path: Path) -> None:
     prov2 = _local_provider(proj2)
     backend_vcs = get_backend("vcs")
     plan_init = plan_rtl_incremental(cfg2, files2, backend_vcs, prov2)
-    write_fast_state(proj2 / FAST_STATE_REL, plan_init.new_state)
+    write_fast_state(proj2 / ".solouvm" / "check" / "vcs" / "fast_state.json", plan_init.new_state)
     plan_untrack = plan_rtl_incremental(cfg2, files2, backend_vcs, prov2)
     assert plan_untrack.full_fallback is True
     assert "untrackable" in (plan_untrack.fallback_reason or "")
@@ -1012,7 +1014,7 @@ def test_incremental_detects_same_size_and_mtime_change(tmp_path: Path) -> None:
     backend = get_backend("vcs")
 
     plan1 = plan_rtl_incremental(cfg, files, backend, prov)
-    write_fast_state(proj / FAST_STATE_REL, plan1.new_state)
+    write_fast_state(proj / ".solouvm" / "check" / "vcs" / "fast_state.json", plan1.new_state)
 
     orig_st = dut.stat()
     dut.write_text("module dut; wire b; endmodule\n", encoding="utf-8")

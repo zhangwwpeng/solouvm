@@ -30,6 +30,7 @@ from solouvm.check.slang import (
 from solouvm.errors import ConfigError, InfraError
 from solouvm.gen.shell import check_no_newlines
 from solouvm.packages import package_sync_files
+from solouvm.paths import check_path
 
 if TYPE_CHECKING:
     from solouvm.backends.base import Backend
@@ -158,7 +159,9 @@ def compute_options_hash(
     """Compute SHA-1 hash of RTL compile options and RTL filelist structure."""
     default_build = config.builds.get("default")
     payload = {
-        "backend": backend.name,
+        "backend": backend.family,
+        "sim_name": backend.name,
+        "sim_setup": backend.setup,
         "build_cmd": backend.build,
         "compile_only": backend.compile_only,
         "defines": list(config.defines),
@@ -375,7 +378,7 @@ def plan_rtl_incremental(
     resolved_root = root.resolve()
     rtl_files = list(files.groups.get("rtl", []))
     options_hash = compute_options_hash(config, files, backend, provider)
-    state_path = root / FAST_STATE_REL
+    state_path = root / check_path(config.active_simulator) / "fast_state.json"
     prev_state = read_fast_state(state_path)
 
     prev_files_raw = prev_state.get("files") if prev_state is not None else None
@@ -583,7 +586,8 @@ def _write_incremental_dotf(
 ) -> Path:
     root = Path(os.path.normpath(Path(config.root).absolute()))
     resolved_root = root.resolve()
-    check_dir = root / CHECK_REL_DIR
+    check_rel = check_path(config.active_simulator)
+    check_dir = root / check_rel
     check_dir.mkdir(parents=True, exist_ok=True)
 
     default_build = config.builds.get("default")
@@ -601,12 +605,12 @@ def _write_incremental_dotf(
         *(default_build.incdirs if default_build else []),
         *files.incdirs.get("rtl", []),
     ]:
-        formatted = format_check_path(root, resolved_root, incdir, expand_local=expand_local)
+        formatted = format_check_path(root, resolved_root, incdir, expand_local=expand_local, base_rel=check_rel)
         raw_lines.append(f"+incdir+{formatted}")
     for lib in files.libs.get("rtl", []):
         check_no_newlines(lib, field="files.libs['rtl']")
         if lib.startswith(("-v ", "-y ")):
-            formatted = format_check_path(root, resolved_root, lib[3:], expand_local=expand_local)
+            formatted = format_check_path(root, resolved_root, lib[3:], expand_local=expand_local, base_rel=check_rel)
             raw_lines.append(f"{lib[:3]}{formatted}")
         else:
             raw_lines.append(lib)
@@ -618,6 +622,7 @@ def _write_incremental_dotf(
                 rtl_file,
                 expand_local=expand_local,
                 outside=outside_map.get(rtl_file),
+                base_rel=check_rel,
             )
         )
 
@@ -644,7 +649,7 @@ def run_incremental_rtl(
     where: str,
 ) -> IncrementalResult:
     """Run Layer 3 incremental RTL compilation for ``vcs`` / ``xrun``."""
-    if backend.name not in INCREMENTAL_BACKENDS:
+    if backend.family not in INCREMENTAL_BACKENDS:
         return IncrementalResult(
             ok=True,
             skipped=True,
@@ -678,7 +683,7 @@ def run_incremental_rtl(
             warnings=warnings,
         )
 
-    _write_incremental_dotf(
+    dotf_path = _write_incremental_dotf(
         config=config,
         files=files,
         files_to_compile=plan.files_to_compile,
@@ -687,7 +692,7 @@ def run_incremental_rtl(
     script_files = ensure_check_scripts(root, backend)
     default_build = config.builds.get("default")
     extra_opts = list(default_build.compile_opts) if default_build else []
-    if backend.name == "vcs":
+    if backend.family == "vcs":
         cmd_tokens = ["vlogan", "-full64", "-sverilog", *extra_opts, "-f", "filelist.rtl.inc.f"]
     else:
         cmd_tokens = [
@@ -706,7 +711,7 @@ def run_incremental_rtl(
     push_files = sorted(
         {
             *script_files,
-            f"{CHECK_REL_DIR}/filelist.rtl.inc.f",
+            dotf_path.relative_to(root).as_posix(),
             *package_sync_files(root, config),
         }
     )
@@ -717,9 +722,13 @@ def run_incremental_rtl(
         cmd_tokens=cmd_tokens,
         log_name="check_rtl_inc.log",
         push_files=push_files,
+        check_rel=dotf_path.parent.relative_to(root).as_posix(),
+        sim_setup=backend.setup,
     )
 
-    diagnostics = parse_simulator_diagnostics(log_text, root=root, backend=backend)
+    diagnostics = parse_simulator_diagnostics(
+        log_text, root=root, backend=backend, check_rel=dotf_path.parent.relative_to(root).as_posix()
+    )
     error_count = sum(1 for d in diagnostics if d.severity == "error")
 
     if rc != 0 and error_count == 0:
@@ -746,7 +755,7 @@ def run_incremental_rtl(
 
     ok = rc == 0 and error_count == 0
     if ok:
-        write_fast_state(root / FAST_STATE_REL, plan.new_state)
+        write_fast_state(dotf_path.parent / "fast_state.json", plan.new_state)
 
     return IncrementalResult(
         ok=ok,

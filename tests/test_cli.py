@@ -233,9 +233,15 @@ def test_cli_report_text_html_output_and_compare(
     for rid, cur_status in (("r_base", "pass"), ("r_cur", "false_pass")):
         rdir = proj / ".solouvm" / "runs" / rid
         rdir.mkdir(parents=True, exist_ok=True)
+        write_plan(rdir / "plan.json", Plan(
+            run_id=rid, created_at=datetime(2026, 11, 18, tzinfo=timezone.utc),
+            parent_run=None, provider="local", selection={}, builds={}, jobs=[],
+            simulator="fake", sim_builtin="fake",
+        ))
         payload = {
             "schema": 1,
             "run_id": rid,
+            "simulator": "fake",
             "judged_at": "2026-11-18T12:00:00+08:00",
             "partial": False,
             "summary": {
@@ -431,7 +437,7 @@ def test_cli_post_run_commands_follow_plan_provider(
         textwrap.dedent(
             f"""\
             CFG = {{
-                "simulator": "fake",
+                "simulators": [{{"name": "fake", "builtin": "fake"}}],
                 "top": "tb_top",
                 "plugins": ["alt_prov.AltTransport"],
                 "provider": "local",
@@ -451,6 +457,8 @@ def test_cli_post_run_commands_follow_plan_provider(
         created_at=datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc),
         parent_run=None,
         provider="alt",
+        simulator="fake",
+        sim_builtin="fake",
         selection={},
         builds={"default": "b1"},
         jobs=[
@@ -474,7 +482,7 @@ def test_cli_post_run_commands_follow_plan_provider(
     )
     write_plan(proj / ".solouvm" / "runs" / run_id / "plan.json", plan)
 
-    ok_file = alt_root / ".solouvm" / "build" / "default" / "b1" / ".ok"
+    ok_file = alt_root / ".solouvm" / "build" / "default" / "fake" / "b1" / ".ok"
     ok_file.parent.mkdir(parents=True, exist_ok=True)
     ok_file.write_text("", encoding="utf-8")
 

@@ -32,7 +32,11 @@ from solouvm import Waiver
 
 CFG = {
     "project": "axi_vip",
-    "simulator": "vcs",
+    "default_simulator": "vcs",
+    "simulators": [
+        {"name": "vcs", "builtin": "vcs", "setup": "module load vcs/2025.06", "provider": "farm"},
+        {"name": "fake", "builtin": "fake", "provider": "local"},
+    ],
     "top": "tb_top",
     "uvm_test": None,
     "incdirs": ["ip/common/include"],
@@ -80,7 +84,6 @@ CFG = {
     "providers": {
         "farm": {
             "launcher": {"kind": "lsf", "queue": "normal", "resources": "rusage[mem=8000]"},
-            "setup": "module load vcs/2025.06",
         },
     },
 
@@ -101,7 +104,8 @@ CFG = {
 | 键 | 类型 | 默认值 | 说明 | 需求 |
 |----|------|--------|------|------|
 | `project` | str | 项目根目录名 | 出现在报告与导出文档中 | |
-| `simulator` | str | 必填 | 内置后端名：`vcs` / `xrun` / `questa` / `xezim` / `verilator` / `fake`；其他名字需在 `sim` 中给全命令 | S |
+| `simulators` | list[dict] | 必填 | 仿真器实例列表，见 §2.7 | S |
+| `default_simulator` | str | 单条目时取其名称 | 两个及以上条目时必填，值须为已声明的实例名 | S |
 | `top` | str | 必填 | 顶层模块名，`{top}` 占位符取此值 | |
 | `uvm_test` | str \| None | `None` | case 未写 `uvm_test` 时的默认值 | |
 | `incdirs` | list[str] | `[]` | 全局 `+incdir+`，作用于所有分组 | |
@@ -111,7 +115,6 @@ CFG = {
 | `run` | dict | 见 2.5 | 单个 job 的运行参数 | X |
 | `checks` | dict | 见 2.6 | 判定参数 | J |
 | `job` | dict | `{}` | B 端 hook：`pre` / `post` shell 片段 | W-04 |
-| `sim` | dict | `{}` | 覆盖或自定义后端，见 2.7 | S-07 |
 | `providers` | dict | `{}` | 命名 provider，见 2.8 | H-01a |
 | `provider` | str | `"local"` | 默认使用哪个 provider；通常留给 `solouvm.local.py` 设置 | |
 | `check` | dict | 见 2.9 | fast compile 参数 | E |
@@ -183,9 +186,13 @@ retry 使用相同的种子。同种子下设计失败必然复现，所以 `ret
 
 case 可以用 `Case(checks={...})` 覆盖其中任意键（T-05）；`waivers` 为追加，不是替换。
 
-### 2.7 `sim`
+### 2.7 `simulators`
 
-覆盖内置后端的任意字段，或在 `simulator` 不是内置名时定义完整后端。
+每条记录声明唯一的 `name`（小写字母开头，其余可含小写字母、数字、`_`、`-`，最多 64 字符）、可选 `builtin`、`overrides`、`setup` 和 `provider`。`builtin` 可取 `vcs`、`xrun`、`questa`、`xezim`、`verilator` 或 `fake`，实例名与内置名相同时仍须显式指定 `builtin`。例如 `{"name": "vcs", "builtin": "xrun"}` 使用 Xrun 工具链。
+
+省略 `builtin` 时，`overrides` 必须提供 `build`、`run`、`simv`、`seed`、`wave`、`compile_only`。覆盖率和波形可另填 `cov_merge`、`cov_report`、`wave_export`。配置在加载时验证全部条目的命令、占位符和正则。
+
+将旧 `simulator` 改为 `default_simulator`，并将旧 `sim` 搬到对应条目的 `overrides`。将 `module load` 等仿真器专用环境移到条目 `setup`。
 
 | 键 | 说明 | 示例（VCS 内置值） |
 |----|------|--------------------|
@@ -203,7 +210,7 @@ case 可以用 `Case(checks={...})` 覆盖其中任意键（T-05）；`waivers` 
 
 命令可以写成字符串（按 shell 规则拆分）或列表（原样使用）。上表中的选项是初始值；不确定：各工具版本的确切选项需逐一核对（S-10）。
 
-占位符。所有路径类占位符都展开为**相对于该命令运行目录**的路径：编译命令在编译目录 `.solouvm/build/<mode>/<key>/` 中运行，job 命令在本次尝试的运行目录中运行（N-05）。
+路径占位符相对于该命令运行目录。编译命令在 `.solouvm/build/<mode>/<sim>/<key>/` 中运行，job 命令在本次尝试目录中运行（N-05）。
 
 | 占位符 | 含义 |
 |--------|------|
@@ -211,7 +218,7 @@ case 可以用 `Case(checks={...})` 覆盖其中任意键（T-05）；`waivers` 
 | `{filelist}` | 合并的 `filelist.f` 路径 |
 | `{filelist_rtl}` / `{filelist_tb}` / `{filelist_top}` | 分组文件清单 |
 | `{top}` | `CFG["top"]` |
-| `{build_dir}` | 本次使用的编译目录 `.solouvm/build/<mode>/<key>` |
+| `{build_dir}` | 本次使用的编译目录 `.solouvm/build/<mode>/<sim>/<key>` |
 | `{simv}` | `{build_dir}/{sim.simv}` |
 | `{seed}` | 本 job 的种子 |
 | `{job_dir}` | 本 job 本次尝试的运行目录 |
@@ -226,7 +233,7 @@ case 可以用 `Case(checks={...})` 覆盖其中任意键（T-05）；`waivers` 
 
 ```python
 CFG = {
-    "simulator": "vcs",
+    "simulators": [{"name": "vcs", "builtin": "vcs", "setup": "module load vcs/2025.06"}],
     "top": "tb_top",
     "provider": "farm",
     "providers": {
@@ -234,7 +241,7 @@ CFG = {
             "transport": {"kind": "local"},
             "launcher": {"kind": "lsf", "queue": "normal", "resources": "rusage[mem=8000]"},
             "sync": {"kind": "none"},
-            "setup": "module load vcs/2025.06",
+            "setup": "source /etc/profile.d/modules.sh",
         },
     },
 }
@@ -286,7 +293,7 @@ push 按显式清单进行（H-08、H-09）：
 
 ```python
 CFG = {
-    "simulator": "vcs",
+    "simulators": [{"name": "vcs", "builtin": "vcs"}],
     "top": "tb_top",
     "packages": {
         "base_uvc": "https://github.com/org/base_uvc.git",  # 简写，默认当作 git URL
@@ -313,7 +320,7 @@ CFG = {
 | 类别 | 字段 | 处理 |
 |------|------|------|
 | 只在 A 上使用 | `providers` 中的主机、远端目录、`ssh_opts`；`check` 的各项（`check.where=local` 时）；`system_doc`、`doc`、`triage` 中的路径 | 加载时在 A 上展开；可写 `${VAR:-默认值}`；未设置且无默认值时报错 |
-| 写进生成物、在 B 上使用 | `incdirs`、`defines`、`builds.*`、`run.opts`、`run.env`、`sim` 中的命令、`job.pre` / `job.post`、`setup`、文件清单条目 | 原样保留，由 B 上的 shell 或仿真器展开；A 不展开 |
+| 写进生成物、在 B 上使用 | `incdirs`、`defines`、`builds.*`、`run.opts`、`run.env`、`simulators` 中的命令、`job.pre` / `job.post`、`setup`、文件清单条目 | 由 B 上的 shell 或仿真器展开环境变量 |
 
 规则：
 
@@ -337,9 +344,11 @@ LOCAL = {
 }
 ```
 
-合并规则：字典递归合并；列表与标量整体替换。上例中 `farm` 的 launcher 和 setup 来自 `CFG`，transport 和 sync 来自 `LOCAL`。
+字典递归合并，普通列表和标量整体替换。`LOCAL["simulators"]` 按 `name` 覆盖字段或追加条目，`overrides` 逐键合并。`LOCAL` 可以覆盖 `default_simulator`。新执行的 provider 按 `--provider`、实例 `provider`、`LOCAL["provider"]`、`CFG["provider"]`、`local` 的顺序选择。工具相关命令用 `&&` 顺序执行 provider `setup` 和实例 `setup`；slang 静态检查只使用 provider `setup`。
 
 `solouvm config` 会打印合并后的结果及每个值的来源（C-08）。
+
+在 `files()`、`cases()` 和 A 端 hook 中调用 `solouvm.current_simulator()` 可读到已选实例。`solouvm.current_backend()` 返回对应后端。`CFG`、`LOCAL` 顶层尚在构造选择所需的数据，调用访问口会报 `CFG_INVALID`。
 
 ## 4. `filelist.py`
 
@@ -426,7 +435,7 @@ FILES = {
 
 ```python
 CFG = {
-    "simulator": "vcs",
+    "simulators": [{"name": "vcs", "builtin": "vcs"}],
     "top": "tb_top",
     "filelist_dirs": ["../rtl"],
 }

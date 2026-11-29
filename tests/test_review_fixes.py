@@ -49,7 +49,7 @@ def test_p0_2_budget_early_stop_marks_unstarted_incomplete_and_exits_nonzero(
         root / "solouvm.conf.py",
         """
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
             "top": "tb_top",
             "regress": {"jobs": 1},
         }
@@ -96,7 +96,7 @@ def test_p0_3_clean_project_prune_uses_full_solouvm_relative_paths(tmp_path: Pat
         root / "solouvm.conf.py",
         """
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
             "top": "tb_top",
             "history": {"keep": 1},
         }
@@ -155,7 +155,7 @@ def test_p0_3_clean_project_prune_uses_full_solouvm_relative_paths(tmp_path: Pat
 
 def test_p0_5_buildkey_tracks_sv_include_headers_outside_incdirs(tmp_path: Path) -> None:
     root = tmp_path / "proj"
-    _write(root / "solouvm.conf.py", 'CFG = {"simulator": "fake", "top": "tb_top"}\n')
+    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
     _write(root / "filelist.py", 'FILES = {"rtl": ["rtl/dut.sv"], "tb": [], "top": []}\n')
     _write(root / "rtl" / "defs.svh", "localparam int W = 8;\n")
     _write(
@@ -206,7 +206,7 @@ def test_p1_7_and_p1_8_lsf_bsub_preserves_spaces_and_questa_wave_no_duplicate_do
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     q_cfg_dir = tmp_path / "qproj"
-    _write(q_cfg_dir / "solouvm.conf.py", 'CFG = {"simulator": "questa", "top": "tb_top"}\n')
+    _write(q_cfg_dir / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "questa", "builtin": "questa"}], "top": "tb_top"}\n')
     _write(q_cfg_dir / "filelist.py", 'FILES = {"rtl": ["dut.sv"], "tb": [], "top": []}\n')
     _write(q_cfg_dir / "dut.sv", "module tb_top; endmodule\n")
     _write(q_cfg_dir / "case.py", "from solouvm import Case\nCASES = [Case(name='smoke')]\n")
@@ -224,7 +224,7 @@ def test_p1_7_and_p1_8_lsf_bsub_preserves_spaces_and_questa_wave_no_duplicate_do
     )
     job_recipe = q_mk.split("run/smoke__1:")[1]
     assert "solouvm_opt" in job_recipe
-    assert "../../../../build/default/111122223333/solouvm_opt" not in job_recipe
+    assert "../../../../build/default/questa/111122223333/solouvm_opt" not in job_recipe
     expected_wave_cond = (
         "$(if $(filter 1,$(WAVE)),"
         "-wlf ./wave.wlf -do 'log -r /*; run -all; quit -f',"
@@ -240,7 +240,7 @@ def test_p1_7_and_p1_8_lsf_bsub_preserves_spaces_and_questa_wave_no_duplicate_do
         ws / "solouvm.conf.py",
         """
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
             "top": "tb_top",
             "provider": "cluster",
             "providers": {
@@ -292,11 +292,10 @@ def test_p1_9_and_p1_10_extra_sim_keys_xezim_cov_and_dry_run_side_effect_free(
         root / "solouvm.conf.py",
         """
         CFG = {
-            "simulator": "xezim",
-            "top": "tb_top",
-            "sim": {
+            "simulators": [{"name": "xezim", "builtin": "xezim", "overrides": {
                 "wave_export": "my_vcd_export {wave} -o {out}",
-            },
+            }}],
+            "top": "tb_top",
             "builds": {"default": {"coverage": True}},
         }
         """,
@@ -332,7 +331,7 @@ def test_judge_dead_local_pid_vs_live_pid_and_compare_random_seeds(tmp_path: Pat
     import socket
 
     root = tmp_path / "proj"
-    _write(root / "solouvm.conf.py", 'CFG = {"simulator": "fake", "top": "tb_top"}\n')
+    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
     _write(root / "case.py", "from solouvm import Case\nCASES = [Case(name='smoke')]\n")
     cfg = load_config(root)
     prov = Provider(
@@ -414,7 +413,7 @@ def test_judge_dead_local_pid_vs_live_pid_and_compare_random_seeds(tmp_path: Pat
 
 def test_wave_window_initial_snapshot_and_vcd_vector_extension(tmp_path: Path) -> None:
     root = tmp_path / "proj"
-    _write(root / "solouvm.conf.py", 'CFG = {"simulator": "fake", "top": "tb_top"}\n')
+    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
     cfg = load_config(root)
     prov = get_provider(cfg)
     vcd_path = root / ".solouvm" / "runs" / "r1" / "c__1" / "try1" / "wave.vcd"
@@ -522,7 +521,7 @@ def test_positional_case_bug_reopen_notes_triage_expect_and_json_cli_errors(
 
     # Positional Case("smoke") + bug_add / bug_update reopen + notes query
     root = tmp_path / "proj"
-    _write(root / "solouvm.conf.py", 'CFG = {"simulator": "fake", "top": "tb_top"}\n')
+    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
     _write(
         root / "case.py",
         """
@@ -649,7 +648,7 @@ def test_questa_live_transcript_scan_and_makefile_cov_wave(tmp_path: Path) -> No
         root / "solouvm.conf.py",
         """
         CFG = {
-            "simulator": "questa",
+            "simulators": [{"name": "questa", "builtin": "questa"}],
             "top": "tb_top",
             "builds": {"cov": {"coverage": True}},
         }

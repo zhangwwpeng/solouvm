@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from solouvm import runtime
 from solouvm.collect.cases import collect_cases, collect_cases_with_sources
 from solouvm.errors import ConfigError, RecordError, RunActiveError
 from solouvm.history import resolve_run_id, run_dir
 from solouvm.judge import judge_run, write_results
-from solouvm.model import Bug, Result, Triage
+from solouvm.model import Bug, Plan, Result, Triage
 from solouvm.notes.commands import parse_record_ref
 from solouvm.plan import read_plan
 from solouvm.providers import get_provider
@@ -119,15 +121,45 @@ def _update_case_triage_reviews(
                 append_record(target_cs.file, case_name, triage_rec)
 
 
-def _rejudge_run_after_review(config: Config, run_id: str) -> None:
+@contextlib.contextmanager
+def _review_simulator(config: Config, plan: Plan) -> Iterator[Config]:
+    if plan.legacy:
+        raise ConfigError(
+            f"run {plan.run_id} is a legacy record; regenerate it with the current configuration"
+        )
+    if plan.simulator not in config.simulators:
+        raise ConfigError(
+            f"run {plan.run_id} used simulator {plan.simulator}, "
+            "which is no longer declared in CFG['simulators']",
+            hint="restore the entry or regenerate the run",
+        )
+    profile = config.simulators[plan.simulator]
+    if profile.builtin != plan.sim_builtin:
+        raise ConfigError(
+            f"run {plan.run_id}: simulator {plan.simulator} has been rebound "
+            "to a different built-in family"
+        )
+    selected = replace(config, active_simulator=profile.name)
+    try:
+        runtime.current_profile()
+    except ConfigError:
+        runtime.bind(profile)
+        try:
+            yield selected
+        finally:
+            runtime.reset()
+    else:
+        with runtime.use_simulator(profile):
+            yield selected
+
+
+def _rejudge_run_after_review(config: Config, run_id: str, plan: Plan | None) -> None:
     root = Path(config.root)
     rdir = run_dir(root, run_id)
-    plan_path = rdir / "plan.json"
     results_path = rdir / "results.json"
-    if not plan_path.is_file() or not results_path.is_file():
+    if plan is None or not results_path.is_file():
         return
 
-    plan = read_plan(plan_path)
     results_data = read_results_json(results_path)
     is_partial = bool(results_data.get("partial", False))
     allow_missing = any(
@@ -228,36 +260,57 @@ def review_task(
         "at": _now_iso(),
     }
 
+    plan_path = run_dir(root, actual_run) / "plan.json"
+    if plan_path.is_file():
+        plan = read_plan(plan_path)
+        with _review_simulator(config, plan) as selected:
+            return _apply_review(selected, actual_run, task, review_obj, plan)
+    return _apply_review(config, actual_run, task, review_obj, None)
+
+
+def _apply_review(
+    config: Config,
+    run_id: str,
+    task: dict[str, object],
+    review_obj: dict[str, object],
+    plan: Plan | None,
+) -> dict[str, object]:
+    root = Path(config.root)
+    tpath = tasks_json_path(root, run_id)
+    task_id = task["id"]
     _update_case_triage_reviews(config=config, task=task, review_obj=review_obj)
-    if not accept:
+    if review_obj["decision"] == "rejected":
+        res_data = task["result"]
+        assert isinstance(res_data, dict)
         bug_refs = [str(b) for b in (res_data.get("bugs") or []) if isinstance(b, str) and b]
-        assert clean_reason is not None
+        reason = review_obj["reason"]
+        assert isinstance(task_id, str) and isinstance(reason, str)
         _invalidate_rejected_bugs(
             config=config,
             task_id=task_id,
             bug_refs=bug_refs,
-            reason_text=clean_reason,
+            reason_text=reason,
         )
 
-    with tasks_lock(root, actual_run):
+    with tasks_lock(root, run_id):
         latest_data = read_tasks_json(tpath)
         tasks_list = [dict(t) for t in latest_data["tasks"] if isinstance(t, dict)]
         target_task = next((t for t in tasks_list if t.get("id") == task_id), None)
         if target_task is None:
             raise ConfigError(
-                f"task {task_id!r} not found in run {actual_run!r}",
+                f"task {task_id!r} not found in run {run_id!r}",
                 code="TASK_NOT_FOUND",
             )
         target_task["review"] = review_obj
         payload: dict[str, object] = {
             "schema": TASKS_SCHEMA,
-            "run_id": latest_data.get("run_id", actual_run),
+            "run_id": latest_data.get("run_id", run_id),
             "policy": latest_data.get("policy", {}),
             "tasks": tasks_list,
         }
         atomic_write_json(tpath, payload)
 
-    _rejudge_run_after_review(config, actual_run)
+    _rejudge_run_after_review(config, run_id, plan)
     return target_task
 
 

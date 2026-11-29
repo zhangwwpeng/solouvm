@@ -90,7 +90,7 @@ def _install_stub(bin_dir: Path, name: str, script: str) -> Path:
 
 def test_get_provider_default_local(tmp_path: Path) -> None:
     proj = tmp_path / "proj"
-    _write(proj / "solouvm.conf.py", 'CFG = {"simulator": "fake", "top": "tb_top"}\n')
+    _write(proj / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
     cfg = load_config(proj)
     prov = get_provider(cfg)
     assert isinstance(prov, Provider)
@@ -107,7 +107,7 @@ def test_get_provider_cli_override(tmp_path: Path) -> None:
         proj / "solouvm.conf.py",
         """
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
             "top": "tb_top",
             "providers": {
                 "farm": {
@@ -132,7 +132,7 @@ def test_get_provider_cli_override(tmp_path: Path) -> None:
 
 def test_get_provider_unknown_raises_cfg_invalid(tmp_path: Path) -> None:
     proj = tmp_path / "proj"
-    _write(proj / "solouvm.conf.py", 'CFG = {"simulator": "fake", "top": "tb_top"}\n')
+    _write(proj / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
     cfg = load_config(proj)
     with pytest.raises(ConfigError) as exc_info:
         get_provider(cfg, "missing_box")
@@ -738,7 +738,7 @@ def test_plugin_registration_via_cfg_and_isolation(tmp_path: Path) -> None:
         proj / "solouvm.conf.py",
         """
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
             "top": "tb_top",
             "plugins": ["myflow.SlurmLauncher", "myflow.ZeroArgSync"],
             "provider": "hpc",
@@ -777,7 +777,7 @@ def test_plugin_registration_via_cfg_and_isolation(tmp_path: Path) -> None:
         other / "solouvm.conf.py",
         """
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
             "top": "t",
             "providers": {"x": {"launcher": {"kind": "slurm"}}},
         }

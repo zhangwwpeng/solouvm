@@ -420,6 +420,7 @@ def render_run_mk(
     build_keys: dict[str, str],
     backend: Backend,
     version: str = "0.1.0",
+    provider_setup: str | None = None,
 ) -> str:
     """Render the self-contained per-run ``run.mk`` deterministically (N-11)."""
     _ = files  # kept in signature for caller symmetry
@@ -442,8 +443,15 @@ def render_run_mk(
                 code="CFG_INVALID",
             )
 
-    provider_cfg = config.providers.get(plan.provider) or config.providers.get(config.provider)
-    provider_setup = provider_cfg.setup if provider_cfg is not None else ""
+    provider_cfg = config.providers.get(plan.provider) or config.providers.get(
+        config.effective_provider
+    )
+    from solouvm.backends import combine_setup
+    from solouvm.paths import build_path
+
+    if provider_setup is None:
+        provider_setup = provider_cfg.setup if provider_cfg is not None else ""
+    provider_setup = combine_setup(provider_setup, backend.setup)
     lsf_mode = provider_cfg is not None and provider_cfg.launcher.kind == "lsf"
     if lsf_mode and "'" in str(config.root):
         raise ConfigError(
@@ -468,7 +476,7 @@ def render_run_mk(
 
     build_dirs: dict[str, str] = {}
     for mode in modes:
-        rel_dir = f".solouvm/build/{mode}/{build_keys[mode]}"
+        rel_dir = build_path(mode, plan.simulator or backend.name, build_keys[mode])
         build_dirs[mode] = rel_dir
         lines.append(f"B_{mode} := {rel_dir}")
     if modes:

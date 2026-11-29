@@ -779,6 +779,12 @@ class Plan:
     selection: dict[str, object]
     builds: dict[str, str]  # build mode -> 编译键
     jobs: list[Job]
+    simulator: str | None = None
+    sim_builtin: str | None = None
+
+    @property
+    def legacy(self) -> bool:
+        return self.simulator is None
 
 
 # ---------------------------------------------------------------------------

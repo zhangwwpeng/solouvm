@@ -329,7 +329,7 @@ def test_filelist_dirs_sibling_rtl_discovery_and_cli_e2e(
     write(
         dv_dir / "solouvm.conf.py",
         (
-            'CFG = {"simulator": "fake", "top": "tb_top", '
+            'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", '
             '"filelist_dirs": [".", "../rtl/", "../rtl"]}\n'
         ),
     )
@@ -377,26 +377,26 @@ def test_filelist_dirs_sibling_rtl_discovery_and_cli_e2e(
 
     assert main(["-c", str(dv_dir), "regress"]) == 0
     _ = capsys.readouterr()
-    build_dirs = list((dv_dir / ".solouvm" / "build" / "default").glob("*/filelist.f"))
+    build_dirs = list((dv_dir / ".solouvm" / "build" / "default" / "fake").glob("*/filelist.f"))
     assert len(build_dirs) == 1
     build_fl = build_dirs[0].read_text(encoding="utf-8").splitlines()
-    assert "../../../../../rtl/dut.sv" in build_fl
-    assert "+incdir+../../../../../rtl/inc" in build_fl
-    assert "-v ../../../../../rtl/cells.v" in build_fl
-    assert "../../../../verif/tb_top.sv" in build_fl
+    assert "../../../../../../rtl/dut.sv" in build_fl
+    assert "+incdir+../../../../../../rtl/inc" in build_fl
+    assert "-v ../../../../../../rtl/cells.v" in build_fl
+    assert "../../../../../verif/tb_top.sv" in build_fl
     assert not any(line.startswith("/") for line in build_fl)
 
     # Second regress reuses the build key (cache hit)
     assert main(["-c", str(dv_dir), "--json", "regress"]) == 0
     events_out = capsys.readouterr().out
     assert '"event":"build_cached"' in events_out
-    assert len(list((dv_dir / ".solouvm" / "build" / "default").glob("*/filelist.f"))) == 1
+    assert len(list((dv_dir / ".solouvm" / "build" / "default" / "fake").glob("*/filelist.f"))) == 1
 
     # Omitted dv/filelist.py works when filelist_dirs provides filelist.py
     (dv_dir / "filelist.py").unlink()
     write(
         dv_dir / "solouvm.conf.py",
-        'CFG = {"simulator": "fake", "top": "tb_top", "filelist_dirs": ["../rtl"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "filelist_dirs": ["../rtl"]}\n',
     )
     write(
         rtl_dir / "filelist.py",

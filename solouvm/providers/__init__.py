@@ -171,7 +171,7 @@ def _build_sync(sc: SyncConfig, tc: TransportConfig, registry: ProviderRegistry)
 
 def get_provider(config: Config, name: str | None = None) -> Provider:
     """Resolve and instantiate provider ``name`` (or ``config.provider``)."""
-    target_name = name if name is not None else config.provider
+    target_name = name or config.effective_provider
     pcfg: ProviderConfig | None = config.providers.get(target_name)
     if pcfg is None:
         if target_name == "local":

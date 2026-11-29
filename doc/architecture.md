@@ -38,12 +38,12 @@ A 与 B 是同一台机器时（`local` provider），这套结构不变，只�
 
 | 阶段 | 位置 | 输入 | 输出 | hook |
 |------|------|------|------|------|
-| load | A | `solouvm.conf.py`、`solouvm.local.py`、命令行 | `Config` 对象 | `main` 包住全程 |
+| load | A | `solouvm.conf.py`、`solouvm.local.py`、命令行 | `Config` 对象与已绑定实例 | 先于 `pre_main` |
 | collect | A | `filelist.py`、`case.py`、`case_dirs` | 文件清单（分组）、`Case` 列表（含记录） | — |
 | plan | A | 配置、case、选择条件、种子 | `Plan`：本轮全部 job | — |
 | gen | A | `Plan` | `gen/` 下的脚本、各编译键目录中的文件清单、本轮自包含的 `runs/<run_id>/run.mk`；同时算出编译键（§4.2） | `gen` |
 | push | A→B | 源码、本轮生成物清单 | B 上的同一份目录树 | `push` |
-| build | B | 文件清单 | `build/<mode>/<key>/` 下的仿真可执行文件、编译事实、成功标记；已有成功标记时跳过 | `build` |
+| build | B | 文件清单 | `build/<mode>/<sim>/<key>/` 下的仿真可执行文件、编译事实、成功标记；已有成功标记时跳过 | `build` |
 | run | B | 本轮 Makefile | 每个 job 的 `sim.log`、`job.facts` | `run` |
 | judge | A | 编译事实、`job.facts`、日志（远端时为粗筛后的行） | `Result` 列表 | `judge` |
 | report | A | `Result` 列表、case 记录 | 终端摘要、`results.json`、JUnit 等 | 归入 `judge` |
@@ -83,6 +83,8 @@ solouvm/
   __init__.py          公开 API：Case、Bug、Todo、Log、Note、Expect、Waiver、Triage
   uvm.py               公开 API：Env、Agent、Interface、Signal、Field（转引自 uvmgen.spec）
   cli.py               参数解析、命令分发、退出码；不含业务逻辑            (L)
+  runtime.py           A 端命令选中的仿真器，提供 hook 与延迟回调的访问口
+  paths.py             编译和检查产物路径
   ui.py                终端输出：rich 的唯一入口；非终端与 --json 时退化为纯文本 (N-22)
   _vendor/             rich、pygments、markdown-it-py、mdurl；vendor.txt 锁定版本 (N-02)
   output.py            人类输出与 --json 外壳、截断、next 建议、错误码        (N-17 ~ N-21)
@@ -183,12 +185,12 @@ A 和 B 上的目录树形状相同，路径都相对项目根（N-05）。差�
     gen/
       bin/run_job.sh  bin/launch.sh         与轮次无关的脚本                        [A 写，push 到 B]
       filelist.f  filelist.<组>.f           最近一次 gen 的文件清单（相对项目根），供人和外部工具使用 [A 写]
-    build/<mode>/<key>/                     一个编译键一个目录（D-05）
+    build/<mode>/<sim>/<key>/               编译模式、实例、键分别隔离（D-05）
       filelist.f  filelist.<组>.f           本键的文件清单（相对本目录）            [A 写，push 到 B]
       simv 等产物  build.log  job.facts                                             [B 写]
       .ok                                   编译成功标记，失败时不写                [B 写]
-    build/<mode>/<key>.lock/                编译锁（D23）                           [B 写]
-    check/                                  check 的 check.f、fake_top.sv、产物与 fast_state.json
+    build/<mode>/<sim>/<key>.lock/          编译锁（D23）                           [B 写]
+    check/<sim>/                            check.f、fake_top.sv、产物与 fast_state.json
     runs/
       <run_id>/
         run.mk                              本轮全部目标，自包含                    [A 写，push 到 B]
@@ -222,7 +224,7 @@ key = sha1(
     展开后的有序文件清单,
     清单中每个文件的内容哈希,
     每个 incdir、-y 库目录下全部文件的内容哈希（递归）,
-    后端名、provider 的 setup 片段、仿真器版本（取不到时为空）、solouvm 版本
+    后端类型、实例名、provider 和实例各自的 setup、工具版本、solouvm 版本
 )[:12]
 ```
 
@@ -249,7 +251,7 @@ SUBMIT  ?=                                 # launcher 注入，例如 bsub -K -q
 TRY     ?= 1
 WAVE    ?= 0
 
-B_default := .solouvm/build/default/3c9e1f2a
+B_default := .solouvm/build/default/vcs/3c9e1f2a
 
 .PHONY: build regress run/burst__4417 run/smoke__1
 
@@ -264,7 +266,7 @@ regress: run/burst__4417 run/smoke__1
 run/burst__4417: $(B_default)/.ok
 	$(SUBMIT) $(RUN_JOB) --kind job --dir .solouvm/runs/$(RUN_ID)/burst__4417/try$(TRY) \
 	    --run-id $(RUN_ID) --job-id burst__4417 --try $(TRY) --timeout 1800 --hang 600 \
-	    -- ../../../../build/default/3c9e1f2a/simv +UVM_TESTNAME=axi_burst_test \
+	    -- ../../../../build/default/vcs/3c9e1f2a/simv +UVM_TESTNAME=axi_burst_test \
 	       +ntb_random_seed=4417 +SOLOUVM_SEED=4417 +SOLOUVM_JOB_ID=burst__4417 +NUM=32 \
 	       $(if $(filter 1,$(WAVE)),+fsdb+all=on)
 ```
@@ -427,13 +429,13 @@ A 对本轮判定后状态在 `regress.retry_on` 中（默认只有 `error`，�
 ```text
 solouvm check
   ├─ slang 全量检查（E-01 ~ E-03）    A 上有 slang 就在 A 跑，否则经 transport 在 B 跑（E-09）
-  ├─ 生成 .solouvm/check/fake_top.sv（E-04）
+  ├─ 生成 .solouvm/check/<sim>/fake_top.sv（E-04）
   │    └─ 只 import tb 组的各 package；是否需要例化 interface 不确定（fast-compile.md §3.2）
   │       用后端的"仅编译"命令编 tb 组 + fake_top
-  └─ RTL 增量（E-06 ~ E-08，待定）   只对 vcs / xrun；状态文件 .solouvm/check/fast_state.json
+  └─ RTL 增量（E-06 ~ E-08）          vcs / xrun；状态文件 .solouvm/check/<sim>/fast_state.json
 ```
 
-`check` 不产生 run_id，不写 `runs/`，不碰回归的编译目录；所有产物都在 `.solouvm/check/`。发现错误时的退出码见 §12。细节在 [fast-compile.md](fast-compile.md)。
+`check` 的编译产物和增量状态存放在 `.solouvm/check/<sim>/`。发现错误时的退出码见 §12。细节在 [fast-compile.md](fast-compile.md)。
 
 ## 10. 错误与退出码
 

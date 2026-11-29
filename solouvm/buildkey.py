@@ -299,7 +299,7 @@ def compute_build_keys(
     cache = _HashCache(root)
 
     if provider_setup is None:
-        active_provider = provider if provider is not None else config.provider
+        active_provider = provider or config.effective_provider
         provider_cfg = config.providers.get(active_provider)
         eff_provider_setup = provider_cfg.setup if provider_cfg is not None else ""
     else:
@@ -328,7 +328,10 @@ def compute_build_keys(
             "meta",
             {
                 "mode": mode,
-                "backend_name": backend.name,
+                "backend_name": backend.family,
+                "sim_name": backend.name,
+                "sim_setup": backend.setup,
+                "simv": backend.simv,
                 "backend_build": backend.build,
                 "backend_cov_build": backend.cov_build if build_cfg.coverage else "",
                 "top": config.top,

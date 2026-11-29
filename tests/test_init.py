@@ -47,7 +47,7 @@ def test_init_full_project_validates_and_lints_clean(tmp_path: Path) -> None:
     assert "verif/tests/axi/axi_smoke_test.sv" in created
 
     cfg = load_config(tmp_path)
-    assert cfg.simulator == "fake"
+    assert cfg.active_simulator == "fake"
     assert cfg.top == "tb_top"
 
     fl = collect_files(tmp_path, load_filelist(tmp_path))
@@ -87,11 +87,11 @@ def test_init_fake_project_runs_and_judges_pass(tmp_path: Path) -> None:
     cfg = load_config(tmp_path)
     fl = collect_files(tmp_path, load_filelist(tmp_path))
     cases = collect_cases(cfg)
-    backend = get_backend(cfg.simulator)
+    backend = get_backend(cfg.active_simulator)
     run_id = "20261118-000002-init"
     plan = build_plan(cases=cases, config=cfg, run_id=run_id)
     build_keys = {"default": "init00000001"}
-    build_dirs = {"default": ".solouvm/build/default/init00000001"}
+    build_dirs = {"default": ".solouvm/build/default/fake/init00000001"}
 
     bin_dir = tmp_path / ".solouvm" / "gen" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -173,7 +173,7 @@ def test_init_simulator_option_and_agents(tmp_path: Path) -> None:
     assert ".claude/agents/solouvm-triage.md" in created
 
     cfg = load_config(proj)
-    assert cfg.simulator == "vcs"
+    assert cfg.active_simulator == "vcs"
     cases = collect_cases(cfg)
     assert cases[0].opts == []
 

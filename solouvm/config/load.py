@@ -13,7 +13,8 @@ from collections.abc import Callable
 from difflib import get_close_matches
 from pathlib import Path
 
-from solouvm.backends import resolve_sim_backend
+from solouvm import runtime
+from solouvm.backends import SIMULATOR_NAME, resolve_sim_profile
 from solouvm.config.schema import (
     ANY_KEY,
     BUILD_DEFAULTS,
@@ -303,6 +304,15 @@ def load_config(path: Path, *, cli: dict[str, object] | None = None) -> Config:
     if cli:
         layers.append(("cli", cli, None))
 
+    for _, data, file in layers:
+        if legacy := ({"simulator", "sim"} & data.keys()):
+            raise ConfigError(
+                f"legacy configuration keys: {', '.join(sorted(legacy))}",
+                file=file,
+                hint='use default_simulator and simulators (e.g. [{"name": "vcs", "builtin": "vcs", '
+                '"overrides": {...}, "setup": "module load vcs/..."}]); move sim into overrides '
+                "and tool-specific provider setup into the simulator entry",
+            )
     registry, effective_kinds = _collect_plugins_and_kinds(layers, root)
 
     merged = _copy(DEFAULTS)
@@ -319,6 +329,10 @@ def load_config(path: Path, *, cli: dict[str, object] | None = None) -> Config:
         )
         if isinstance(checked.get("packages"), dict) and isinstance(merged.get("packages"), dict):
             _prepare_packages_merge(merged["packages"], checked["packages"])
+        if "simulators" in checked:
+            checked["simulators"] = _with_file(
+                file, _merge_simulators, merged["simulators"], checked["simulators"]
+            )
         merged = deep_merge(merged, checked)
         sources.update(dict.fromkeys(_leaves(checked), label))
 
@@ -336,7 +350,28 @@ def load_config(path: Path, *, cli: dict[str, object] | None = None) -> Config:
     for key in REQUIRED:
         if merged[key] is None:
             raise ConfigError(f"missing required key '{key}'", code="CFG_INVALID", file=path)
-    return _with_file(path, _build, root, merged, sources)
+    config = _with_file(path, _build, root, merged, sources)
+    config.provider_override = cli.get("provider") if cli else None
+    return config
+
+
+def _merge_simulators(base: list, layer: object) -> list:
+    if not isinstance(layer, list):
+        raise invalid("simulators", "list of simulator entries", layer)
+    entries = {entry["name"]: entry for entry in base}
+    seen: dict[str, int] = {}
+    for index, entry in enumerate(layer):
+        path = f"simulators[{index}]"
+        if not isinstance(entry, dict):
+            raise invalid(path, "dict", entry)
+        name = entry.get("name")
+        if not isinstance(name, str) or not SIMULATOR_NAME.fullmatch(name):
+            raise invalid(f"{path}.name", f"name matching {SIMULATOR_NAME.pattern}", name)
+        if name in seen:
+            raise ConfigError(f"{path}.name: duplicate {name!r} also at simulators[{seen[name]}].name")
+        seen[name] = index
+        entries[name] = deep_merge(entries.get(name, {}), entry)
+    return list(entries.values())
 
 
 # ---------------------------------------------------------------- 执行配置文件
@@ -348,7 +383,17 @@ def _execute(path: Path, name: str) -> dict:
     # 配置文件可以 import 项目里的其他模块
     sys.path.insert(0, root)
     try:
-        namespace = runpy.run_path(str(path), run_name="__solouvm_config__")
+        with runtime.loading_config(str(path)):
+            namespace = runpy.run_path(str(path), run_name="__solouvm_config__")
+    except ConfigError as exc:
+        if exc.file is not None:
+            if exc.line is None:
+                exc.line = _user_line(exc, path)
+            raise
+        raise ConfigError(
+            f"{path.name} raised an exception: {exc}", code="CFG_LOAD_FAILED",
+            file=path, line=_user_line(exc, path),
+        ) from exc
     except BaseException as exc:
         if isinstance(exc, KeyboardInterrupt):
             raise
@@ -468,8 +513,6 @@ def _leaves(data: dict, prefix: str = "") -> list[str]:
 
 
 def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
-    simulator = merged["simulator"]
-    _check_backend(simulator, merged["sim"])
     check = CheckConfig(**merged["check"])
     if check.where == "local":
         # check 的各项只在 check.where=local 时属于"只在 A 上使用"（config.md §2.11）
@@ -484,6 +527,21 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
             code="CFG_INVALID",
             hint=f"defined providers: {', '.join(sorted(providers))}",
         )
+    simulators = {}
+    for index, entry in enumerate(merged["simulators"]):
+        profile = resolve_sim_profile(entry, path=f"simulators[{index}]")
+        if profile.provider is not None and profile.provider not in providers:
+            raise ConfigError(
+                f"simulators[{index}] ({profile.name}).provider: unknown provider {profile.provider!r}"
+            )
+        simulators[profile.name] = profile
+    if not simulators:
+        raise ConfigError("simulators: at least one simulator entry is required")
+    default = merged["default_simulator"]
+    if default is None and len(simulators) == 1:
+        default = next(iter(simulators))
+    if default not in simulators:
+        raise ConfigError(f"default_simulator {default!r}: expected one of {', '.join(simulators)}")
     triage = TriageConfig(**merged["triage"])
     triage.debug_dir = _expand("triage.debug_dir", triage.debug_dir)
     doc = DocConfig(**merged["doc"])
@@ -491,7 +549,9 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
     return Config(
         root=root,
         project=merged["project"] or root.name,
-        simulator=simulator,
+        simulators=simulators,
+        default_simulator=default,
+        active_simulator=default,
         top=merged["top"],
         uvm_test=merged["uvm_test"],
         incdirs=merged["incdirs"],
@@ -504,7 +564,6 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         run=RunConfig(**merged["run"]),
         checks=_build_checks(merged["checks"]),
         job=JobHooks(**merged["job"]),
-        sim=merged["sim"],
         providers=providers,
         provider=merged["provider"],
         check=check,
@@ -606,11 +665,6 @@ def _build_checks(data: dict) -> Checks:
     except ConfigError as exc:
         # model 层报 CASE_INVALID；在 CFG 里出现时归为配置错误
         raise ConfigError(exc.message, code="CFG_INVALID", hint=exc.hint) from None
-
-
-def _check_backend(simulator: str, sim: dict) -> None:
-    """Validate ``sim`` against the backend; list commands are allowed (config.md §2.7)."""
-    resolve_sim_backend(simulator, sim)
 
 
 def _is_str_list(val: object) -> bool:

@@ -83,7 +83,11 @@ solouvm 由人和 AI 共用同一套命令，所有命令都支持 `--json`。�
 ```python
 CFG = {
     "project": "myproj",
-    "simulator": "vcs",
+    "default_simulator": "vcs",
+    "simulators": [
+        {"name": "vcs", "builtin": "vcs", "setup": "module load vcs"},
+        {"name": "fake", "builtin": "fake", "provider": "local"},
+    ],
     "top": "tb_top",
     "regress": {"seeds": "random:3", "jobs": 16},
     "run": {"timeout": "30m"},
@@ -91,7 +95,6 @@ CFG = {
     "providers": {                     # 团队共享的命名 provider，入库
         "farm": {
             "launcher": {"kind": "lsf", "queue": "normal"},
-            "setup": "module load vcs",
         },
     },
 }

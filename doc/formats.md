@@ -15,14 +15,15 @@
 
 | 文件 | 写入方 | 读取方 | 位置 |
 |------|--------|--------|------|
-| `job.facts` | B（`run_job.sh`） | A | `runs/<run_id>/<job_id>/try<N>/`、`build/<mode>/<key>/`、`check/` |
-| `.ok` | B（`run_job.sh`） | make、A | `build/<mode>/<key>/`：编译成功标记，空文件 |
+| `job.facts` | B（`run_job.sh`） | A | `runs/<run_id>/<job_id>/try<N>/`、`build/<mode>/<sim>/<key>/`、`check/<sim>/` |
+| `.ok` | B（`run_job.sh`） | make、A | `build/<mode>/<sim>/<key>/`：编译成功标记，空文件 |
 | `launch.pid` | B（`launch.sh`） | A | `runs/<run_id>/` |
 | `plan.json` | A | A | `runs/<run_id>/` |
 | `env.json` | A | A | `runs/<run_id>/` |
 | `results.json` | A | A、CI、用户脚本 | `runs/<run_id>/` |
 | `triage/tasks.json` | A | A | `runs/<run_id>/` |
-| `fast_state.json` | A | A | `check/` |
+| `fast_state.json` | A | A | `check/<sim>/` |
+| `run_stats.json` | A | A | `cache/`，schema 2，按实例名分桶 |
 | `cache/hash.json` | A | A | `.solouvm/cache/`：编译键用的哈希缓存，内部格式，不对外承诺 |
 | 调试文档 | 子 agent（经 `triage write`） | 人、AI | `docs/debug/<run_id>/<序号>.md`（入库） |
 | `--json` 输出 | A | 程序、AI | 标准输出 |
@@ -105,11 +106,13 @@ schema 不支持              → 报错（error）
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "run_id": "20261103-101500-a1b2",
   "created_at": "2026-11-03T10:15:00+08:00",
   "parent_run": null,
   "provider": "farm",
+  "simulator": "vcs_2025",
+  "sim_builtin": "vcs",
   "selection": {
     "case": [], "tag": ["nightly"], "exclude_tag": [], "build": null,
     "stage": ["wip", "ready", "signoff"], "shard": null
@@ -139,11 +142,15 @@ schema 不支持              → 报错（error）
 | 字段 | 说明 |
 |------|------|
 | `parent_run` | `rerun` 产生的计划指向原轮次 |
+| `simulator` | 本轮选中的实例名 |
+| `sim_builtin` | 内置后端类型，自定义后端为 `null` |
 | `selection` | 本轮使用的选择条件，用于报告与复现 |
 | `builds` | 编译模式 → 本轮使用的编译键（architecture.md §4.2） |
 | `jobs[].dir` | job 根目录；每次尝试在其下的 `try<N>/` |
 
 `jobs` 按（case 名、种子）排序。
+
+schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`report` 只读展示。旧运行排除出统计，执行型历史操作需重新生成运行。
 
 ## 5. `env.json`
 
@@ -157,7 +164,11 @@ schema 不支持              → 报错（error）
   "b_host": "simbox01",
   "provider": {"name": "farm", "transport": "ssh", "launcher": "lsf", "sync": "rsync"},
   "git": {"commit": "9a2d5cd…", "branch": "main", "dirty": true, "diff": "git.diff"},
-  "simulator": {"name": "vcs", "version": "V-2025.06"}
+  "simulator": {
+    "name": "vcs_2025", "builtin": "vcs", "version": "V-2025.06",
+    "setup": "source /etc/profile.d/modules.sh && module load vcs/2025.06",
+    "coverage": {"simv": "simv", "build": "-cm line", "run": "-cm line"}
+  }
 }
 ```
 
@@ -170,6 +181,7 @@ schema 不支持              → 报错（error）
 {
   "schema": 1,
   "run_id": "20261103-101500-a1b2",
+  "simulator": "vcs_2025",
   "judged_at": "2026-11-03T11:02:10+08:00",
   "partial": false,
   "summary": {
@@ -206,7 +218,7 @@ schema 不支持              → 报错（error）
       ],
       "repro": {
         "make": "make -f .solouvm/runs/20261103-101500-a1b2/run.mk TRY=r1 WAVE=1 run/burst__4417",
-        "solouvm": "solouvm run --case burst --seed 4417 --wave"
+        "solouvm": "solouvm run --case burst --seed 4417 --wave --sim vcs_2025"
       }
     }
   ],
@@ -233,6 +245,8 @@ schema 不支持              → 报错（error）
 | `hints` | 与 case 记录相关的提示（M-22） |
 
 `results.txt` 与 JUnit XML 均由 `results.json` 派生，不单独定义。
+
+`simulator` 复制自 `plan.json`。`run_stats.json` schema 2 的 `simulators` 映射以实例名、运行 ID 和用例名逐层索引统计数据。schema 1 的统计缓存会重建。
 
 ## 7. `fast_state.json`
 

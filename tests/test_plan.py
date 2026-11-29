@@ -23,7 +23,7 @@ def _make_config(tmp_path: Path, extra: str = "") -> Config:
     body = textwrap.dedent(
         f"""
         CFG = {{
-            "simulator": "fake",
+            "simulators": [{{"name": "fake", "builtin": "fake"}}],
             "top": "tb_top",
             "uvm_test": "default_uvm_test",
             "builds": {{
@@ -354,11 +354,14 @@ def test_write_and_read_plan_format_determinism_and_schema(tmp_path: Path) -> No
         "created_at",
         "parent_run",
         "provider",
+        "simulator",
+        "sim_builtin",
         "selection",
         "builds",
         "jobs",
     ]
-    assert raw["schema"] == 1
+    assert raw["schema"] == 2
+    assert raw["simulator"] == raw["sim_builtin"] == "fake"
     assert raw["created_at"] == "2026-11-03T10:15:00+08:00"
     assert list(raw["jobs"][0].keys()) == [
         "job_id",
@@ -385,7 +388,7 @@ def test_write_and_read_plan_format_determinism_and_schema(tmp_path: Path) -> No
     assert read_plan(p1) == plan
 
     # Unsupported schema raises CFG_INVALID
-    raw["schema"] = 2
+    raw["schema"] = 3
     p1.write_text(json.dumps(raw), encoding="utf-8")
     _raises("CFG_INVALID", read_plan, p1)
 

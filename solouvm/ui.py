@@ -1345,6 +1345,9 @@ def _print_kv_field(
 
 def _print_run_summary_vertical(con: Any, payload: dict[str, object]) -> None:
     run_id = str(payload.get("run_id", ""))
+    if "simulator" in payload or payload.get("legacy"):
+        name = str(payload.get("simulator") or "-")
+        con.print(_Text(f"SIMULATOR : {name}" + (" (legacy)" if payload.get("legacy") else "")))
     partial = bool(payload.get("partial", False))
     summary_raw = payload.get("summary")
     sdict = summary_raw if isinstance(summary_raw, dict) else {}

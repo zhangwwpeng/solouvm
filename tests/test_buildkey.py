@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from solouvm import buildkey
-from solouvm.backends import get_backend
+from solouvm.backends import resolve_sim_profile, get_backend
 from solouvm.buildkey import BUILDKEY_LEN, BuildKeyResult, compute_build_key, compute_build_keys
 from solouvm.collect.files import FileEntry, FileList
 from solouvm.config.schema import (
@@ -39,7 +39,9 @@ def _make_config(root: Path, **overrides: object) -> Config:
     defaults: dict[str, object] = {
         "root": root,
         "project": "demo",
-        "simulator": "vcs",
+        "simulators": {"vcs": resolve_sim_profile({"name": "vcs", "builtin": "vcs"})},
+        "default_simulator": "vcs",
+        "active_simulator": "vcs",
         "top": "tb_top",
         "uvm_test": "smoke_test",
         "incdirs": [],
@@ -49,7 +51,6 @@ def _make_config(root: Path, **overrides: object) -> Config:
         "run": RunConfig(),
         "checks": Checks(),
         "job": JobHooks(),
-        "sim": {},
         "providers": {"local": ProviderConfig(name="local")},
         "provider": "local",
         "check": CheckConfig(),

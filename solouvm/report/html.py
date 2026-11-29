@@ -86,7 +86,8 @@ def render_html(
         "<body>",
         f"<h1>{_esc(project)} Regression Report</h1>",
         f'<div class="meta">Run: <code>{_esc(run_id)}</code> &middot; '
-        f"Judged: {_esc(judged_at)}"
+        f"Judged: {_esc(judged_at)} &middot; Simulator: {_esc(payload.get('simulator') or '-')}"
+        + (" (legacy)" if payload.get("legacy") else "")
         + (" &middot; <strong>PARTIAL</strong>" if partial else "")
         + "</div>",
         '<div class="cards">',

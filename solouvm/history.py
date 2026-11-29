@@ -20,13 +20,16 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from solouvm.backends import SIMULATOR_NAME, combine_setup
 from solouvm.errors import ConfigError, InfraError, RunActiveError
+from solouvm.paths import build_path
 from solouvm.plan import read_plan
 from solouvm.units import parse_sim_time_ns
 
 if TYPE_CHECKING:
     from solouvm.backends.base import Backend
     from solouvm.config.schema import Config
+    from solouvm.model import Plan
     from solouvm.providers.base import Provider
 
 __all__ = [
@@ -50,7 +53,7 @@ __all__ = [
 RUNS_REL = ".solouvm/runs"
 ENV_SCHEMA = 1
 _STATS_CACHE_REL = Path(".solouvm") / "cache" / "run_stats.json"
-_STATS_SCHEMA = 1
+_STATS_SCHEMA = 2
 _PENDING_MAX = 128
 
 _TEST_DONE_RE = re.compile(r"@\s*([^:]*?)\s*:\s*(?:\S+\s+)?\[TEST_DONE\]")
@@ -119,6 +122,23 @@ def _read_json_dict(path: Path) -> dict[str, object] | None:
     except (OSError, UnicodeDecodeError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def run_identity(root: Path, plan: Plan) -> dict[str, object]:
+    name = plan.simulator
+    if plan.legacy:
+        env = _read_json_dict(run_dir(root, plan.run_id) / "env.json") or {}
+        value = env.get("simulator")
+        name = value.get("name") if isinstance(value, dict) else None
+    return {"simulator": name, "legacy": plan.legacy}
+
+
+def _recorded_simulator(directory: Path) -> str | None:
+    plan = _read_json_dict(directory / "plan.json") or {}
+    name = plan.get("simulator")
+    if plan.get("schema") == 2 and isinstance(name, str) and SIMULATOR_NAME.fullmatch(name):
+        return name
+    return None
 
 
 def _run_timestamps(rdir: Path) -> tuple[float, str | None, dict[str, object] | None]:
@@ -345,7 +365,17 @@ def capture_env(
         "git": git_data,
         "simulator": {
             "name": backend.name,
+            "builtin": backend.builtin,
+            "setup": combine_setup(provider.setup, backend.setup),
             "version": sim_version,
+            "coverage": {
+                "simv": backend.simv,
+                "build": backend.cov_build,
+                "run": backend.cov_run,
+                **{key: list(config.profile.extras[key]) if isinstance(config.profile.extras[key], tuple)
+                   else config.profile.extras[key] for key in ("cov_merge", "cov_report")
+                   if key in config.profile.extras},
+            },
         },
     }
     if diff_text is not None:
@@ -377,7 +407,7 @@ def detect_sim_version(backend: Backend, provider: Provider, root: Path) -> str 
     if not raw_cmd or not raw_cmd.strip():
         return None
     cmd_str = raw_cmd.replace("{root}", ".").strip()
-    setup = provider.setup.strip() if provider.setup else ""
+    setup = combine_setup(provider.setup, backend.setup)
     if setup:
         argv = ["bash", "-c", f"{{ {setup}; }} >/dev/null 2>&1 && {cmd_str}"]
     elif _SHELL_META_RE.search(cmd_str):
@@ -472,9 +502,9 @@ def run_is_active(rdir: Path) -> bool:
     builds = raw_plan.get("builds") if raw_plan else None
     if not isinstance(builds, dict):
         return False
-    build_root = rdir.parent.parent / "build"
+    simulator = _recorded_simulator(rdir)
     return any(
-        _build_is_active(build_root / mode / key)
+        _build_is_active(rdir.parent.parent.parent / build_path(mode, simulator, key))
         for mode, key in builds.items()
         if isinstance(mode, str)
         and isinstance(key, str)
@@ -495,6 +525,12 @@ def list_history(root: Path, *, limit: int | None = None) -> list[dict[str, obje
         if plan_data is None and results_data is None:
             continue
         env_data = _read_json_dict(rdir / "env.json")
+        legacy = bool(plan_data and plan_data.get("schema") == 1)
+        simulator = _recorded_simulator(rdir)
+        if legacy and isinstance(env_data, dict):
+            entry_sim = env_data.get("simulator")
+            if isinstance(entry_sim, dict):
+                simulator = entry_sim.get("name")
         git_data = env_data.get("git") if isinstance(env_data, dict) else None
         commit = git_data.get("commit") if isinstance(git_data, dict) else None
         dirty = git_data.get("dirty") if isinstance(git_data, dict) else None
@@ -538,6 +574,8 @@ def list_history(root: Path, *, limit: int | None = None) -> list[dict[str, obje
                 "duration_s": duration_s,
                 "partial": partial,
                 "status": status,
+                "simulator": simulator,
+                "legacy": legacy,
             }
         )
         if limit is not None and len(entries) >= limit:
@@ -576,9 +614,9 @@ def case_history(
         raise ValueError(f"limit must be >= 0, got {limit}")
 
     entries: list[dict[str, object]] = []
-    job_outcomes: dict[str, set[str]] = {}
-    case_outcomes: set[str] = set()
-    case_runs: set[str] = set()
+    job_outcomes: dict[tuple[str, str], set[str]] = {}
+    case_outcomes: dict[str, set[str]] = {}
+    case_runs: dict[str, set[str]] = {}
 
     for rdir, _epoch, created_str, results_data in _sorted_run_dirs(root):
         if results_data is None:
@@ -589,6 +627,7 @@ def case_history(
         env_data = _read_json_dict(rdir / "env.json")
         git_data = env_data.get("git") if isinstance(env_data, dict) else None
         commit = git_data.get("commit") if isinstance(git_data, dict) else None
+        simulator = _recorded_simulator(rdir)
 
         for job in jobs:
             if not isinstance(job, dict) or job.get("case") != case_name:
@@ -596,10 +635,10 @@ def case_history(
             jid = str(job.get("job_id", ""))
             status = str(job.get("status", ""))
             bucket = _outcome_bucket(status)
-            if bucket is not None:
-                job_outcomes.setdefault(jid, set()).add(bucket)
-                case_outcomes.add(bucket)
-                case_runs.add(rdir.name)
+            if bucket is not None and simulator is not None:
+                job_outcomes.setdefault((simulator, jid), set()).add(bucket)
+                case_outcomes.setdefault(simulator, set()).add(bucket)
+                case_runs.setdefault(simulator, set()).add(rdir.name)
             entries.append(
                 {
                     "run_id": rdir.name,
@@ -613,13 +652,19 @@ def case_history(
                     "duration_s": _job_duration_from_dict(job),
                     "signature": job.get("signature"),
                     "flaky": bool(job.get("flaky", False)),
+                    "simulator": simulator,
                 }
             )
 
-    case_multi_run_flaky = len(case_runs) >= 2 and {"pass", "fail"}.issubset(case_outcomes)
     for item in entries:
+        simulator = item["simulator"]
+        if simulator is None:
+            continue
         jid = str(item["job_id"])
-        job_flaky = {"pass", "fail"}.issubset(job_outcomes.get(jid, set()))
+        job_flaky = {"pass", "fail"}.issubset(job_outcomes.get((simulator, jid), set()))
+        case_multi_run_flaky = len(case_runs.get(simulator, ())) >= 2 and (
+            {"pass", "fail"}.issubset(case_outcomes.get(simulator, set()))
+        )
         item["flaky"] = bool(item["flaky"] or job_flaky or case_multi_run_flaky)
 
     if limit is not None:
@@ -627,10 +672,12 @@ def case_history(
     return entries
 
 
-def case_durations(root: Path) -> dict[str, float]:
+def case_durations(root: Path, *, simulator: str | None = None) -> dict[str, float]:
     """Return durations from the most recent completed run for each case."""
     durations: dict[str, float] = {}
     for _rdir, _epoch, _created, results in _sorted_run_dirs(root):
+        if simulator is None or _recorded_simulator(_rdir) != simulator:
+            continue
         if not results or results.get("partial"):
             continue
         jobs = results.get("jobs")
@@ -653,6 +700,7 @@ def job_flaky_in_history(
     current_status: str,
     *,
     exclude_run_id: str | None = None,
+    simulator: str | None = None,
 ) -> bool:
     """Return True if ``job_id`` has both passing and failing outcomes across runs (J-17)."""
     cur_bucket = _outcome_bucket(current_status)
@@ -660,6 +708,8 @@ def job_flaky_in_history(
         return False
     seen: set[str] = {cur_bucket}
     for rdir in _iter_run_dirs(root):
+        if simulator is None or _recorded_simulator(rdir) != simulator:
+            continue
         if exclude_run_id is not None and rdir.name == exclude_run_id:
             continue
         results_data = _read_json_dict(rdir / "results.json")
@@ -683,15 +733,15 @@ def _load_stats_cache(root: Path) -> dict[str, dict[str, object]]:
     data = _read_json_dict(path)
     if data is None or data.get("schema") != _STATS_SCHEMA:
         return {}
-    runs = data.get("runs")
-    if not isinstance(runs, dict):
+    buckets = data.get("simulators")
+    if not isinstance(buckets, dict):
         return {}
-    return {str(k): v for k, v in runs.items() if isinstance(v, dict)}
+    return {str(name): runs for name, runs in buckets.items() if isinstance(runs, dict)}
 
 
 def _save_stats_cache(root: Path, runs: dict[str, dict[str, object]]) -> None:
     path = Path(root) / _STATS_CACHE_REL
-    payload = {"schema": _STATS_SCHEMA, "runs": runs}
+    payload = {"schema": _STATS_SCHEMA, "simulators": runs}
     _atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
@@ -701,11 +751,26 @@ def record_run_stats(
     stats_by_case: dict[str, dict[str, list[float | int]]],
 ) -> None:
     """Persist lightweight per-run sim_end_ns / log_lines stats under ``.solouvm/cache/``."""
-    runs = _load_stats_cache(root)
-    existing = set(d.name for d in _iter_run_dirs(root))
-    pruned = {rid: val for rid, val in runs.items() if rid in existing or rid == run_id}
-    pruned[run_id] = stats_by_case
-    _save_stats_cache(root, pruned)
+    simulator = _recorded_simulator(run_dir(root, run_id))
+    if simulator is None:
+        return
+    with _stats_lock(root):
+        buckets = _load_stats_cache(root)
+        runs = buckets.get(simulator, {})
+        existing = set(directory.name for directory in _iter_run_dirs(root))
+        pruned = {rid: val for rid, val in runs.items() if rid in existing or rid == run_id}
+        pruned[run_id] = stats_by_case
+        buckets[simulator] = pruned
+        _save_stats_cache(root, buckets)
+
+
+@contextlib.contextmanager
+def _stats_lock(root: Path):
+    path = root / _STATS_CACHE_REL.with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def _extract_log_stats_from_file(log_path: Path) -> tuple[float | None, int | None]:
@@ -738,14 +803,17 @@ def case_historical_medians(
     case_name: str,
     *,
     exclude_run_id: str | None = None,
+    simulator: str | None = None,
 ) -> tuple[float | None, float | None]:
     """Compute ``(median_sim_end_ns, median_log_lines)`` across prior passing runs (J-19)."""
     root = Path(root)
-    cached_runs = _load_stats_cache(root)
+    cached_runs = _load_stats_cache(root).get(simulator, {}) if simulator else {}
     sim_ends: list[float] = []
     log_lines: list[float] = []
 
     for rdir in _iter_run_dirs(root):
+        if simulator is None or _recorded_simulator(rdir) != simulator:
+            continue
         rid = rdir.name
         if exclude_run_id is not None and rid == exclude_run_id:
             continue
@@ -847,7 +915,7 @@ def prune_history(
     kept_runs = [rdir.name for rdir, *_ in sorted_runs if rdir.name in kept_set]
     removed_runs = [rdir.name for rdir, *_ in sorted_runs if rdir.name not in kept_set]
 
-    referenced_builds: set[tuple[str, str]] = set()
+    referenced_builds: set[Path] = set()
     base_runs = runs_dir(root)
     for rid in kept_runs:
         plan_path = base_runs / rid / "plan.json"
@@ -860,10 +928,10 @@ def prune_history(
             if isinstance(plan_raw, dict) and isinstance(plan_raw.get("builds"), dict):
                 for mode, key in plan_raw["builds"].items():
                     if isinstance(mode, str) and isinstance(key, str):
-                        referenced_builds.add((mode, key))
+                        referenced_builds.add(root / build_path(mode, _recorded_simulator(plan_path.parent), key))
             continue
         for mode, key in plan.builds.items():
-            referenced_builds.add((mode, key))
+            referenced_builds.add(root / build_path(mode, plan.simulator, key))
 
     build_root = root / ".solouvm" / "build"
     removed_builds: list[str] = []
@@ -872,18 +940,33 @@ def prune_history(
         for mode_dir in sorted(build_root.iterdir()):
             if not mode_dir.is_dir() or mode_dir.name.startswith("."):
                 continue
-            for key_dir in sorted(mode_dir.iterdir()):
+            candidates = []
+            for child in sorted(mode_dir.iterdir()):
+                if not child.is_dir() or child.name.startswith(".") or child.name.endswith(".lock"):
+                    continue
+                if child.is_symlink():
+                    continue
+                if any((child / name).is_file() for name in (".ok", "job.facts", "build.log")):
+                    candidates.append(child)
+                elif (
+                    child not in referenced_builds
+                    and not child.with_name(f"{child.name}.lock").exists()
+                ):
+                    candidates.extend(sorted(
+                        sub for sub in child.iterdir() if sub.is_dir() and not sub.is_symlink()
+                    ))
+            for key_dir in candidates:
                 if (
                     not key_dir.is_dir()
                     or key_dir.name.startswith(".")
                     or key_dir.name.endswith(".lock")
                 ):
                     continue
-                if (mode_dir.name, key_dir.name) in referenced_builds:
+                if key_dir in referenced_builds:
                     continue
                 if build_active(key_dir):
                     continue
-                removed_builds.append(f"{mode_dir.name}/{key_dir.name}")
+                removed_builds.append(key_dir.relative_to(build_root).as_posix())
                 build_dirs_to_remove.append(key_dir)
 
     if delete and not dry_run:
@@ -911,15 +994,17 @@ def prune_history(
 
         for bdir in build_dirs_to_remove:
             if build_active(bdir):
-                removed_builds.remove(f"{bdir.parent.name}/{bdir.name}")
+                removed_builds.remove(bdir.relative_to(build_root).as_posix())
             elif bdir.exists():
                 shutil.rmtree(bdir)
 
         if removed_runs and (root / _STATS_CACHE_REL).is_file():
-            cached = _load_stats_cache(root)
-            for rid in removed_runs:
-                cached.pop(rid, None)
-            _save_stats_cache(root, cached)
+            with _stats_lock(root):
+                cached = _load_stats_cache(root)
+                for bucket in cached.values():
+                    for rid in removed_runs:
+                        bucket.pop(rid, None)
+                _save_stats_cache(root, cached)
 
     return {
         "removed_runs": removed_runs,

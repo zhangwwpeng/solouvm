@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import textwrap
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -97,7 +98,7 @@ def _make_config(proj: Path, *, simulator: str = "vcs") -> Config:
         proj / "solouvm.conf.py",
         f"""
         CFG = {{
-            "simulator": {simulator!r},
+            "simulators": [{{"name": {simulator!r}, "builtin": {simulator!r}}}],
             "top": "tb_top",
             "builds": {{
                 "default": {{}},
@@ -427,9 +428,10 @@ def test_cov_xrun_verilator_and_custom_sim(tmp_path: Path, monkeypatch: pytest.M
     r_v = cov_report(config=cfg_v, plan=plan_v, provider=prov_v)
     assert r_v["metrics"]["total"] == 84.0
 
-    # Custom config.sim["cov_merge"] & config.sim["cov_report"]
-    cfg_v.sim["cov_merge"] = "mycov merge -o {out_dir}/custom.db {dbs}"
-    cfg_v.sim["cov_report"] = ["mycov", "report", "{merged_dir}"]
+    cfg_v.simulators[cfg_v.active_simulator] = replace(cfg_v.profile, extras={
+        "cov_merge": "mycov merge -o {out_dir}/custom.db {dbs}",
+        "cov_report": ("mycov", "report", "{merged_dir}"),
+    })
     m_c = cov_merge(config=cfg_v, plan=plan_v, provider=prov_v, results_data=res_v)
     assert m_c["tool"] == "mycov"
     r_c = cov_report(config=cfg_v, plan=plan_v, provider=prov_v)

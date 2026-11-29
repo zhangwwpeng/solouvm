@@ -13,7 +13,7 @@
 | `SELECT_EMPTY` | 2 | `--case`/`--tag`/`--stage` 过滤后剩余 0 个 job；确认拼写或显式加 `--allow-empty` |
 | `LIMIT_EXCEEDED` | 2 | 展开 job 数超过 `limits.max_jobs`（默认 2000）；缩小选择器范围或加 `--force` |
 | `ROLE_DENIED` | 2 | 使用 `--role triage` 调用了受禁写/运行命令（如 `gen` / `regress` / `todo done` / `triage review`） |
-| `BUILD_FAILED` | 2 | `make build` 返回非零；查看报错提示的 `.solouvm/build/<mode>/<key>/build.log` |
+| `BUILD_FAILED` | 2 | `make build` 返回非零，查看报错提示的 `.solouvm/build/<mode>/<sim>/<key>/build.log` |
 | `PROVIDER_FAILED` / `GIT_DIRTY` | 2 | SSH/rsync/LSF 执行失败，或启用 `sync.kind="git"` 时工作区未提交干净 |
 | `RUN_ACTIVE` / `RUN_NOT_FOUND` | 2 | 尚有运行中作业或 `--run` 指定了不存在的轮次 |
 | `TRIAGE_PENDING` (`status` 返回 `1`) | 1 | `triage status` 检测到仍有未经 `triage review` 的分诊任务 |

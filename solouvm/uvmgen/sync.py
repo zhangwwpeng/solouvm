@@ -9,6 +9,7 @@ from functools import partial
 from pathlib import Path
 
 from solouvm.config.load import load_config
+from solouvm.config.schema import Config
 from solouvm.errors import ConfigError
 from solouvm.uvmgen.pkgfiles import merge_pkg_files, pkg_files_relpath, render_pkg_files
 from solouvm.uvmgen.regions import merge_regions, parse_header, user_regions
@@ -63,13 +64,13 @@ def _preserved_body(
     return old
 
 
-def _resolve_templates_dir(root: Path, templates_dir: Path | None) -> Path | None:
+def _resolve_templates_dir(root: Path, templates_dir: Path | None, config: Config | None = None) -> Path | None:
     if templates_dir is not None:
         return templates_dir
     conf_path = root / "solouvm.conf.py"
-    if not conf_path.is_file():
+    if config is None and not conf_path.is_file():
         return None
-    cfg = load_config(conf_path)
+    cfg = config if config is not None else load_config(conf_path)
     if cfg.uvm.templates is None:
         return None
     tpath = Path(cfg.uvm.templates)
@@ -283,11 +284,12 @@ def uvm_sync(
     agent: str | None = None,
     dry_run: bool = False,
     templates_dir: Path | None = None,
+    config: Config | None = None,
 ) -> SyncReport:
     """Synchronize generated UVM components under ``root`` with ``tbspec.py``."""
     root_path = Path(root)
     spec = load_tbspec(root_path)
-    resolved_templates = _resolve_templates_dir(root_path, templates_dir)
+    resolved_templates = _resolve_templates_dir(root_path, templates_dir, config)
 
     if env is not None and spec.get_env(env) is None:
         raise ConfigError(f"env {env!r} not found in tbspec.py", code="CFG_INVALID")
@@ -433,6 +435,7 @@ def uvm_diff(
     env: str | None = None,
     agent: str | None = None,
     templates_dir: Path | None = None,
+    config: Config | None = None,
 ) -> str:
     """Return a unified diff previewing ``uvm_sync`` changes without writing files."""
     return uvm_sync(
@@ -441,4 +444,5 @@ def uvm_diff(
         agent=agent,
         dry_run=True,
         templates_dir=templates_dir,
+        config=config,
     ).diff

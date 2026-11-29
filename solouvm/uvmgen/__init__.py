@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from solouvm.config.load import load_config
+from solouvm.config.schema import Config
 from solouvm.errors import ConfigError
 from solouvm.model import Case, Expect
 from solouvm.records.write import add_case, record_lock
@@ -83,6 +84,7 @@ def create_component(
     agents: list[str] | None = None,
     templates_dir: Path | None = None,
     case_path: Path | None = None,
+    config: Config | None = None,
 ) -> list[Path]:
     """Create UVM component files for ``kind`` without overwriting existing files.
 
@@ -95,8 +97,8 @@ def create_component(
 
     case_dirs: list[str] = []
     conf_path = root_path / "solouvm.conf.py"
-    if conf_path.is_file():
-        cfg = load_config(conf_path)
+    if config is not None or conf_path.is_file():
+        cfg = config if config is not None else load_config(conf_path)
         case_dirs = list(cfg.case_dirs)
         if templates_dir is None and cfg.uvm.templates is not None:
             tpath = Path(cfg.uvm.templates)

@@ -15,6 +15,7 @@ from difflib import get_close_matches
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
+from solouvm.backends import BACKENDS, SIMULATOR_NAME
 from solouvm.config.schema import Config
 from solouvm.errors import ConfigError
 from solouvm.model import Case, Job, Plan, Stage
@@ -22,7 +23,7 @@ from solouvm.seeds import parse_seeds
 from solouvm.units import parse_duration
 
 DEFAULT_STAGES = ("wip", "ready", "signoff")
-SUPPORTED_PLAN_SCHEMA = 1
+SUPPORTED_PLAN_SCHEMA = 2
 
 _SELECTION_ORDER = ("case", "tag", "exclude_tag", "build", "stage", "shard")
 
@@ -420,10 +421,12 @@ def build_plan(
                 run_id=run_id,
                 created_at=created_at,
                 parent_run=parent_run,
-                provider=config.provider,
+                provider=config.effective_provider,
                 selection=stored_selection,
                 builds={},
                 jobs=[],
+                simulator=config.active_simulator,
+                sim_builtin=config.profile.builtin,
             )
         raise _empty_selection_error(
             cases=cases,
@@ -442,10 +445,12 @@ def build_plan(
         run_id=run_id,
         created_at=created_at,
         parent_run=parent_run,
-        provider=config.provider,
+        provider=config.effective_provider,
         selection=stored_selection,
         builds=plan_builds,
         jobs=jobs,
+        simulator=config.active_simulator,
+        sim_builtin=config.profile.builtin,
     )
 
 
@@ -484,11 +489,12 @@ def _plan_to_dict(plan: Plan) -> dict[str, object]:
     if stamp.tzinfo is None:
         stamp = stamp.astimezone()
     return {
-        "schema": SUPPORTED_PLAN_SCHEMA,
+        "schema": 1 if plan.legacy else SUPPORTED_PLAN_SCHEMA,
         "run_id": plan.run_id,
         "created_at": stamp.isoformat(timespec="seconds"),
         "parent_run": plan.parent_run,
         "provider": plan.provider,
+        **({"simulator": plan.simulator, "sim_builtin": plan.sim_builtin} if not plan.legacy else {}),
         "selection": _ordered_selection(plan.selection),
         "builds": {k: plan.builds[k] for k in sorted(plan.builds)},
         "jobs": [_job_to_dict(job) for job in plan.jobs],
@@ -716,7 +722,7 @@ def read_plan(path: Path) -> Plan:
         raise ConfigError("plan file must contain a JSON object", code="CFG_INVALID", file=path)
 
     schema = data.get("schema")
-    if type(schema) is not int or schema != SUPPORTED_PLAN_SCHEMA:
+    if type(schema) is not int or schema not in (1, SUPPORTED_PLAN_SCHEMA):
         raise ConfigError(
             f"unsupported plan schema {schema!r} (expected {SUPPORTED_PLAN_SCHEMA}); regenerate",
             code="CFG_INVALID",
@@ -724,6 +730,16 @@ def read_plan(path: Path) -> Plan:
             hint="re-run 'solouvm gen' to regenerate plan.json",
         )
 
+    simulator = builtin = None
+    if schema == SUPPORTED_PLAN_SCHEMA:
+        simulator = _require_str(data, "simulator", path)
+        builtin = data.get("sim_builtin")
+        if not SIMULATOR_NAME.fullmatch(simulator):
+            raise ConfigError(f"invalid plan simulator {simulator!r}", file=path)
+        if "sim_builtin" not in data or (builtin is not None and (
+            not isinstance(builtin, str) or builtin not in BACKENDS
+        )):
+            raise ConfigError(f"invalid plan sim_builtin {builtin!r}", file=path)
     parent_run = data.get("parent_run")
     if parent_run is not None and not isinstance(parent_run, str):
         raise ConfigError(
@@ -747,6 +763,9 @@ def read_plan(path: Path) -> Plan:
             code="CFG_INVALID",
             file=path,
         )
+    for mode, key in builds.items():
+        _validate_safe_segment(mode, "build mode", path)
+        _validate_safe_segment(key, "build key", path)
     raw_jobs = data.get("jobs")
     if not isinstance(raw_jobs, list):
         raise ConfigError(
@@ -763,4 +782,6 @@ def read_plan(path: Path) -> Plan:
         selection=dict(selection),
         builds=dict(builds),
         jobs=[_parse_job(item, path, run_id=run_id) for item in raw_jobs],
+        simulator=simulator,
+        sim_builtin=builtin,
     )

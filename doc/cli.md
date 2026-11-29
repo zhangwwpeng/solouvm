@@ -35,6 +35,10 @@ solouvm [全局参数] <命令> [命令参数]
 | `--role main\|triage` | 运行角色，默认 `main`；`triage` 下只允许只读命令与记录写入（AI-10） |
 | `--version` | 打印版本 |
 
+`gen`、`build`、`run`、`regress`、`check`、`files`、`list`、`config` 支持 `--sim NAME`，省略时使用 `default_simulator`。`validate` 和 `doctor` 默认检查全部实例，指定 `--sim` 可单独检查。全量 `doctor` 中，非默认实例的失败显示为警告。
+
+`judge`、`wave`、`explain`、`status`、`log`、`stop`、`report` 与 `cov merge/report` 用 `--sim` 断言运行记录中的实例。`status` 和 `log` 省略 `--run` 时按 `--sim` 过滤。`rerun` 默认继承原运行实例，可用 `--sim` 换实例并生成新运行 ID。`init` 使用 `--simulator` 来生成配置。
+
 ### 1.3 选择参数
 
 用于 `list`、`gen`、`build`、`run`、`regress`、`notes`、`doc` 等需要挑选 case 的命令：
@@ -272,11 +276,11 @@ fast compile：slang 检查 → fake_top 编译（→ RTL 增量编译，P2）�
 
 ### `solouvm status`（M2）
 
-查看某一轮的进度与已完成 job 的初步判定（Z-04）。可以在另一个终端执行，也可以用于 `--detach` 之后。
+查看运行列表或某一轮的进度（Z-04）。可以在另一个终端执行，也可以用于 `--detach` 之后。
 
 | 参数 | 说明 |
 |------|------|
-| `--run RUN_ID` | 默认 `latest` |
+| `--run RUN_ID` | 查看指定运行，省略时列出运行并可用 `--sim` 筛选 |
 | `--watch` | 持续刷新，直到该轮结束 |
 
 ### `solouvm log JOB_ID`

@@ -15,6 +15,7 @@ from solouvm.model import (
     Waiver,
 )
 from solouvm.ui import echo, error, info, warn
+from solouvm.runtime import current_backend, current_simulator
 
 __version__ = "0.1.0"
 
@@ -32,6 +33,8 @@ __all__ = [
     "Triage",
     "Waiver",
     "__version__",
+    "current_backend",
+    "current_simulator",
     "echo",
     "error",
     "info",

@@ -41,7 +41,7 @@ def _setup_proj(
         root / "solouvm.conf.py",
         f"""\
         CFG = {{
-            "simulator": "fake",
+            "simulators": [{{"name": "fake", "builtin": "fake"}}],
             "top": "tb_top",{job_block}
         }}
         """,

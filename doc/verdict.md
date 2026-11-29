@@ -63,7 +63,7 @@
 - **为什么环境失败排在退出码之前**：license 失败时仿真器一般也返回非 0，如果先看退出码，会被误判为设计失败。环境失败的匹配在 A 上用 Python 正则进行（X-16），改了模式重新 `judge` 即可生效。
 - **为什么 FATAL 排在 ERROR 之前**：两者都是 fail，但原因文本只写第一条命中的，FATAL 信息量更大。
 - **UVM 与非 UVM 的区分**：日志中出现过任一 `UVM_INFO` / `UVM_WARNING` / `UVM_ERROR` / `UVM_FATAL` 即视为 UVM 日志。
-- **0a 的判定依据**：由 `plan.json` 的 `jobs[].build` 查 `builds[<mode>]` 得到编译键，检查 `.solouvm/build/<mode>/<key>/.ok`；不存在时读同目录 `job.facts`：有结束段且 `rc != 0` 判编译失败，没有结束段或文件缺失判"未编译"。整条命令存在编译失败时退出码为 2（`BUILD_FAILED`），其余"不算通过"的结果退出码为 1（`TESTS_FAILED`）。
+- **0a 的判定依据**：从 `plan.json` 读取实例名，从 `jobs[].build` 和 `builds[<mode>]` 得到编译模式与键，检查 `.solouvm/build/<mode>/<sim>/<key>/.ok`；缺少标记时读同目录 `job.facts`。有结束段且 `rc != 0` 判编译失败，缺少结束段或事实文件判未编译。编译失败退出 2（`BUILD_FAILED`），其余不计入通过的结果退出 1（`TESTS_FAILED`）。
 
 ## 4. 日志扫描
 

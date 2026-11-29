@@ -29,6 +29,22 @@ class Backend:
     license_regex: tuple[str, ...]
     time_regex: str | None
     version: str | None
+    builtin: str | None = None
+    setup: str = ""
+
+    @property
+    def family(self) -> str:
+        return self.builtin or self.name
+
+
+@dataclass(frozen=True)
+class SimulatorProfile:
+    name: str
+    builtin: str | None
+    backend: Backend
+    setup: str
+    provider: str | None
+    extras: Mapping[str, object]
 
 
 # 自定义后端（name 不在内置表里）必须给出的字段
@@ -49,7 +65,7 @@ _DEFAULTS: dict[str, object] = {
 
 def override_keys() -> frozenset[str]:
     """Field names that ``sim`` overrides may set (everything except ``name``)."""
-    return frozenset(f.name for f in fields(Backend)) - {"name"}
+    return frozenset(f.name for f in fields(Backend)) - {"name", "builtin", "setup"}
 
 
 def _check_regex(key: str, pattern: str) -> None:

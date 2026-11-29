@@ -84,7 +84,7 @@ def test_packages_config_schema_shorthand_validation_and_local_override(
         proj / "solouvm.conf.py",
         """
 CFG = {
-    "simulator": "fake",
+    "simulators": [{"name": "fake", "builtin": "fake"}],
     "top": "tb_top",
     "packages": {
         "base_uvc": "https://github.com/org/base_uvc.git",
@@ -142,7 +142,7 @@ LOCAL = {
         bad_dir = tmp_path / f"bad_{idx}"
         _write(
             bad_dir / "solouvm.conf.py",
-            f'CFG = {{"simulator": "fake", "top": "tb_top", {pkg_snippet}}}\n',
+            f'CFG = {{"simulators": [{{"name": "fake", "builtin": "fake"}}], "top": "tb_top", {pkg_snippet}}}\n',
         )
         with pytest.raises(ConfigError) as exc_info:
             load_config(bad_dir)
@@ -187,7 +187,7 @@ def test_git_clone_refs_subdir_existence_only_and_failed_clone_cleanup(
         tmp_path / "proj",
         f"""
 CFG = {{
-    "simulator": "fake",
+    "simulators": [{{"name": "fake", "builtin": "fake"}}],
     "top": "tb_top",
     "packages": {{
         "apb_agent": {{
@@ -217,7 +217,7 @@ CFG = {{
         proj / "solouvm.conf.py",
         """
 CFG = {
-    "simulator": "fake",
+    "simulators": [{"name": "fake", "builtin": "fake"}],
     "top": "tb_top",
     "packages": {
         "apb_agent": {
@@ -238,7 +238,7 @@ CFG = {
         tmp_path / "fail_proj",
         """
 CFG = {
-    "simulator": "fake",
+    "simulators": [{"name": "fake", "builtin": "fake"}],
     "top": "tb_top",
     "packages": {
         "broken": {"git": "/nonexistent/missing_repo.git"},
@@ -287,7 +287,7 @@ def test_priority_ordering_and_strict_depends_checks(tmp_path: Path) -> None:
         tmp_path / "inv_proj",
         f"""
 CFG = {{
-    "simulator": "fake",
+    "simulators": [{{"name": "fake", "builtin": "fake"}}],
     "top": "tb_top",
     "packages": {{
         "base_uvc": {{"path": {str(base_repo)!r}}},
@@ -306,7 +306,7 @@ CFG = {{
         tmp_path / "ok_proj",
         f"""
 CFG = {{
-    "simulator": "fake",
+    "simulators": [{{"name": "fake", "builtin": "fake"}}],
     "top": "tb_top",
     "packages": {{
         "tie_pkg": {{"path": {str(tie_repo)!r}}},
@@ -333,7 +333,7 @@ CFG = {{
     # Host DEPENDS on unconfigured package -> CFG_INVALID
     bad_host_proj = _make_host_project(
         tmp_path / "bad_host",
-        'CFG = {"simulator": "fake", "top": "tb_top"}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n',
         filelist_text='DEPENDS = ["missing_vip"]\nFILES = {"top": ["verif/tb_top.sv"]}\n',
     )
     with pytest.raises(ConfigError) as host_exc:
@@ -344,7 +344,7 @@ CFG = {{
     miss_dep_proj = _make_host_project(
         tmp_path / "miss_dep",
         (
-            f'CFG = {{"simulator": "fake", "top": "tb_top", '
+            f'CFG = {{"simulators": [{{"name": "fake", "builtin": "fake"}}], "top": "tb_top", '
             f'"packages": {{"apb": {{"path": {str(apb_repo)!r}}}}}}}\n'
         ),
     )
@@ -359,7 +359,7 @@ CFG = {{
     self_proj = _make_host_project(
         tmp_path / "self_proj",
         (
-            f'CFG = {{"simulator": "fake", "top": "tb_top", '
+            f'CFG = {{"simulators": [{{"name": "fake", "builtin": "fake"}}], "top": "tb_top", '
             f'"packages": {{"self_pkg": {{"path": {str(self_pkg)!r}}}}}}}\n'
         ),
     )
@@ -377,7 +377,7 @@ CFG = {{
     cyc_proj = _make_host_project(
         tmp_path / "cyc_proj",
         (
-            f'CFG = {{"simulator": "fake", "top": "tb_top", '
+            f'CFG = {{"simulators": [{{"name": "fake", "builtin": "fake"}}], "top": "tb_top", '
             f'"packages": {{"cyc_a": {{"path": {str(cyc_a)!r}}}, '
             f'"cyc_b": {{"path": {str(cyc_b)!r}}}}}}}\n'
         ),
@@ -392,7 +392,7 @@ CFG = {{
     no_fl_proj = _make_host_project(
         tmp_path / "no_fl_proj",
         (
-            f'CFG = {{"simulator": "fake", "top": "tb_top", '
+            f'CFG = {{"simulators": [{{"name": "fake", "builtin": "fake"}}], "top": "tb_top", '
             f'"packages": {{"no_fl": {{"path": {str(no_fl_pkg)!r}}}}}}}\n'
         ),
     )
@@ -433,7 +433,7 @@ def test_e2e_regress_validate_manifest_clean_and_pkg_cli(
         tmp_path / "proj",
         f"""
 CFG = {{
-    "simulator": "fake",
+    "simulators": [{{"name": "fake", "builtin": "fake"}}],
     "top": "tb_top",
     "packages": {{
         "apb_vip": {{"git": {str(upstream)!r}, "ref": "main"}},

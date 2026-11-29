@@ -9,13 +9,13 @@ import shlex
 import shutil
 import sys
 from collections import defaultdict
-from collections.abc import Sequence
-from dataclasses import asdict, dataclass, is_dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, is_dataclass
 from difflib import get_close_matches
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from solouvm.backends import resolve_sim_backend
+from solouvm.backends import combine_setup
 from solouvm.buildkey import strip_sv_comments
 from solouvm.collect.cases import (
     CaseSource,
@@ -364,7 +364,7 @@ def _collect_cases_resilient(config: Config, issues: list[ValidationIssue]) -> l
 
 
 def validate_project(
-    root_or_conf: Path, *, cli: dict[str, object] | None = None
+    root_or_conf: Path, *, cli: dict[str, object] | None = None, config: Config | None = None
 ) -> ValidationReport:
     """Validate configuration, file lists, cases, records and SVH consistency (Z-10)."""
     issues: list[ValidationIssue] = []
@@ -372,7 +372,7 @@ def validate_project(
     base_root = target.parent if target.is_file() else target
 
     try:
-        config = load_config(target, cli=cli)
+        config = config if config is not None else load_config(target, cli=cli)
     except SolouvmError as exc:
         issues.append(
             ValidationIssue(
@@ -572,12 +572,13 @@ def _serialize_config_value(value: object) -> object:
     if isinstance(value, Path):
         return str(value)
     if is_dataclass(value) and not isinstance(value, type):
-        return {k: _serialize_config_value(v) for k, v in asdict(value).items()}
+        return {name: _serialize_config_value(getattr(value, name))
+                for name in value.__dataclass_fields__}
     if isinstance(value, tuple):
         return [_serialize_config_value(v) for v in value]
     if isinstance(value, list):
         return [_serialize_config_value(v) for v in value]
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {str(k): _serialize_config_value(v) for k, v in value.items()}
     return value
 
@@ -596,7 +597,7 @@ def _flatten_config(obj: object, prefix: str = "") -> list[tuple[str, object]]:
 
     out: list[tuple[str, object]] = []
     for k, v in raw_dict.items():
-        if prefix == "" and k in ("root", "sources"):
+        if prefix == "" and k in ("root", "sources", "provider_override"):
             continue
         sub_key = f"{prefix}.{k}" if prefix else str(k)
         if (is_dataclass(v) and not isinstance(v, type)) or (isinstance(v, dict) and v):
@@ -675,10 +676,21 @@ SCHEMAS: dict[str, dict[str, object]] = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "solouvm.config",
         "type": "object",
-        "required": ["simulator", "top"],
+        "required": ["simulators", "top"],
         "properties": {
             "project": {"type": ["string", "null"]},
-            "simulator": {"type": "string"},
+            "default_simulator": {"type": "string"},
+            "simulators": {
+                "type": "array", "minItems": 1, "items": {
+                    "type": "object", "required": ["name"], "additionalProperties": False,
+                    "properties": {
+                        "name": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
+                        "builtin": {"enum": ["vcs", "xrun", "questa", "xezim", "verilator", "fake"]},
+                        "overrides": {"type": "object"}, "setup": {"type": "string"},
+                        "provider": {"type": "string"},
+                    },
+                },
+            },
             "top": {"type": "string"},
             "uvm_test": {"type": ["string", "null"]},
             "incdirs": {"type": "array", "items": {"type": "string"}},
@@ -688,7 +700,6 @@ SCHEMAS: dict[str, dict[str, object]] = {
             "run": {"type": "object"},
             "checks": {"type": "object"},
             "job": {"type": "object"},
-            "sim": {"type": "object"},
             "providers": {"type": "object"},
             "provider": {"type": "string"},
             "check": {"type": "object"},
@@ -840,12 +851,16 @@ SCHEMAS: dict[str, dict[str, object]] = {
         "title": "solouvm.plan",
         "type": "object",
         "required": ["schema", "run_id", "created_at", "provider", "selection", "builds", "jobs"],
+        "if": {"properties": {"schema": {"const": 2}}},
+        "then": {"required": ["simulator", "sim_builtin"]},
         "properties": {
-            "schema": {"type": "integer", "const": 1},
+            "schema": {"type": "integer", "enum": [1, 2]},
             "run_id": {"type": "string"},
             "created_at": {"type": "string", "format": "date-time"},
             "parent_run": {"type": ["string", "null"]},
             "provider": {"type": "string"},
+            "simulator": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
+            "sim_builtin": {"type": ["string", "null"]},
             "selection": {"type": "object"},
             "builds": {"type": "object"},
             "jobs": {"type": "array", "items": {"type": "object"}},
@@ -870,6 +885,7 @@ SCHEMAS: dict[str, dict[str, object]] = {
             "schema": {"type": "integer", "const": 1},
             "run_id": {"type": "string"},
             "judged_at": {"type": "string", "format": "date-time"},
+            "simulator": {"type": "string"},
             "partial": {"type": "boolean"},
             "summary": {"type": "object"},
             "jobs": {"type": "array", "items": {"type": "object"}},
@@ -1003,7 +1019,7 @@ class DoctorCheck:
 
 
 def _backend_for(config: Config) -> Backend:
-    return resolve_sim_backend(config.simulator, config.sim)
+    return config.profile.backend
 
 
 def _extract_tool_cmd(template: str) -> str | None:
@@ -1045,7 +1061,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
         )
     )
 
-    vr = validate_project(root)
+    vr = validate_project(root, config=config)
     checks.append(
         DoctorCheck(
             name="config",
@@ -1158,8 +1174,10 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
         )
     )
 
-    if provider.setup:
-        rc_setup, out_setup = _b_exec(provider.setup)
+    backend = _backend_for(config)
+    effective_setup = combine_setup(provider.setup, backend.setup)
+    if effective_setup:
+        rc_setup, out_setup = _b_exec(effective_setup)
         checks.append(
             DoctorCheck(
                 name="setup",
@@ -1170,17 +1188,15 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
             )
         )
 
-    backend = _backend_for(config)
     sim_tool = _extract_tool_cmd(backend.build)
-    if backend.name == "fake":
+    if backend.family == "fake":
         sim_detail = "built-in fake_sim.sh (bash)"
-        sim_ok = shutil.which("bash") is not None
-        if pcfg.transport.kind == "ssh":
-            rc_bash, _ = _b_exec("command -v bash")
-            sim_ok = rc_bash == 0
+        prefix = f"{effective_setup} && " if effective_setup else ""
+        rc_bash, _ = _b_exec(f"{prefix}command -v bash")
+        sim_ok = rc_bash == 0
         checks.append(DoctorCheck(name="simulator", location="B", ok=sim_ok, detail=sim_detail))
     elif sim_tool and not sim_tool.startswith("{"):
-        setup_prefix = f"{provider.setup} && " if provider.setup else ""
+        setup_prefix = f"{effective_setup} && " if effective_setup else ""
         rc_sim, out_sim = _b_exec(f"{setup_prefix}command -v {sh_quote(sim_tool)}")
         checks.append(
             DoctorCheck(

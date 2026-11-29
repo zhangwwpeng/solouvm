@@ -74,7 +74,7 @@ def _render_conf(*, simulator: str, bare: bool) -> str:
     return textwrap.dedent(
         f"""\
         CFG = {{
-            "simulator": {simulator!r},
+            "simulators": [{{"name": {simulator!r}, "builtin": {simulator!r}}}],
             "top": "tb_top",
             "builds": {{
                 "default": {{}},

@@ -56,6 +56,8 @@ def write_generated_project_files(
     files: FileList,
     backend: Backend,
     build_keys: dict[str, str] | None = None,
+    provider_setup: str | None = None,
+    transport_host: str | None = None,
     version: str = "0.1.0",
 ) -> list[str]:
     """Write all generated B-side files and return sorted root-relative push manifest paths."""
@@ -65,14 +67,14 @@ def write_generated_project_files(
 
     scripts = (
         (".solouvm/gen/bin/run_job.sh", render_run_job(version)),
-        (".solouvm/gen/bin/launch.sh", render_launch(version)),
+        (".solouvm/gen/bin/launch.sh", render_launch(version, transport_host=transport_host)),
         (".solouvm/gen/bin/fake_sim.sh", fake_sim_source()),
     )
     for rel_path, content in scripts:
         _write_text(root / rel_path, content, mode=0o755)
         manifest.append(rel_path)
 
-    if backend.name == "vcs":
+    if backend.family == "vcs":
         vcs_tcl_rel = ".solouvm/gen/bin/vcs_wave.tcl"
         _write_text(
             root / vcs_tcl_rel,
@@ -88,7 +90,12 @@ def write_generated_project_files(
     if not root_makefile.exists():
         _write_text(root_makefile, render_root_makefile(version))
 
-    build_dirs = {mode: f".solouvm/build/{mode}/{key}" for mode, key in sorted(keys.items())}
+    from solouvm.paths import build_path
+
+    build_dirs = {
+        mode: build_path(mode, plan.simulator or backend.name, key)
+        for mode, key in sorted(keys.items())
+    }
     manifest.extend(write_filelists(root, plan, files, build_dirs, config=config))
 
     run_mk_rel = f".solouvm/runs/{plan.run_id}/run.mk"
@@ -99,6 +106,7 @@ def write_generated_project_files(
         build_keys=keys,
         backend=backend,
         version=version,
+        provider_setup=provider_setup,
     )
     _write_text(root / run_mk_rel, run_mk_text)
     manifest.append(run_mk_rel)

@@ -53,6 +53,8 @@ def render_text(
     lines: list[str] = []
     partial_tag = " [PARTIAL]" if partial else ""
     lines.append(f"Run: {run_id}{partial_tag}  (judged {judged_at})")
+    if "simulator" in payload or payload.get("legacy"):
+        lines.append(f"Simulator: {payload.get('simulator') or '-'}" + (" (legacy)" if payload.get("legacy") else ""))
     pct = f" ({100.0 * passed / total:.1f}%)" if total else ""
     lines.append(f"Summary: {passed}/{total} passed{pct}  duration={duration_s:.3f}s")
 

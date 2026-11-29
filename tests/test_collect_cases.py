@@ -35,7 +35,7 @@ def project(tmp_path: Path) -> Path:
         root / "solouvm.conf.py",
         """
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
             "top": "tb_top",
             "builds": {"default": {}, "gate": {}, "cov": {}},
         }
@@ -205,7 +205,7 @@ def test_collect_cases_from_case_dirs_without_case_py(project: Path) -> None:
         project / "solouvm.conf.py",
         """
         CFG = {
-            "simulator": "fake",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
             "top": "tb_top",
             "builds": {"default": {}, "gate": {}},
             "case_dirs": ["cases"],
@@ -239,7 +239,7 @@ def test_collect_cases_from_case_dirs_without_case_py(project: Path) -> None:
 def test_collect_cases_merges_case_py_and_case_dirs(project: Path) -> None:
     _write(
         project / "solouvm.conf.py",
-        'CFG = {"simulator": "fake", "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
     )
     _write(project / "case.py", 'from solouvm import Case\nCASES = [Case(name="root_case")]\n')
     _write(project / "cases" / "sub.py", 'from solouvm import Case\nCASE = Case(name="sub_case")\n')
@@ -252,7 +252,7 @@ def test_collect_cases_merges_case_py_and_case_dirs(project: Path) -> None:
 def test_collect_cases_allows_importing_project_modules(project: Path) -> None:
     _write(
         project / "solouvm.conf.py",
-        'CFG = {"simulator": "fake", "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
     )
     _write(project / "case_helpers_t1a.py", 'SHARED_OWNER = "team-axi"\n')
     _write(
@@ -275,7 +275,7 @@ def test_collect_cases_missing_files_raises_cfg_not_found(project: Path) -> None
 
     _write(
         project / "solouvm.conf.py",
-        'CFG = {"simulator": "fake", "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
     )
     (project / "cases").mkdir()
     _raises("CFG_NOT_FOUND", collect_cases, _load(project))
@@ -303,7 +303,7 @@ def test_collect_cases_load_errors_and_line_numbers(project: Path) -> None:
 def test_collect_cases_validates_duplicates_and_builds(project: Path) -> None:
     _write(
         project / "solouvm.conf.py",
-        'CFG = {"simulator": "fake", "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
     )
     _write(
         project / "case.py",

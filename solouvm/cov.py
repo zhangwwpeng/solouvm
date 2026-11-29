@@ -7,12 +7,15 @@ import posixpath
 import re
 import shlex
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from solouvm.backends import resolve_sim_backend
+from solouvm.backends import combine_setup
 from solouvm.errors import ConfigError, InfraError
 from solouvm.gen.shell import check_no_newlines, sh_quote
+from solouvm.history import detect_sim_version
+from solouvm.paths import build_path
 
 if TYPE_CHECKING:
     from solouvm.backends.base import Backend
@@ -31,6 +34,7 @@ _ALL_COV_DBS: tuple[str, ...] = (
     "cov.ucdb",
     "coverage.dat",
     "xezim_cov.json",
+    "cov.db",
 )
 _BACKEND_COV_DB: dict[str, str] = {
     "vcs": "cov.vdb",
@@ -122,7 +126,30 @@ _TABLE_VAL_RE = re.compile(r"^(?:(\d+(?:\.\d+)?)%?|--|n/?a)$", re.IGNORECASE)
 
 
 def _resolve_backend(config: Config) -> Backend:
-    return resolve_sim_backend(config.simulator, config.sim)
+    return config.profile.backend
+
+
+def _check_run_coverage(config: Config, plan: Plan, provider: Provider, backend: Backend) -> None:
+    path = config.root / ".solouvm" / "runs" / plan.run_id / "env.json"
+    if not path.is_file():
+        return
+    try:
+        recorded = json.loads(path.read_text(encoding="utf-8"))["simulator"]
+        coverage = recorded["coverage"]
+        identity = (recorded["name"], recorded["builtin"])
+        current = {"simv": backend.simv, "build": backend.cov_build, "run": backend.cov_run}
+        for key in ("cov_merge", "cov_report"):
+            if key in config.profile.extras:
+                template = config.profile.extras[key]
+                current[key] = list(template) if isinstance(template, tuple) else template
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ConfigError(f"invalid coverage provenance for run {plan.run_id}", file=path) from exc
+    if identity != (backend.name, backend.builtin) or coverage != current:
+        raise ConfigError(f"coverage configuration changed for run {plan.run_id}; restore it or regenerate the run")
+    original = recorded.get("version")
+    version = detect_sim_version(backend, provider, config.root) if original and not str(original).startswith("unverified:") else None
+    if version and original != version:
+        raise ConfigError(f"coverage version mismatch for run {plan.run_id}: {original!r} vs {version!r}; restore the recorded tool or rerun")
 
 
 def _tcl_quote(value: str) -> str:
@@ -409,6 +436,23 @@ def _read_optional_file(provider: Provider, path: str) -> str:
     return "\n".join(text for _, text in provider.transport.read_lines(path))
 
 
+def _coverage_origin(provider: Provider, directory: str, plan: Plan, *, write: bool = False) -> None:
+    if plan.legacy:
+        return
+    marker = posixpath.join(directory, ".solouvm-coverage-origin.json")
+    expected = {"run_id": plan.run_id, "simulator": plan.simulator, "builtin": plan.sim_builtin}
+    recorded = _read_optional_file(provider, marker)
+    if recorded:
+        try:
+            actual = json.loads(recorded)
+        except ValueError:
+            actual = None
+        if actual != expected:
+            raise ConfigError(f"coverage directory {directory!r} belongs to another run or simulator")
+    if write:
+        provider.transport.put(marker, (json.dumps(expected) + "\n").encode())
+
+
 def _resolve_merged_target(
     provider: Provider,
     backend_name: str,
@@ -416,11 +460,12 @@ def _resolve_merged_target(
 ) -> tuple[str, str]:
     """Return ``(base_cov_dir, merged_db_target)`` from ``merged_dir``."""
     db_name = _MERGED_DB_NAME.get(backend_name)
-    if db_name is None:
-        return merged_dir, merged_dir
-    if merged_dir.endswith((".vdb", ".ucdb", ".dat", ".json")):
+    if merged_dir.endswith((".vdb", ".ucdb", ".dat", ".json", ".db")):
         parent = posixpath.dirname(merged_dir) or "."
         return parent, merged_dir
+    if db_name is None:
+        custom = posixpath.join(merged_dir, "merged.db")
+        return merged_dir, custom if provider.transport.exists(custom) else merged_dir
     candidate = posixpath.join(merged_dir, db_name)
     if provider.transport.exists(candidate) or not provider.transport.exists(merged_dir):
         return merged_dir, candidate
@@ -653,12 +698,14 @@ def cov_merge(
 ) -> dict[str, object]:
     """Merge per-job coverage databases from passed jobs on execution host B (V-03)."""
     backend = _resolve_backend(config)
+    _check_run_coverage(config, plan, provider, backend)
+    provider = replace(provider, setup=combine_setup(provider.setup, backend.setup))
     results = _load_results(config, plan.run_id, results_data)
     db_paths = _collect_passed_dbs(
         config=config,
         plan=plan,
         provider=provider,
-        backend_name=backend.name,
+        backend_name=backend.family,
         results=results,
     )
     if not db_paths:
@@ -673,8 +720,9 @@ def cov_merge(
         field="out_dir",
     )
     _ensure_remote_dir(provider, merged_dir)
+    _coverage_origin(provider, merged_dir, plan)
 
-    custom_merge = config.sim.get("cov_merge")
+    custom_merge = config.profile.extras.get("cov_merge")
     if custom_merge is not None:
         argv = _expand_custom_cmd(
             custom_merge,
@@ -688,12 +736,12 @@ def cov_merge(
             db_paths=db_paths,
         )
         tool = Path(argv[0]).name
-    elif backend.name == "vcs":
+    elif backend.family == "vcs":
         tool = "urg"
         argv = ["urg", "-full64"]
         seen_dirs: set[str] = set()
         for mode, bkey in sorted(plan.builds.items()):
-            build_vdb = f".solouvm/build/{mode}/{bkey}/{backend.simv}.vdb"
+            build_vdb = f"{build_path(mode, plan.simulator, bkey)}/{backend.simv}.vdb"
             if build_vdb not in seen_dirs and provider.transport.exists(build_vdb):
                 argv.extend(["-dir", build_vdb])
                 seen_dirs.add(build_vdb)
@@ -702,7 +750,7 @@ def cov_merge(
                 argv.extend(["-dir", db])
                 seen_dirs.add(db)
         argv.extend(["-dbname", posixpath.join(merged_dir, "merged.vdb")])
-    elif backend.name == "xrun":
+    elif backend.family == "xrun":
         tool = "imc"
         merged_target = posixpath.join(merged_dir, "merged")
         tcl_path = posixpath.join(merged_dir, "merge.tcl")
@@ -710,10 +758,10 @@ def cov_merge(
         tcl_body = f"merge -out {_tcl_quote(merged_target)} {quoted_dbs} -overwrite\nexit\n"
         provider.transport.put(tcl_path, tcl_body.encode("utf-8"))
         argv = ["imc", "-exec", tcl_path]
-    elif backend.name == "questa":
+    elif backend.family == "questa":
         tool = "vcover"
         argv = ["vcover", "merge", posixpath.join(merged_dir, "merged.ucdb"), *db_paths]
-    elif backend.name == "verilator":
+    elif backend.family == "verilator":
         tool = "verilator_coverage"
         argv = [
             "verilator_coverage",
@@ -721,11 +769,13 @@ def cov_merge(
             posixpath.join(merged_dir, "merged.dat"),
             *db_paths,
         ]
-    elif backend.name == "xezim":
+    elif backend.family == "xezim":
         merged_target = posixpath.join(merged_dir, "merged_cov.json")
         out_msg = _merge_xezim_json(provider, db_paths, merged_target)
+        _coverage_origin(provider, merged_dir, plan, write=True)
         return {
             "run_id": plan.run_id,
+            "simulator": backend.name,
             "merged_dir": merged_dir,
             "job_count": len(db_paths),
             "tool": "xezim-json",
@@ -739,8 +789,10 @@ def cov_merge(
         )
 
     output = _exec_tool(provider, argv, tool=tool)
+    _coverage_origin(provider, merged_dir, plan, write=True)
     return {
         "run_id": plan.run_id,
+        "simulator": backend.name,
         "merged_dir": merged_dir,
         "job_count": len(db_paths),
         "tool": tool,
@@ -757,16 +809,19 @@ def cov_report(
 ) -> dict[str, object]:
     """Generate a coverage report on B and return parsed summary percentages to A (V-04)."""
     backend = _resolve_backend(config)
+    _check_run_coverage(config, plan, provider, backend)
+    provider = replace(provider, setup=combine_setup(provider.setup, backend.setup))
     raw_dir = check_no_newlines(
         merged_dir if merged_dir is not None else f".solouvm/runs/{plan.run_id}/cov",
         field="merged_dir",
     )
-    base_dir, db_target = _resolve_merged_target(provider, backend.name, raw_dir)
+    base_dir, db_target = _resolve_merged_target(provider, backend.family, raw_dir)
+    _coverage_origin(provider, base_dir, plan)
     report_dir = posixpath.join(base_dir, "report")
 
     extra_files: list[str] = []
     tool_cwd = "."
-    custom_report = config.sim.get("cov_report")
+    custom_report = config.profile.extras.get("cov_report")
     if custom_report is not None:
         argv = _expand_custom_cmd(
             custom_report,
@@ -781,7 +836,7 @@ def cov_report(
             },
         )
         tool = Path(argv[0]).name
-    elif backend.name == "vcs":
+    elif backend.family == "vcs":
         tool = "urg"
         _ensure_remote_dir(provider, report_dir)
         argv = ["urg", "-full64", "-dir", db_target, "-report", report_dir, "-format", "both"]
@@ -789,7 +844,7 @@ def cov_report(
             posixpath.join(report_dir, "dashboard.txt"),
             posixpath.join(report_dir, "summary.txt"),
         ]
-    elif backend.name == "xrun":
+    elif backend.family == "xrun":
         tool = "imc"
         _ensure_remote_dir(provider, report_dir)
         summary_file = posixpath.join(report_dir, "summary.txt")
@@ -802,10 +857,10 @@ def cov_report(
         provider.transport.put(tcl_path, tcl_body.encode("utf-8"))
         argv = ["imc", "-exec", tcl_path]
         extra_files = [summary_file]
-    elif backend.name == "questa":
+    elif backend.family == "questa":
         tool = "vcover"
         argv = ["vcover", "report", "-summary", db_target]
-    elif backend.name == "verilator":
+    elif backend.family == "verilator":
         tool = "verilator_coverage"
         _ensure_remote_dir(provider, report_dir)
         # Verilator records source paths relative to its build directory; run from that
@@ -813,7 +868,7 @@ def cov_report(
         for mode, bkey in sorted(plan.builds.items()):
             bcfg = config.builds.get(mode)
             if bcfg is not None and bcfg.coverage:
-                cand_cwd = f".solouvm/build/{mode}/{bkey}"
+                cand_cwd = build_path(mode, plan.simulator, bkey)
                 if provider.transport.exists(cand_cwd):
                     tool_cwd = cand_cwd
                     break
@@ -822,10 +877,11 @@ def cov_report(
         )
         rel_db = posixpath.relpath(db_target, tool_cwd) if tool_cwd != "." else db_target
         argv = ["verilator_coverage", "--annotate", rel_report, rel_db]
-    elif backend.name == "xezim":
+    elif backend.family == "xezim":
         metrics, summary_text = _report_xezim_json(provider, db_target, report_dir)
         return {
             "run_id": plan.run_id,
+            "simulator": backend.name,
             "merged_dir": raw_dir,
             "report_dir": report_dir,
             "tool": "xezim-json",
@@ -833,7 +889,7 @@ def cov_report(
             "output": summary_text,
         }
     else:
-        default_tool = _BUILTIN_COV_TOOLS.get(backend.name)
+        default_tool = _BUILTIN_COV_TOOLS.get(backend.family)
         raise ConfigError(
             f"simulator {backend.name!r} has no built-in coverage report command",
             code="CFG_INVALID",
@@ -855,6 +911,7 @@ def cov_report(
 
     return {
         "run_id": plan.run_id,
+        "simulator": backend.name,
         "merged_dir": raw_dir,
         "report_dir": report_dir,
         "tool": tool,
