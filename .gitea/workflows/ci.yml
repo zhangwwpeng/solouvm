@@ -8,24 +8,33 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # No third-party actions: the runner cannot reach github.com reliably, so the
+      # job clones the repository straight from this Gitea instance.
+      - name: Checkout
+        run: |
+          rm -rf src
+          git clone --depth 1 \
+            "http://oauth2:${{ gitea.token }}@192.168.3.23:3000/zhangwwpeng/solouvm.git" src
+          git -C src rev-parse --short HEAD
       - name: Tooling
-        # zsh and shellcheck are pre-installed on this runner; sudo is not available
-        # to the runner user, so the job must not apt-get.
+        working-directory: src
         run: |
           zsh --version
           shellcheck --version | head -2
           python3 --version
       - name: Install pytest
+        working-directory: src
         run: |
           python3 -m venv .venv-ci
           .venv-ci/bin/pip install --quiet --upgrade pip pytest
       - name: Unit and integration tests (fake backend only)
+        working-directory: src
         env:
           SOLOUVM_LIVE_E2E: "0"
         run: .venv-ci/bin/python -m pytest -q
       - name: Timeout portability probe (Q-02)
         if: always()
+        working-directory: src
         run: |
           command -v timeout || command -v gtimeout || echo "no timeout binary"
           .venv-ci/bin/python - <<'PY'
