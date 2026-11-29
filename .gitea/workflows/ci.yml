@@ -1,0 +1,38 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest
+      - name: Unit and integration tests (fake backend only)
+        env:
+          # Live EDA tests stay opt-in; the runner has no commercial simulators.
+          SOLOUVM_LIVE_E2E: "0"
+        run: python -m pytest -q
+      - name: Timeout portability probe (Q-02)
+        run: |
+          command -v timeout || command -v gtimeout || echo "no timeout binary"
+          python - <<'PY'
+          import shutil
+          for name in ("timeout", "gtimeout"):
+              if shutil.which(name):
+                  print("found", name)
+                  break
+          else:
+              raise SystemExit("no timeout binary available")
+          PY
