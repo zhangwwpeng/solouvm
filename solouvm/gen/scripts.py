@@ -21,6 +21,8 @@ try_n="1"
 timeout_s=""
 hang_s=""
 lock=0
+b_root=""
+external_pkgs=()
 setup_cmd=""
 pre_cmd=""
 post_cmd=""
@@ -79,6 +81,18 @@ while [ $# -gt 0 ]; do
             hang_s="$2"; shift 2 ;;
         --lock)
             lock=1; shift ;;
+        --b-root)
+            if [ $# -lt 2 ]; then
+                echo "[error] option $1 requires an argument" >&2
+                exit 2
+            fi
+            b_root="$2"; shift 2 ;;
+        --external-pkg)
+            if [ $# -lt 2 ]; then
+                echo "[error] option $1 requires an argument" >&2
+                exit 2
+            fi
+            external_pkgs+=("$2"); shift 2 ;;
         --setup)
             if [ $# -lt 2 ]; then
                 echo "[error] option $1 requires an argument" >&2
@@ -154,6 +168,19 @@ case "$script_dir" in
         ;;
 esac
 export SOLOUVM_ROOT
+
+if [ -n "$b_root" ] && { [ "$kind" != "build" ] || [ "$lock" != 1 ] ||
+    [ "$b_root" != "$SOLOUVM_ROOT" ]; }; then
+    echo "[error] B project root differs from generation; run solouvm gen again" >&2
+    exit 2
+fi
+
+for pkg_dir in ${external_pkgs[@]+"${external_pkgs[@]}"}; do
+    if [ ! -d "$pkg_dir" ] || [ ! -r "$pkg_dir" ] || [ ! -x "$pkg_dir" ]; then
+        echo "[error] B package path is unreadable: $pkg_dir" >&2
+        exit 2
+    fi
+done
 
 if ! mkdir -p "$dir" 2>/dev/null; then
     echo "[error] cannot create $dir" >&2
@@ -380,6 +407,20 @@ if [ "$lock" -eq 1 ]; then
     done
     lock_held=1
     printf '%s %s %s\n' "$host" "$$" "$run_id" > "$lock_dir/owner"
+    if [ -n "$b_root" ]; then
+        stamp="$abs_dir/.b-root"
+        if [ -e "$stamp" ] || [ -L "$stamp" ]; then
+            if [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$b_root" ]; then
+                echo "[error] build belongs to another B project root; run solouvm gen again" >&2
+                exit 2
+            fi
+        elif [ -e "$abs_dir/.ok" ] || [ -L "$abs_dir/.ok" ]; then
+            echo "[error] build has no B root stamp; run solouvm gen again" >&2
+            exit 2
+        else
+            printf '%s\n' "$b_root" > "$stamp" || exit 2
+        fi
+    fi
     if [ "$kind" = "build" ] && [ -f "$abs_dir/.ok" ]; then
         exit 0
     fi

@@ -26,6 +26,13 @@ from solouvm.check.slang import (
 from solouvm.errors import ConfigError, InfraError
 from solouvm.gen.filelist import write_filelists
 from solouvm.gen.makefile import expand_template
+from solouvm.gen.pkg import (
+    PkgFileList,
+    check_external_packages,
+    managed_sync_files,
+    package_files,
+    package_options,
+)
 from solouvm.gen.scripts import render_run_job
 from solouvm.gen.shell import check_no_newlines, relpath, sh_quote
 from solouvm.judge.facts import FactsError, parse_facts
@@ -228,7 +235,9 @@ def ensure_check_scripts(root: Path, backend: Backend) -> list[str]:
     return written
 
 
-def expand_compile_only_cmd(backend: Backend, config: Config) -> tuple[list[str], str]:
+def expand_compile_only_cmd(
+    backend: Backend, config: Config, *, extra_opts: list[str] | None = None,
+) -> tuple[list[str], str]:
     """Expand ``backend.compile_only`` placeholders relative to ``.solouvm/check``."""
     template = backend.compile_only.strip()
     if not template:
@@ -270,6 +279,10 @@ def expand_compile_only_cmd(backend: Backend, config: Config) -> tuple[list[str]
             code="CFG_INVALID",
         )
     primary_bin = expanded[0]
+    if extra_opts:
+        end = next((index for index, token in enumerate(expanded) if token in _SHELL_OPS),
+                   len(expanded))
+        expanded[end:end] = extra_opts
     if any(tok in _SHELL_OPS for tok in expanded):
         shell_parts = [
             tok if tok in _SHELL_OPS else sh_quote(tok, field="compile_only") for tok in expanded
@@ -568,8 +581,9 @@ def run_faketop(
     where: str,
 ) -> FakeTopResult:
     """Run Layer 2 ``fake_top`` tb-only compilation check (E-04, E-05)."""
+    files = package_files(config, files, local=where == "local")
     tb_files = files.groups.get("tb", [])
-    if not tb_files:
+    if not tb_files and not isinstance(files, PkgFileList):
         return FakeTopResult(
             ok=True,
             skipped=True,
@@ -578,12 +592,24 @@ def run_faketop(
 
     root = Path(os.path.normpath(Path(config.root).absolute()))
     check_rel = check_path(config.active_simulator)
-    packages = extract_tb_packages(root, tb_files)
+    local_files = package_files(config, files, local=True)
+    packages = extract_tb_packages(root, local_files.groups.get("tb", []))
     generate_fake_top(root, packages, check_rel=check_rel)
     group_files = write_filelists(root, None, files, {"default": check_rel}, config=config, write_shared=False)
-    write_tb_filelist(config, files)
+    if isinstance(files, PkgFileList):
+        merged = root / check_rel / "filelist.f"
+        (root / check_rel / "filelist.tb.f").write_bytes(merged.read_bytes())
+        if where != "local":
+            check_external_packages(files, provider)
+    else:
+        write_tb_filelist(config, files)
     script_files = ensure_check_scripts(root, backend)
-    cmd_tokens, primary_bin = expand_compile_only_cmd(backend, config)
+    default_build = config.builds.get("default")
+    extra_opts = (
+        [*package_options(files), *(default_build.compile_opts if default_build else [])]
+        if isinstance(files, PkgFileList) else []
+    )
+    cmd_tokens, primary_bin = expand_compile_only_cmd(backend, config, extra_opts=extra_opts)
 
     push_files = sorted(
         {
@@ -592,6 +618,7 @@ def run_faketop(
             f"{check_rel}/filelist.tb.f",
             *group_files,
             *package_sync_files(root, config),
+            *managed_sync_files(files, root),
         }
     )
     rc, log_text, duration_s = run_check_job(

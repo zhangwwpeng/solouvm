@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,6 +19,14 @@ from typing import TYPE_CHECKING
 from solouvm.collect.files import GROUPS
 from solouvm.config.load import expand_env
 from solouvm.errors import ConfigError, InfraError
+from solouvm.gen.filelist import _build_lines
+from solouvm.gen.pkg import (
+    PkgFileList,
+    check_external_packages,
+    input_path,
+    managed_sync_files,
+    package_files,
+)
 from solouvm.gen.shell import check_no_newlines, relpath, sh_quote
 from solouvm.packages import package_sync_files
 from solouvm.paths import check_path
@@ -434,6 +442,35 @@ def generate_check_dotf(
     check_dir.mkdir(parents=True, exist_ok=True)
 
     exclude_pats = [_expand_if_needed(pat) if expand_local else pat for pat in config.check.exclude]
+    files = package_files(config, files, local=expand_local)
+    if isinstance(files, PkgFileList):
+        resolution = files.resolution
+        assert resolution is not None
+        entries = [item for item in resolution.entries
+                   if not _is_excluded(input_path(item, root, local=expand_local), exclude_pats)]
+        libs = [item for item in resolution.directives["libs"]
+                if item.path is None or
+                not _is_excluded(input_path(item.path, root, local=expand_local), exclude_pats)]
+        view = replace(files, resolution=replace(
+            resolution, entries=entries, directives={**resolution.directives, "libs": libs},
+        ))
+        build = config.builds.get("default")
+        defines = [*config.defines, *(build.defines if build else [])]
+        incdirs = [*config.incdirs, *(build.incdirs if build else [])]
+        merged, _ = _build_lines(
+            root=root, resolved_root=resolved_root, files=view, base_rel=check_rel,
+            extra_defines=[_expand_if_needed(value) for value in defines] if expand_local else defines,
+            extra_incdirs=[_expand_if_needed(value) for value in incdirs] if expand_local else incdirs,
+        )
+        uvm_lines = _resolve_uvm_lines(
+            config=config, root=root, resolved_root=resolved_root,
+            provider=provider, expand_local=expand_local,
+        )
+        dotf_path = check_dir / "check.f"
+        dotf_path.write_text("".join(f"{line}\n" for line in _dedupe_directives([*uvm_lines, *merged])),
+                             encoding="utf-8")
+        return dotf_path, len(entries) + sum(item.path is not None for item in libs)
+
     outside_map = {entry.path: entry.outside_root for entry in files.entries}
 
     lines: list[str] = []
@@ -748,7 +785,7 @@ def run_slang(
     """Run Layer 1 ``slang`` full syntax/semantic check locally or remotely."""
     effective_where, local_bin, warnings = resolve_check_where(
         config=config,
-        files=files,
+        files=package_files(config, files, local=True),
         provider=provider,
         where=where,
     )
@@ -812,7 +849,10 @@ def run_slang(
             ) from exc
         rc, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
     else:
-        push_list = sorted({f"{check_rel}/check.f", *package_sync_files(root, config)})
+        files = package_files(config, files)
+        check_external_packages(files, provider)
+        push_list = sorted({f"{check_rel}/check.f", *package_sync_files(root, config),
+                            *managed_sync_files(files, root)})
         provider.sync.push(provider.transport, str(root), push_list)
         rc, stdout, stderr = _exec_slang_remote(provider=provider, argv=argv, check_rel=check_rel)
     duration_s = time.monotonic() - start

@@ -85,6 +85,9 @@ def run_check(
             code="CFG_INVALID",
         )
 
+    from solouvm.gen.pkg import package_files
+
+    files = package_files(config, files, local=True)
     requested_where = where if where is not None else config.check.where
     slang_res = run_slang(
         config=config,

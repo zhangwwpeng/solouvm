@@ -4,13 +4,25 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from solouvm.buildkey import compute_build_keys
+from solouvm.check.faketop import run_faketop
+from solouvm.check.incremental import _write_incremental_dotf, plan_rtl_incremental
+from solouvm.check.slang import generate_check_dotf
 from solouvm.cli import main
 from solouvm.config import load_config
 from solouvm.errors import ConfigError
+from solouvm.gen.pkg import check_external_packages, package_files
+from solouvm.model import Plan
+from solouvm.paths import build_path, root_build_key
+from solouvm.pipeline import _build_ready, gen
+from solouvm.providers import get_provider
 
 
 def _write(path: Path, text: str = "// fixture\n") -> None:
@@ -33,7 +45,12 @@ def _pkg(root: Path, name: str, *, metadata: str = "", files: str = '["src.sv"]'
 
 def _run(root: Path, capsys: pytest.CaptureFixture[str], *args: str, code: int = 0) -> dict:
     actual = main(["-c", str(root), "--json", *args])
-    envelope = json.loads(capsys.readouterr().out)
+    text = capsys.readouterr().out.lstrip()
+    decoder = json.JSONDecoder()
+    envelope, end = decoder.raw_decode(text)
+    while remaining := text[end:].lstrip():
+        text = remaining
+        envelope, end = decoder.raw_decode(text)
     assert actual == code, envelope
     return envelope["data" if "data" in envelope else "error"]
 
@@ -298,3 +315,273 @@ def test_git_checkout_view_and_missing_checkout(
     assert (source["source_kind"], source["source"], source["ref"], source["commit"]) == (
         "git", "example/vip", "stable", "a" * 40,
     )
+
+
+def _compile_key(root: Path) -> str:
+    config = load_config(root)
+    return compute_build_keys(
+        config=config, files=package_files(config), backend=config.profile.backend,
+        modes=["default"], run_id="test", save_cache=False,
+        sim_version="FAKE-SIM 1.0", tool_abi="test-abi",
+    ).keys["default"]
+
+
+def _generate(root: Path, run_id: str):
+    config = load_config(root)
+    provider = get_provider(config)
+    plan = Plan(run_id, datetime.now(timezone.utc), None, provider.name, {}, {"default": ""}, [])
+    result = gen(config=config, plan=plan, provider=provider)
+    return config, provider, plan.builds["default"], result["manifest"]
+
+
+def test_pkg_compile_key_uses_effective_order_and_content(tmp_path: Path) -> None:
+    root = tmp_path / "checkout"
+    external = tmp_path / "mirror"
+    _pkg(tmp_path, "mirror", metadata='DEFINES = ["EXT=1"]\n')
+    _pkg(root, "first", metadata='INCDIRS = ["inc"]\nDEFINES = ["FLAG=1"]\n',
+         files='["-v cells.v", "src.sv"]')
+    _write(root / "first/cells.v")
+    _write(root / "first/inc/nested/header.txt", "A")
+    _write(root / "first/inc/.git/ignored", "A")
+
+    def declare(path: Path, use: str, b_path: str = "/farm/ip") -> None:
+        _project(path, f'"pkgs": {{"first": {{"path": "first"}}, '
+                 f'"external": {{"path": {str(external)!r}, "b_path": {b_path!r}}}}}, "use": {use}')
+
+    original_use = '[use("first", priority=1), use("external", priority=2)]'
+    declare(root, original_use)
+    baseline = _compile_key(root)
+    assert _compile_key(root) == baseline
+    _, _, first_gen, _ = _generate(root, "same-first")
+    assert _generate(root, "same-second")[2] == first_gen
+    moved = tmp_path / "moved"
+    shutil.copytree(root, moved, ignore=shutil.ignore_patterns(".solouvm"))
+    assert _compile_key(moved) == baseline
+    declare(root, '[use("external", priority=2), use("first", priority=1)]')
+    assert _compile_key(root) == baseline
+    _write(root / "first/inc/.git/ignored", "B")
+    assert _compile_key(root) == baseline
+    declare(root, '[use("external", priority=0), use("first", priority=1)]')
+    assert _compile_key(root) != baseline
+    declare(root, original_use, "/farm/other")
+    assert _compile_key(root) != baseline
+    declare(root, original_use)
+    _write(root / "first/inc/nested/header.txt", "B")
+    assert _compile_key(root) != baseline
+    _write(root / "first/inc/nested/header.txt", "A")
+    _write(root / "first/cells.v", "// changed library source")
+    assert _compile_key(root) != baseline
+    _write(root / "first/cells.v")
+    _pkg(root, "first", metadata='INCDIRS = ["inc"]\nDEFINES = ["FLAG=2"]\n',
+         files='["-v cells.v", "src.sv"]')
+    assert _compile_key(root) != baseline
+
+
+def test_pkg_generation_and_check_paths(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    mirror = tmp_path / "mirror"
+    _pkg(tmp_path, "mirror", metadata='INCDIRS = ["include"]\n', files='["-v cells.v", "src.sv"]')
+    _write(mirror / "include/header.svh")
+    _write(mirror / "cells.v")
+    _project(root, f""""pkgs": {{
+        "grouped": {{"path": "grouped"}},
+        "nested": {{"dotf": "lists/start.f", "depends": ["grouped"]}},
+        "external": {{"path": {str(mirror)!r}, "b_path": "/farm/ip"}},
+        "managed": {{"git": "example/vip"}},
+    }}, "use": [use("grouped"), use("nested"), use("external"), use("managed")]""")
+    _pkg(root, "grouped", metadata='OPTIONS = ["-timescale 1ns/1ps", "-example"]\n',
+         files='{"top": ["top.sv"], "rtl": ["src.sv"], "tb": ["tb.sv"]}')
+    _pkg(root, ".solouvm/packages/managed")
+    for rel, text in {
+        "grouped/top.sv": "", "grouped/tb.sv": "", "lists/start.f": "-F sub/local.f\n",
+        "lists/sub/local.f": "local.sv\n-f nested.f\n", "lists/sub/nested.f": "base.sv\n",
+        "lists/sub/local.sv": "", "lists/base.sv": "",
+    }.items():
+        _write(root / rel, text)
+
+    config, provider, key, manifest = _generate(root, "generated")
+    build = root / build_path("default", "fake", key)
+    assert (build / "filelist.f").read_text().splitlines() == [
+        "+incdir+/farm/ip/include",
+        "../../../../../grouped/src.sv", "../../../../../grouped/tb.sv", "../../../../../grouped/top.sv",
+        "../../../../../lists/sub/local.sv", "../../../../../lists/base.sv",
+        "-v /farm/ip/cells.v", "/farm/ip/src.sv",
+        "../../../../packages/managed/src.sv",
+    ]
+    assert ".solouvm/packages/managed/src.sv" in manifest
+    assert not any(path.endswith(("grouped/src.sv", "mirror/src.sv")) for path in manifest)
+    run_mk = (root / ".solouvm/runs/generated/run.mk").read_text()
+    assert "-timescale 1ns/1ps -example" in run_mk
+    files = package_files(config)
+    with pytest.raises(ConfigError, match="B path is unreadable"):
+        check_external_packages(files, provider)
+    for local, external in ((True, str(mirror)), (False, "/farm/ip")):
+        dotf, count = generate_check_dotf(
+            config=config, files=files, provider=provider, expand_local=local,
+        )
+        text = dotf.read_text()
+        assert count == 8
+        assert f"-v {external}/cells.v" in text
+        assert f"{external}/src.sv" in text
+        assert text.index("grouped/top.sv") < text.index("lists/sub/local.sv")
+        rtl = _write_incremental_dotf(
+            config=config, files=package_files(config, files, local=local),
+            files_to_compile=[str(mirror / "src.sv")], expand_local=local,
+        ).read_text()
+        assert f"{external}/src.sv" in rtl and f"-v {external}/cells.v" in rtl
+        assert "grouped/src.sv" not in rtl
+
+
+@pytest.mark.parametrize("entry", ["src.sv", "-v src.sv"])
+def test_pkg_flat_filelist_runs_faketop(tmp_path: Path, entry: str) -> None:
+    _project(tmp_path, '"pkgs": {"first": {"path": "first"}}, "use": [use("first")]')
+    _pkg(tmp_path, "first", files=repr([entry]))
+    config = load_config(tmp_path)
+    files = package_files(config)
+    backend = config.profile.backend
+    provider = get_provider(config)
+    result = run_faketop(
+        config=config, files=files, backend=backend, provider=provider, where="local",
+    )
+    assert result.ok and not result.skipped
+    assert "first/src.sv" in (tmp_path / ".solouvm/check/fake/filelist.tb.f").read_text()
+    assert plan_rtl_incremental(config, files, backend, provider).files_to_compile == ["first/src.sv"]
+
+
+def test_pkg_cache_preserves_artifacts_from_another_b_root(tmp_path: Path) -> None:
+    left = tmp_path / "left (B)"
+    right = tmp_path / "right (B)"
+    _project(left, '"pkgs": {"first": {"path": "first"}}, "use": [use("first")]')
+    _pkg(left, "first")
+    _, _, left_key, _ = _generate(left, "initial")
+
+    def make(root: Path, run_id: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["make", "-f", f".solouvm/runs/{run_id}/run.mk", "build"],
+            cwd=root, capture_output=True, text=True, check=False,
+        )
+
+    initial = make(left, "initial")
+    assert initial.returncode == 0, initial.stderr
+    left_build = build_path("default", "fake", left_key)
+    assert (left / left_build / ".b-root").read_text().strip() == str(left.resolve())
+    cached = make(left, "initial")
+    assert cached.returncode == 0 and "run_job" not in cached.stdout
+    stamp = left / left_build / ".b-root"
+    _write(stamp, "/different/root\n")
+    rejected = make(left, "initial")
+    assert rejected.returncode != 0 and "build belongs to another B project root" in rejected.stderr
+    assert stamp.read_text() == "/different/root\n"
+    _write(stamp, f"{left.resolve()}\n")
+    shutil.copytree(left, right)
+    before = (right / left_build / "build.log").read_bytes()
+    stale = make(right, "initial")
+    assert stale.returncode != 0 and "B project root differs" in stale.stderr
+    config = load_config(right)
+    provider = get_provider(config)
+    assert not _build_ready(config, provider, left_build)
+    semantic_key = left_key.split("-b", 1)[0]
+    occupied = build_path("default", "fake", root_build_key(semantic_key, str(right.resolve())))
+    shutil.copytree(right / left_build, right / occupied)
+    _, _, right_key, _ = _generate(right, "relocated")
+    assert right_key == f"{root_build_key(semantic_key, str(right.resolve()))}-1"
+    relocated = make(right, "relocated")
+    assert relocated.returncode == 0, relocated.stderr
+    assert _build_ready(config, provider, build_path("default", "fake", right_key))
+    for old in (left_build, occupied):
+        assert (right / old / "build.log").read_bytes() == before
+        assert (right / old / ".b-root").read_text().strip() == str(left.resolve())
+
+
+def test_pkg_and_legacy_keys_differ_for_equivalent_sources(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    legacy = tmp_path / "legacy"
+    unified = tmp_path / "unified"
+    _project(legacy, "")
+    _write(legacy / "filelist.py", 'FILES = ["first/src.sv"]\n')
+    _write(legacy / "first/src.sv")
+    _project(unified, '"pkgs": {"first": {"path": "first"}}, "use": [use("first")]')
+    _pkg(unified, "first")
+    legacy_key = _run(legacy, capsys, "gen")["builds"]["default"]
+    _, _, unified_key, _ = _generate(unified, "unified")
+    legacy_list = legacy / build_path("default", "fake", legacy_key) / "filelist.f"
+    unified_list = unified / build_path("default", "fake", unified_key) / "filelist.f"
+    assert legacy_list.read_bytes() == unified_list.read_bytes()
+    assert unified_key.split("-b", 1)[0] != legacy_key
+
+
+def test_pkg_cli_execution_and_judge(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = tmp_path / "project"
+    slang = tmp_path / "slang"
+    _write(slang, "#!/bin/sh\nprintf '[]\\n'\n")
+    slang.chmod(0o755)
+    _project(root, f'''"pkgs": {{"rtl": {{"path": "rtl"}}}}, "use": [use("rtl")],
+        "check": {{"slang": {str(slang)!r}}}''')
+    _write(root / "rtl/filelist.py", 'def files():\n    return ["src.sv"]\n')
+    _write(root / "rtl/src.sv", "module tb_top; endmodule\n")
+    _write(root / "filelist.py", 'raise RuntimeError("legacy filelist was loaded")\n')
+
+    assert _run(root, capsys, "validate")["valid"]
+    assert _run(root, capsys, "files")["entries"][0]["pkg_path"] == "src.sv"
+    generated = _run(root, capsys, "gen", "--case", "smoke", "--seeds", "1")
+    key = generated["builds"]["default"]
+    build_dir = root / build_path("default", "fake", key)
+    assert (build_dir / "filelist.f").read_text() == "../../../../../rtl/src.sv\n"
+    run_mk = root / ".solouvm/runs" / generated["run_id"] / "run.mk"
+    assert key in run_mk.read_text()
+    built = _run(root, capsys, "build", "--case", "smoke", "--seeds", "1")
+    assert built["builds"] == {"default": key}
+    assert (build_dir / ".ok").is_file()
+    run = _run(root, capsys, "run", "--case", "smoke", "--seeds", "1")
+    assert run["summary"]["passed"] == 1
+    judged = _run(root, capsys, "judge", "--run", run["run_id"])
+    assert judged["summary"]["passed"] == 1
+    regression = _run(root, capsys, "regress", "--seeds", "1")
+    assert regression["summary"]["passed"] == 1
+    checked = _run(root, capsys, "check", "--where", "local", "--slang-only")
+    assert checked["ok"] and checked["files_checked"] == 1
+
+
+def test_pkg_doctor_reports_b_path_and_strict_a_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "project"
+    readable = tmp_path / "B pkg's directory"
+    unreadable = tmp_path / "B missing"
+    readable.mkdir()
+    _pkg(tmp_path, "mirror_a")
+    _pkg(tmp_path, "mirror_b")
+    _pkg(tmp_path, "unused")
+    pkgs = {
+        "ready": {"path": str(tmp_path / "mirror_a"), "b_path": str(readable)},
+        "missing": {"path": str(tmp_path / "mirror_b"), "b_path": str(unreadable)},
+        "unused": {"path": str(tmp_path / "unused"), "b_path": str(tmp_path / "never probed")},
+    }
+    _project(root, f'"pkgs": {pkgs!r}, "use": [use("ready"), use("missing")]')
+
+    failed = _run(root, capsys, "doctor", code=2)
+    checks = {item["name"]: item for item in failed["checks"] if "external_pkg:" in item["name"]}
+    assert set(checks) == {"[sim=fake] external_pkg:ready", "[sim=fake] external_pkg:missing"}
+    ready = checks["[sim=fake] external_pkg:ready"]
+    assert ready["ok"] and ready["location"] == "B" and str(readable) in ready["detail"]
+    missing = checks["[sim=fake] external_pkg:missing"]
+    assert not missing["ok"] and missing["required"] and str(unreadable) in missing["detail"]
+
+    unreadable.mkdir()
+    assert _run(root, capsys, "doctor")["ok"]
+    (tmp_path / "mirror_b/filelist.py").unlink()
+    failed = _run(root, capsys, "doctor", code=2)
+    config = next(item for item in failed["checks"] if item["name"] == "[sim=fake] config")
+    assert not config["ok"] and "unreadable on A" in config["detail"]
+    assert "solouvm.local.py" in config["hint"]
+    (tmp_path / "mirror_b").rename(tmp_path / "relocated_mirror")
+    error = _run(root, capsys, "doctor", code=2)
+    assert error["code"] == "CFG_INVALID" and "unreadable on A" in error["message"]
+
+
+def test_pkg_cli_rejects_library_request(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _project(tmp_path, '"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl", lib=True)]')
+    _pkg(tmp_path, "rtl")
+    error = _run(tmp_path, capsys, "gen", code=2)
+    assert error["code"] == "CFG_INVALID" and "libraries are not enabled" in error["message"]

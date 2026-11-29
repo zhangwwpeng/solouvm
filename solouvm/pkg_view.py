@@ -12,15 +12,17 @@ from solouvm.collect.pkg import PkgDirective, PkgInput, PkgInputError, resolve_p
 from solouvm.config.schema import Config
 from solouvm.errors import ConfigError
 from solouvm.gen.filelist import _quote_token
+from solouvm.gen.pkg import input_path
 from solouvm.packages import _git_metadata
 
 
 def _display_path(item: PkgInput, root: Path) -> str:
     if item.note == "excluded:unsupported":
         return item.pkg_path
-    if item.pkg.b_path is not None:
-        return (item.pkg.b_path / item.pkg_path).as_posix()
-    return Path(os.path.relpath(item.path, root / ".solouvm/build/mode/sim/key")).as_posix()
+    path = input_path(item, root)
+    if item.pkg.external:
+        return path
+    return Path(os.path.relpath(root / path, root / ".solouvm/build/mode/sim/key")).as_posix()
 
 
 def _entry(item: PkgInput, root: Path) -> dict[str, object]:
@@ -115,7 +117,7 @@ def show_pkg_files(config: Config, args: argparse.Namespace, *, limit: int) -> i
         checkout = root / ".solouvm/packages" / pkg.name
         commit = (_git_metadata(checkout, "rev-parse", "HEAD") or None) if pkg.git else None
         summary.append({
-            "pkg": pkg.name, "kind": pkg.kind, "source": str(pkg.dotf) if pkg.dotf else pkg.source,
+            "pkg": pkg.name, "kind": pkg.kind, "source": pkg.source,
             "source_kind": "git" if pkg.git else "dotf" if pkg.dotf else "dir",
             "ref": pkg.ref, "commit": commit, "priority": source.priority,
             "priority_source": source.priority_source, "use_index": source.use_index,

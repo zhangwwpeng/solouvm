@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import os
+import platform
 import re
 import tempfile
 from collections.abc import Iterable
@@ -14,7 +15,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from solouvm.collect.files import GROUPS
+from solouvm.collect.pkg import PkgInput
 from solouvm.errors import ConfigError
+from solouvm.gen.pkg import IGNORED_DIRS, PkgFileList, package_files, package_options
 from solouvm.packages import package_snapshot
 
 if TYPE_CHECKING:
@@ -289,6 +292,7 @@ def compute_build_keys(
     provider_setup: str | None = None,
     save_cache: bool = True,
     packages_snapshot: list[dict[str, object]] | None = None,
+    tool_abi: str | None = None,
 ) -> BuildKeyResult:
     """Compute 12-char sha1 build keys for ``modes`` and cache file hashes on A."""
     mode_list = sorted(set(modes))
@@ -306,6 +310,95 @@ def compute_build_keys(
         eff_provider_setup = provider_cfg.setup if provider_cfg is not None else ""
     else:
         eff_provider_setup = provider_setup
+
+    if config.pkgs is not None:
+        pkg_files = package_files(config, files)
+        assert isinstance(pkg_files, PkgFileList) and pkg_files.resolution is not None
+        resolution = pkg_files.resolution
+        pkg_order = {source.pkg.name: index for index, source in enumerate(resolution.sources)}
+        inputs = sorted(resolution.entries,
+                        key=lambda item: (pkg_order[item.pkg.name], GROUPS.index(item.group)))
+        keys = {}
+        non_reusable = {}
+        abi = tool_abi or f"{platform.system()} {platform.machine()}"
+
+        def fingerprint(path: Path) -> str:
+            return cache.file_sha1(path)
+
+        def directory_fingerprint(path: Path) -> list[tuple[str, str]]:
+            def fail(error: OSError) -> None:
+                raise error
+
+            if not path.is_dir():
+                raise FileNotFoundError(path)
+            entries = []
+            for directory, dirs, names in os.walk(path, onerror=fail):
+                dirs[:] = sorted(set(dirs) - IGNORED_DIRS)
+                for name in sorted(set(names) - IGNORED_DIRS):
+                    file = Path(directory) / name
+                    if file.is_file():
+                        entries.append((file.relative_to(path).as_posix(), fingerprint(file)))
+            return sorted(entries)
+
+        def identity(item: PkgInput) -> tuple[str, str]:
+            return item.pkg.name, item.pkg_path
+
+        for mode in mode_list:
+            build_cfg = config.builds[mode]
+            hasher = hashlib.sha1()
+            reasons: list[str] = []
+            _feed(hasher, "unified-pkg-v1", mode, config.top, backend.family, backend.name,
+                  backend.simv, backend.build, backend.cov_build, build_cfg.coverage,
+                  backend.setup, eff_provider_setup, sim_version or "", abi,
+                  solouvm_version, list(config.defines), list(build_cfg.defines),
+                  package_options(pkg_files), list(build_cfg.compile_opts), "all-source")
+            for source in resolution.sources:
+                if source.pkg.external:
+                    _feed(hasher, "b_path", source.pkg.name, str(source.pkg.b_path))
+            try:
+                for raw in dict.fromkeys([*config.incdirs, *build_cfg.incdirs]):
+                    path = (root / raw).resolve()
+                    if "$" in raw or "~" in raw or not path.is_relative_to(resolved_root):
+                        reasons.append("unresolved or external project include directory")
+                        continue
+                    _feed(hasher, "project_incdir", path.relative_to(resolved_root).as_posix(),
+                          directory_fingerprint(path))
+                for kind in ("defines", "incdirs", "libs"):
+                    for item in resolution.directives[kind]:
+                        if item.pkg is None:
+                            continue
+                        if item.path is None:
+                            _feed(hasher, kind, item.pkg, item.group, item.value)
+                        else:
+                            digest = (directory_fingerprint(item.path.path) if kind == "incdirs"
+                                      else fingerprint(item.path.path))
+                            _feed(hasher, kind, item.group, identity(item.path), digest)
+                for item in inputs:
+                    _feed(hasher, "source", item.group, identity(item), fingerprint(item.path))
+                pending = [(item.pkg, item.path) for item in inputs]
+                pending.extend((item.path.pkg, item.path.path)
+                               for item in resolution.directives["libs"] if item.path)
+                seen = set(pending)
+                for pkg, path in pending:
+                    for name in _scan_sv_includes(path):
+                        included = (path.parent / name).resolve()
+                        pair = (pkg, included)
+                        if (pair in seen or not included.is_relative_to(pkg.root)
+                                or not included.is_file()):
+                            continue
+                        seen.add(pair)
+                        pending.append(pair)
+                        _feed(hasher, "adjacent_header", pkg.name,
+                              included.relative_to(pkg.root).as_posix(), fingerprint(included))
+            except OSError as exc:
+                raise ConfigError(f"cannot fingerprint unified package input: {exc}") from exc
+            if reasons:
+                non_reusable[mode] = _dedupe_preserve(reasons)
+                _feed(hasher, "non_reusable_run_id", run_id)
+            keys[mode] = hasher.hexdigest()[:BUILDKEY_LEN]
+        if save_cache:
+            cache.save()
+        return BuildKeyResult(keys=keys, non_reusable=non_reusable)
 
     all_groups = list(GROUPS) + sorted(set(files.groups) - set(GROUPS))
     outside_map = {entry.path: entry.outside_root for entry in files.entries}

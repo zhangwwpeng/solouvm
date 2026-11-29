@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from solouvm.collect.files import GROUPS
+from solouvm.gen.pkg import PkgFileList, input_path, package_files
 from solouvm.gen.shell import check_no_newlines, relpath
 
 if TYPE_CHECKING:
@@ -81,6 +82,53 @@ def _build_lines(
     extra_defines: list[str],
     extra_incdirs: list[str],
 ) -> tuple[list[str], dict[str, list[str]]]:
+    if isinstance(files, PkgFileList):
+        assert files.resolution is not None
+        for value in extra_defines:
+            check_no_newlines(value, field="defines")
+        globals_ = [
+            *(_quote_token(f"+define+{value}") for value in extra_defines),
+            *(f"+incdir+{_format_path(root, resolved_root, value, base_rel)}"
+              for value in extra_incdirs),
+        ]
+        entries = {}
+        directives = {}
+        for item in files.resolution.entries:
+            entries.setdefault((item.pkg.name, item.group), []).append(item)
+        for item in files.resolution.directives["libs"]:
+            directives.setdefault((item.pkg, item.group), []).append(item)
+
+        def render_path(item):
+            return _format_path(root, resolved_root, input_path(item, root, local=files.local),
+                                base_rel, outside=item.pkg.external)
+
+        def render_directive(kind, item):
+            if kind == "defines":
+                return _quote_token(f"+define+{item.value}")
+            if kind == "incdirs":
+                return f"+incdir+{render_path(item.path)}"
+            return f"-v {render_path(item.path)}" if item.path else item.value
+
+        global_directives = [
+            render_directive(kind, item)
+            for kind in ("defines", "incdirs") for item in files.resolution.directives[kind]
+            if item.pkg is not None
+        ]
+        merged = [*globals_, *global_directives]
+        per_group = {group: list(merged) for group in GROUPS}
+        for source in files.resolution.sources:
+            name = source.pkg.name
+            shared = [render_directive("libs", item) for item in directives.get((name, "-"), ())]
+            merged.extend(shared)
+            for group in GROUPS:
+                lines = [render_directive("libs", item)
+                         for item in directives.get((name, group), ())]
+                lines.extend(render_path(item) for item in entries.get((name, group), ()))
+                merged.extend(lines)
+                per_group[group].extend([*shared, *lines])
+        return _dedupe_directives(merged), {
+            group: _dedupe_directives(lines) for group, lines in per_group.items()
+        }
     outside_map = {entry.path: entry.outside_root for entry in files.entries}
     global_lines: list[str] = []
     for define in extra_defines:
@@ -163,6 +211,8 @@ def write_filelists(
     """Write ``filelist.f`` and ``filelist.<group>.f`` into each build dir and ``.solouvm/gen``."""
     _ = plan  # retained in signature per architecture/task-13 API
     root_path = Path(os.path.normpath(Path(root).absolute()))
+    if config is not None and not isinstance(files, PkgFileList):
+        files = package_files(config, files)
     resolved_root = root_path.resolve()
     written: list[str] = []
 

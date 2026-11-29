@@ -14,6 +14,7 @@ from solouvm.gen.makefile import (
     render_root_makefile,
     render_run_mk,
 )
+from solouvm.gen.pkg import managed_sync_files, package_files
 from solouvm.gen.scripts import LAUNCH_SH, RUN_JOB_SH, render_launch, render_run_job
 from solouvm.gen.shell import make_escape, relpath, sh_quote
 from solouvm.packages import package_sync_files
@@ -59,9 +60,11 @@ def write_generated_project_files(
     provider_setup: str | None = None,
     transport_host: str | None = None,
     version: str = "0.1.0",
+    b_root: str | None = None,
 ) -> list[str]:
     """Write all generated B-side files and return sorted root-relative push manifest paths."""
     root = Path(config.root)
+    files = package_files(config, files)
     keys = dict(plan.builds if build_keys is None else build_keys)
     manifest: list[str] = []
 
@@ -107,9 +110,11 @@ def write_generated_project_files(
         backend=backend,
         version=version,
         provider_setup=provider_setup,
+        b_root=b_root,
     )
     _write_text(root / run_mk_rel, run_mk_text)
     manifest.append(run_mk_rel)
     manifest.extend(package_sync_files(root, config))
+    manifest.extend(managed_sync_files(files, root))
 
     return sorted(set(manifest))

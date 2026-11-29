@@ -184,6 +184,7 @@ smoke__1        smoke   1     default                ready
 
 - A：Python 版本、配置能否加载、生效包目录是否就绪、`make` 是否可用；
 - 当前 provider 的 B：ssh 连通性、远端目录可写、`make` / `bash` 存在、超时实现（`timeout` / `gtimeout` / 内置）、仿真器在 PATH 中、`setup` 片段能执行；
+- 统一包：每个生效的外部包在 B 端有一条 `external_pkg:<名称>` 检查，要求 `b_path` 目录可读且可进入。A 端镜像必须可读；
 - fast compile：slang 是否可用及版本；
 - LSF：`bsub` / `bjobs` / `bkill` 是否可用，队列是否存在。
 

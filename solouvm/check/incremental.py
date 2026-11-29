@@ -10,7 +10,7 @@ import re
 import subprocess
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -28,6 +28,15 @@ from solouvm.check.slang import (
     resolve_in_root,
 )
 from solouvm.errors import ConfigError, InfraError
+from solouvm.gen.filelist import _build_lines
+from solouvm.gen.pkg import (
+    PkgFileList,
+    check_external_packages,
+    input_path,
+    managed_sync_files,
+    package_files,
+    package_options,
+)
 from solouvm.gen.shell import check_no_newlines
 from solouvm.packages import package_sync_files
 from solouvm.paths import check_path
@@ -155,6 +164,8 @@ def compute_options_hash(
     files: FileList,
     backend: Backend,
     provider: Provider,
+    *,
+    execution_root: str | None = None,
 ) -> str:
     """Compute SHA-1 hash of RTL compile options and RTL filelist structure."""
     default_build = config.builds.get("default")
@@ -175,6 +186,16 @@ def compute_options_hash(
         "default_compile_opts": list(default_build.compile_opts) if default_build else [],
         "provider_setup": provider.setup,
     }
+    if isinstance(files, PkgFileList):
+        assert files.resolution is not None
+        payload.update(
+            pkg_options=package_options(files),
+            pkg_libs=[(item.path.pkg.name, item.path.pkg_path, _sha1_file(item.path.path))
+                      for item in files.resolution.directives["libs"] if item.path],
+            pkg_external=[(source.pkg.name, str(source.pkg.b_path))
+                          for source in files.resolution.sources if source.pkg.external],
+            execution_root=execution_root,
+        )
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
@@ -212,6 +233,13 @@ def _resolve_local_file(root: Path, raw: str) -> Path | None:
         return None
     candidate = Path(raw) if os.path.isabs(raw) else root / raw
     return candidate if candidate.is_file() else None
+
+
+def _rtl_inputs(files: FileList) -> list[str]:
+    paths = list(files.groups.get("rtl", []))
+    if isinstance(files, PkgFileList):
+        paths.extend(lib[3:] for lib in files.libs.get("rtl", []) if lib.startswith("-v "))
+    return paths
 
 
 def _normalize_key(root: Path, resolved_root: Path, path: Path) -> str:
@@ -372,12 +400,16 @@ def plan_rtl_incremental(
     files: FileList,
     backend: Backend,
     provider: Provider,
+    *,
+    execution_root: str | None = None,
 ) -> IncrementalPlan:
     """Compute RTL files needing recompilation and the next ``fast_state.json`` snapshot."""
     root = Path(os.path.normpath(Path(config.root).absolute()))
+    files = package_files(config, files, local=True)
     resolved_root = root.resolve()
-    rtl_files = list(files.groups.get("rtl", []))
-    options_hash = compute_options_hash(config, files, backend, provider)
+    rtl_files = _rtl_inputs(files)
+    options_hash = compute_options_hash(config, files, backend, provider,
+                                        execution_root=execution_root)
     state_path = root / check_path(config.active_simulator) / "fast_state.json"
     prev_state = read_fast_state(state_path)
 
@@ -591,6 +623,22 @@ def _write_incremental_dotf(
     check_dir.mkdir(parents=True, exist_ok=True)
 
     default_build = config.builds.get("default")
+    if isinstance(files, PkgFileList):
+        resolution = files.resolution
+        assert resolution is not None
+        selected = set(files_to_compile)
+        entries = [item for item in resolution.entries if item.group == "rtl"
+                   and input_path(item, root, local=True) in selected]
+        view = replace(files, resolution=replace(resolution, entries=entries))
+        _, groups = _build_lines(
+            root=root, resolved_root=resolved_root, files=view, base_rel=check_rel,
+            extra_defines=[*config.defines, *(default_build.defines if default_build else [])],
+            extra_incdirs=[*config.incdirs, *(default_build.incdirs if default_build else [])],
+        )
+        dotf_path = check_dir / "filelist.rtl.inc.f"
+        dotf_path.write_text("".join(f"{line}\n" for line in groups["rtl"]), encoding="utf-8")
+        return dotf_path
+
     outside_map = {entry.path: entry.outside_root for entry in files.entries}
     raw_lines: list[str] = []
     for define in [
@@ -659,7 +707,8 @@ def run_incremental_rtl(
             ],
         )
 
-    rtl_files = files.groups.get("rtl", [])
+    files = package_files(config, files, local=True)
+    rtl_files = _rtl_inputs(files)
     if not rtl_files:
         return IncrementalResult(
             ok=True,
@@ -668,7 +717,16 @@ def run_incremental_rtl(
         )
 
     root = Path(os.path.normpath(Path(config.root).absolute()))
-    plan = plan_rtl_incremental(config, files, backend, provider)
+    execution_root = None
+    if isinstance(files, PkgFileList):
+        if where == "local":
+            execution_root = f"local:{root.resolve()}"
+        else:
+            from solouvm.pipeline import _b_root
+
+            execution_root = f"remote:{getattr(provider.transport, 'host', '')}:{_b_root(config, provider)}"
+            check_external_packages(files, provider)
+    plan = plan_rtl_incremental(config, files, backend, provider, execution_root=execution_root)
     warnings: list[str] = []
     if plan.full_fallback and plan.fallback_reason:
         warnings.append(f"incremental RTL fallback to full compile: {plan.fallback_reason}")
@@ -685,13 +743,13 @@ def run_incremental_rtl(
 
     dotf_path = _write_incremental_dotf(
         config=config,
-        files=files,
+        files=package_files(config, files, local=where == "local"),
         files_to_compile=plan.files_to_compile,
         expand_local=(where == "local"),
     )
     script_files = ensure_check_scripts(root, backend)
     default_build = config.builds.get("default")
-    extra_opts = list(default_build.compile_opts) if default_build else []
+    extra_opts = [*package_options(files), *(default_build.compile_opts if default_build else [])]
     if backend.family == "vcs":
         cmd_tokens = ["vlogan", "-full64", "-sverilog", *extra_opts, "-f", "filelist.rtl.inc.f"]
     else:
@@ -713,6 +771,7 @@ def run_incremental_rtl(
             *script_files,
             dotf_path.relative_to(root).as_posix(),
             *package_sync_files(root, config),
+            *managed_sync_files(files, root),
         }
     )
     rc, log_text, duration_s = run_check_job(

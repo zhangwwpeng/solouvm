@@ -1139,23 +1139,39 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     )
 
     vr = validate_project(root, config=config)
+    config_detail = f"{len(vr.errors)} errors, {len(vr.warnings)} warnings"
+    config_hint = None if vr.ok else "run 'solouvm validate' for details"
+    if config.pkgs is not None and vr.errors:
+        issue = vr.errors[0]
+        config_detail = f"{config_detail}: {issue.message}"
+        config_hint = issue.hint or config_hint
     checks.append(
         DoctorCheck(
             name="config",
             location="A",
             ok=vr.ok,
-            detail=f"{len(vr.errors)} errors, {len(vr.warnings)} warnings",
-            hint=None if vr.ok else "run 'solouvm validate' for details",
+            detail=config_detail,
+            hint=config_hint,
         )
     )
-    missing = missing_package_dirs(config)
+    selected_pkgs = [] if config.pkgs is None else [
+        config.pkgs[selection.name] for selection in config.pkg_use
+    ]
+    if config.pkgs is None:
+        missing = missing_package_dirs(config)
+        package_count = len(config.packages)
+        package_hint = f"run 'solouvm pkg sync --sim {config.active_simulator}'" if missing else None
+    else:
+        missing = [pkg.name for pkg in selected_pkgs if not pkg.root.is_dir()]
+        package_count = len(selected_pkgs)
+        package_hint = "prepare the selected pkg directories on A" if missing else None
     checks.append(
         DoctorCheck(
             name="package_dirs",
             location="A",
             ok=not missing,
-            detail=f"missing: {', '.join(missing)}" if missing else f"{len(config.packages)} ready",
-            hint=f"run 'solouvm pkg sync --sim {config.active_simulator}'" if missing else None,
+            detail=f"missing: {', '.join(missing)}" if missing else f"{package_count} ready",
+            hint=package_hint,
         )
     )
 
@@ -1212,9 +1228,9 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     )
 
     # B-side checks via provider transport
-    def _b_exec(script: str) -> tuple[int, str]:
+    def _b_exec(script: str, *, cwd: str = ".") -> tuple[int, str]:
         try:
-            rc, out = provider.transport.exec_output(["bash", "-c", script], cwd=".", check=False)
+            rc, out = provider.transport.exec_output(["bash", "-c", script], cwd=cwd, check=False)
         except Exception as exc:
             return 255, str(exc)
         return rc, out.strip()
@@ -1233,6 +1249,20 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
         if rc != 0:
             all_ok = all(c.ok for c in checks if c.required)
             return checks, all_ok
+
+    for pkg in selected_pkgs:
+        if not pkg.external:
+            continue
+        path = sh_quote(str(pkg.b_path), field=f"pkgs.{pkg.name}.b_path")
+        rc, out = _b_exec(f"test -d {path} && test -r {path} && test -x {path}", cwd="/")
+        detail = f"b_path {pkg.b_path} is readable" if rc == 0 else f"b_path {pkg.b_path} is unreadable"
+        checks.append(DoctorCheck(
+            name=f"external_pkg:{pkg.name}",
+            location="B",
+            ok=rc == 0,
+            detail=f"{detail}: {out}" if out and rc else detail,
+            hint=None if rc == 0 else "mount the pkg on B or configure a readable b_path",
+        ))
 
     rc, out = _b_exec("test -w . && command -v bash && command -v make")
     checks.append(

@@ -23,6 +23,7 @@ from solouvm.config import Config, find_config, load_config
 from solouvm.cov import cov_merge, cov_report
 from solouvm.errors import ConfigError, RecordError, RunActiveError, SolouvmError
 from solouvm.explain import explain, explain_data
+from solouvm.gen.pkg import package_files
 from solouvm.history import (
     case_durations,
     case_history,
@@ -527,7 +528,7 @@ def _cmd_uvm_diff(args: argparse.Namespace) -> int:
 
 def _cmd_lint_style(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
-    flist = collect_project_files(config)
+    flist = package_files(config, local=True) if config.pkgs is not None else collect_project_files(config)
     issues = lint_style(config.root, files=flist)
     has_err = any(i.severity == "error" for i in issues)
     code = 1 if issues else 0
@@ -585,8 +586,9 @@ def _plan_for_exec(config: Config, provider: Provider, args: argparse.Namespace)
 def _collect_execution_files(args: argparse.Namespace, *, auto_fetch: bool = True):
     config, provider = _load_ctx(args)
     files = collect_project_files(config, auto_fetch=auto_fetch)
-    config = config.refresh_package_commits()
-    args.project_config = config
+    if config.pkgs is None:
+        config = config.refresh_package_commits()
+        args.project_config = config
     return config, provider, files
 
 

@@ -7,6 +7,7 @@ import shlex
 from typing import TYPE_CHECKING
 
 from solouvm.errors import ConfigError
+from solouvm.gen.pkg import external_packages, package_files, package_options
 from solouvm.gen.shell import check_no_newlines, make_escape, relpath, sh_quote
 from solouvm.units import parse_duration
 
@@ -191,6 +192,9 @@ def _render_build_recipe(
     provider_setup: str,
     run_id: str,
     lsf_mode: bool = False,
+    pkg_options: tuple[str, ...] = (),
+    b_root: str | None = None,
+    external_paths: tuple[str, ...] = (),
 ) -> list[str]:
     build_cfg = config.builds[mode]
     ctx = _build_placeholders(
@@ -208,7 +212,7 @@ def _render_build_recipe(
                 where=f"backend {backend.name!r} cov_build",
             )
         )
-    cmd_tokens.extend(build_cfg.compile_opts)
+    cmd_tokens.extend([*pkg_options, *build_cfg.compile_opts])
     if not cmd_tokens:
         raise ConfigError(f"build command for mode {mode!r} is empty", code="CFG_INVALID")
     cmd_tokens = _wrap_shell_tokens(cmd_tokens, field=f"build[{mode!r}] cmd", append_args=False)
@@ -234,17 +238,23 @@ def _render_build_recipe(
     ]
     if provider_setup:
         job_args.extend(["--setup", make_escape(provider_setup, field="provider.setup")])
+    target = f"$(B_{mode})/.ok:"
+    if b_root is not None:
+        job_args.extend(["--b-root", make_escape(b_root, field="B project root")])
+        target += f" $(REBUILD_{mode})"
+    for path in external_paths:
+        job_args.extend(["--external-pkg", make_escape(path, field="b_path")])
     escaped_cmd = [make_escape(tok, field=f"build[{mode!r}] cmd") for tok in cmd_tokens]
     _ = run_id  # already passed via $(RUN_ID)
     if lsf_mode:
         full_inner = f"{' '.join(job_args)} -- {' '.join(escaped_cmd)}"
         return [
-            f"$(B_{mode})/.ok:",
+            target,
             f"\t$(SUBMIT) {_lsf_quote_cmd(full_inner)}",
         ]
     runner_args = ["$(SUBMIT)", *job_args]
     return [
-        f"$(B_{mode})/.ok:",
+        target,
         f"\t{' '.join(runner_args)} \\",
         f"\t    -- {' '.join(escaped_cmd)}",
     ]
@@ -421,9 +431,14 @@ def render_run_mk(
     backend: Backend,
     version: str = "0.1.0",
     provider_setup: str | None = None,
+    b_root: str | None = None,
 ) -> str:
     """Render the self-contained per-run ``run.mk`` deterministically (N-11)."""
-    _ = files  # kept in signature for caller symmetry
+    files = package_files(config, files)
+    pkg_options = tuple(package_options(files))
+    external_paths = tuple(path for _, path in external_packages(files))
+    if config.pkgs is not None and b_root is None:
+        raise ConfigError("unified package generation requires the canonical B project root")
     check_no_newlines(version, field="version")
     check_no_newlines(plan.run_id, field="plan.run_id")
     check_no_newlines(config.top, field="top")
@@ -483,6 +498,19 @@ def render_run_mk(
         lines.append("")
 
     phony_targets = ["build", *(f"build/{m}" for m in modes), "regress", "clean"]
+    if b_root is not None:
+        lines.extend(["define B_ROOT_ARG", make_escape(b_root, field="B project root"), "endef"])
+        for mode in modes:
+            force = f"verify-b-root/{mode}"
+            phony_targets.append(force)
+            directory = f"$(B_{mode})"
+            lines.append(
+                f"REBUILD_{mode} := $(shell "
+                f'if test -f "{directory}/.ok" && test -r "{directory}/.b-root" '
+                f'&& test "$$(pwd -P)" = $(B_ROOT_ARG) '
+                f'&& test "$$(cat "{directory}/.b-root")" = $(B_ROOT_ARG); '
+                f"then :; else printf '%s' {force}; fi)"
+            )
     phony_targets.extend(f"run/{job.job_id}" for job in plan.jobs)
     lines.append(f".PHONY: {' '.join(phony_targets)}")
     lines.append("")
@@ -504,6 +532,9 @@ def render_run_mk(
                 provider_setup=provider_setup,
                 run_id=plan.run_id,
                 lsf_mode=lsf_mode,
+                pkg_options=pkg_options,
+                b_root=b_root,
+                external_paths=external_paths,
             )
         )
         lines.append("")

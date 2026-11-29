@@ -27,6 +27,7 @@ from solouvm.gen import (
     render_run_job,
     write_generated_project_files,
 )
+from solouvm.gen.pkg import PkgFileList, check_external_packages, managed_sync_files, package_files
 from solouvm.history import (
     capture_env,
     controller_is_active,
@@ -45,7 +46,7 @@ from solouvm.judge import judge_completed_attempt, judge_exit_code, judge_run, w
 from solouvm.judge.facts import FactsError, parse_facts
 from solouvm.model import Bug, Case, Facts, Job, Plan, Result
 from solouvm.packages import collect_project_files, package_snapshot, package_sync_files
-from solouvm.paths import build_path
+from solouvm.paths import build_path, root_build_key
 from solouvm.plan import check_plan_packages, enforce_job_limit, read_plan, write_plan
 from solouvm.providers import get_provider
 from solouvm.providers.sync_rsync import RsyncSync
@@ -82,6 +83,89 @@ def _backend_for(config: Config) -> Backend:
     return config.profile.backend
 
 
+def _execution_files(config: Config, files: FileList | None, *, dry_run: bool) -> FileList:
+    if files is None and config.pkgs is None:
+        return collect_project_files(config, auto_fetch=not dry_run)
+    return package_files(config, files)
+
+
+def _b_root(config: Config, provider: Provider) -> str:
+    transport = provider.transport
+    if isinstance(transport, LocalTransport):
+        return str(Path(transport.root or config.root).resolve())
+    workdir = getattr(transport, "workdir", None)
+    if workdir:
+        rc, text = transport.exec_output(
+            ["sh", "-c", '''
+path=$1
+case "$path" in /*) ;; *) path="$HOME/$path";; esac
+tail=
+while [ ! -d "$path" ]; do
+    [ ! -e "$path" ] && [ ! -L "$path" ] || exit 1
+    tail="/${path##*/}$tail"
+    path=${path%/*}
+    path=${path:-/}
+done
+cd "$path" || exit 1
+root=$(pwd -P) || exit 1
+path="${root%/}$tail"
+printf '%s\\n' "${path:-/}"
+''', "solouvm", workdir],
+            cwd="/", check=False,
+        )
+        text = text.rstrip("\n")
+    else:
+        rc, text = transport.exec_output(["pwd", "-P"], check=False)
+        text = text.rstrip("\n")
+    if rc or not text.startswith("/") or "\n" in text:
+        raise InfraError("could not determine the B project root", code="PROVIDER_FAILED")
+    return text
+
+
+def _tool_abi(provider: Provider, files: FileList) -> str | None:
+    if not isinstance(files, PkgFileList):
+        return None
+    rc, text = provider.transport.exec_output(["uname", "-sm"], cwd="/", check=False)
+    if rc or not text.strip():
+        raise InfraError("could not determine the B tool ABI", code="PROVIDER_FAILED")
+    return text.strip()
+
+
+def _build_ready(config: Config, provider: Provider, rel_dir: str) -> bool:
+    transport = provider.transport
+    if not transport.exists(f"{rel_dir}/.ok"):
+        return False
+    if config.pkgs is None:
+        return True
+    stamp = f"{rel_dir}/.b-root"
+    return transport.exists(stamp) and (
+        list(transport.read_lines(stamp)) == [(1, _b_root(config, provider))]
+    )
+
+
+def _pkg_build_keys(
+    config: Config, provider: Provider, plan: Plan, keys: dict[str, str], b_root: str,
+) -> dict[str, str]:
+    transport = provider.transport
+    result = {}
+    for mode, key in keys.items():
+        base = root_build_key(key, b_root)
+        candidate = base
+        attempt = 0
+        while True:
+            rel_dir = build_path(mode, plan.simulator or config.active_simulator, candidate)
+            stamp = f"{rel_dir}/.b-root"
+            if transport.exists(stamp):
+                if list(transport.read_lines(stamp)) == [(1, b_root)]:
+                    break
+            elif not transport.exists(f"{rel_dir}/.ok"):
+                break
+            attempt += 1
+            candidate = f"{base}-{attempt}"
+        result[mode] = candidate
+    return result
+
+
 def _refresh_run_options(config: Config, plan: Plan) -> Config:
     refreshed = config.refresh_package_commits()
     before = config.run.opts
@@ -113,6 +197,7 @@ def _preview_gen(
 ) -> list[str]:
     """Compute build keys and expected push manifest in memory without writing files."""
     root = Path(config.root)
+    files = package_files(config, files)
     backend = _backend_for(config)
     check_plan_packages(config, plan)
     plan.packages = list(config.packages)
@@ -137,10 +222,13 @@ def _preview_gen(
         provider=provider.name,
         provider_setup=provider.setup,
         save_cache=False,
+        tool_abi=_tool_abi(provider, files),
     )
     build_keys = dict(bk.keys)
     if rebuild:
         build_keys = _apply_rebuild_salt(build_keys, run_id=plan.run_id, modes=used_modes)
+    if isinstance(files, PkgFileList):
+        build_keys = _pkg_build_keys(config, provider, plan, build_keys, _b_root(config, provider))
     plan.builds = build_keys
 
     group_files = ("filelist.f", "filelist.rtl.f", "filelist.tb.f", "filelist.top.f")
@@ -155,6 +243,7 @@ def _preview_gen(
     for mode, key in sorted(build_keys.items()):
         manifest.extend(f"{build_path(mode, plan.simulator or backend.name, key)}/{gf}" for gf in group_files)
     manifest.extend(package_sync_files(root, config))
+    manifest.extend(managed_sync_files(files, root))
     return sorted(set(manifest))
 
 
@@ -251,7 +340,7 @@ def gen(
     *,
     config: Config,
     plan: Plan,
-    files: FileList,
+    files: FileList | None = None,
     provider: Provider | None = None,
     sim_version: str | None = None,
     rebuild: bool = False,
@@ -263,6 +352,7 @@ def gen(
 ) -> dict[str, object]:
     """Generate build keys, filelists, scripts, ``run.mk``, ``plan.json`` and ``env.json``."""
     root = Path(config.root)
+    files = package_files(config, files)
     rpath = run_dir(root, plan.run_id)
     eff_provider = provider or get_provider(config, plan.provider)
 
@@ -332,10 +422,15 @@ def gen(
             provider=eff_provider.name,
             provider_setup=eff_provider.setup,
             packages_snapshot=packages,
+            tool_abi=_tool_abi(eff_provider, files),
         )
         build_keys = dict(bk.keys)
         if rebuild:
             build_keys = _apply_rebuild_salt(build_keys, run_id=plan.run_id, modes=used_modes)
+        b_root = None
+        if isinstance(files, PkgFileList):
+            b_root = _b_root(config, eff_provider)
+            build_keys = _pkg_build_keys(config, eff_provider, plan, build_keys, b_root)
         plan.builds = build_keys
 
         for mode, reasons in bk.non_reusable.items():
@@ -351,6 +446,7 @@ def gen(
             version=solouvm_version,
             provider_setup=eff_provider.setup,
             transport_host=getattr(eff_provider.transport, "host", None),
+            b_root=b_root,
         )
 
         write_plan(rpath / "plan.json", plan)
@@ -473,7 +569,7 @@ def _check_build_outputs(
         if not key:
             continue
         rel_dir = build_path(mode, plan.simulator, key)
-        if provider.transport.exists(f"{rel_dir}/.ok"):
+        if _build_ready(config, provider, rel_dir):
             continue
         log_rel = f"{rel_dir}/build.log"
         log_text = _read_remote_or_local(provider, log_rel)
@@ -495,13 +591,14 @@ def _check_sync_inputs(config: Config, provider: Provider, files: FileList) -> N
         return
     root = Path(config.root).resolve()
     paths = [
-        *(entry.path for entry in files.entries),
-        *(path for group in files.incdirs.values() for path in group),
-        *(lib[3:] for group in files.libs.values() for lib in group
-          if lib.startswith(("-v ", "-y "))),
         *config.incdirs,
         *(path for build in config.builds.values() for path in build.incdirs),
     ]
+    if not isinstance(files, PkgFileList):
+        paths.extend(entry.path for entry in files.entries)
+        paths.extend(path for group in files.incdirs.values() for path in group)
+        paths.extend(lib[3:] for group in files.libs.values() for lib in group
+                     if lib.startswith(("-v ", "-y ")))
     for path in paths:
         if "$" in path or not (root / path).resolve().is_relative_to(root):
             raise ConfigError(
@@ -514,7 +611,8 @@ def _check_sync_inputs(config: Config, provider: Provider, files: FileList) -> N
 def _push_generated(
     config: Config, provider: Provider, manifest: Sequence[str], files: FileList
 ) -> None:
-    if isinstance(provider.sync, RsyncSync):
+    check_external_packages(files, provider)
+    if isinstance(provider.sync, RsyncSync) and not isinstance(files, PkgFileList):
         _check_sync_inputs(config, provider, files)
         root = Path(config.root).absolute()
         source_paths = []
@@ -551,6 +649,8 @@ def _gen_manifest(
                 manifest.append(rel)
     if config is not None:
         manifest.extend(package_sync_files(root, config))
+        if config.pkgs is not None:
+            manifest.extend(managed_sync_files(package_files(config), root))
     return sorted(set(manifest))
 
 
@@ -666,7 +766,7 @@ class _BuildMonitor:
         for mode in ordered_modes:
             key = plan.builds[mode]
             rel_dir = build_path(mode, self._plan.simulator, key)
-            if self._transport.exists(f"{rel_dir}/.ok"):
+            if _build_ready(config, provider, rel_dir):
                 self.pre_cached.append((mode, key))
             else:
                 self.active_modes.append((mode, key))
@@ -1097,9 +1197,7 @@ def build(
     selected_modes = list(modes) if modes else sorted(plan.builds or {j.build for j in plan.jobs})
     if rebuild and _skip_gen:
         _skip_gen = False
-    eff_files = (
-        files if files is not None else collect_project_files(config, auto_fetch=not dry_run)
-    )
+    eff_files = _execution_files(config, files, dry_run=dry_run)
     if files is None:
         config = _refresh_run_options(config, plan)
     _check_sync_inputs(config, provider, eff_files)
@@ -1923,6 +2021,7 @@ def run_regression(
     on_progress: Callable[[dict[str, object]], None] | None = None,
 ) -> tuple[list[Result], dict[str, object] | None, int]:
     """Execute full ``gen -> push -> build -> run -> retry -> wave -> judge -> report``."""
+    files = package_files(config, files)
     eff_max_fail = max_fail if max_fail is not None else config.regress.max_fail
     if eff_max_fail is not None and eff_max_fail <= 0:
         raise ConfigError(
@@ -2117,7 +2216,7 @@ def run_regression(
                 for mode in mon_modes:
                     key = plan.builds.get(mode)
                     ok_modes[mode] = bool(
-                        key and provider.transport.exists(f"{build_path(mode, plan.simulator, key)}/.ok")
+                        key and _build_ready(config, provider, build_path(mode, plan.simulator, key))
                     )
                 hooks.run_hook(
                     phase="post",
@@ -2342,9 +2441,7 @@ def run(
     verbose: int = 0,
 ) -> int:
     """Execute ``solouvm run`` and return its exit code (0/1/2/130)."""
-    eff_files = (
-        files if files is not None else collect_project_files(config, auto_fetch=not dry_run)
-    )
+    eff_files = _execution_files(config, files, dry_run=dry_run)
     if files is None:
         config = _refresh_run_options(config, plan)
     _, _, exit_code = run_regression(
@@ -2565,7 +2662,7 @@ def rerun(
     new_run_id = make_run_id(root, reserve=not dry_run)
     try:
         if note_ref is not None:
-            files = collect_project_files(config, auto_fetch=not dry_run)
+            files = _execution_files(config, None, dry_run=dry_run)
             config = config.refresh_package_commits()
             new_plan = _build_rerun_note_plan(
                 config=config,
@@ -2583,7 +2680,7 @@ def rerun(
                 statuses=statuses,
             )
             enforce_job_limit(config, len(new_plan.jobs), force=force)
-            files = collect_project_files(config, auto_fetch=not dry_run)
+            files = _execution_files(config, None, dry_run=dry_run)
             config = config.refresh_package_commits()
         new_plan.simulator = config.active_simulator
         new_plan.sim_builtin = config.profile.builtin

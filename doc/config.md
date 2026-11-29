@@ -188,7 +188,7 @@ case 可以用 `Case(checks={...})` 覆盖其中任意键（T-05）；`waivers` 
 
 ### `pkgs` 与 `use`
 
-`files` 和 `validate` 可用以下写法预览统一包模型。
+`files`、`validate`、`gen`、`build`、`run`、`regress` 和 `check` 使用以下统一包配置。
 
 ```python
 from solouvm import use
@@ -210,7 +210,7 @@ CFG = {
 
 显式 `pkgs` 的生效包由 `use` 决定。仿真器条目中的 `use` 整份替换全局列表。`DEPENDS` 要求被依赖的包排在前面，当前可排入的包按 `priority`、`use` 索引排序。优先级依次取 `use(priority=...)`、包声明值、默认 100。目录包在 `filelist.py` 声明 `PRIORITY`、`DEPENDS`、`LIB`，还可声明 `INCDIRS`、`DEFINES`、`OPTIONS`。`dotf` 包在声明中使用 `priority`、`depends`、`lib`。`use(opts=...)` 为预留字段，预编译库请求会报错。
 
-新模型的清单只接受包内相对路径。`-f` 从包根解释清单内容，`-F` 从清单所在目录解释，`-v` 可引用单文件。绝对路径、变量、`~`、越界和 `-y` 会报错。父包的 glob 自动排除子包文件，显式引用子包文件会报错。`packages`、`rootdirs` 和 `filelist_dirs` 项目仍可使用现有入口。新模型的构建执行接入后续阶段。
+新模型的清单只接受包内相对路径。`-f` 从包根解释清单内容，`-F` 从清单所在目录解释，`-v` 可引用单文件。绝对路径、变量、`~`、越界和 `-y` 会报错。父包的 glob 自动排除子包文件，显式引用子包文件会报错。`packages`、`rootdirs` 和 `filelist_dirs` 项目仍可使用现有入口。`doctor` 检查生效的外部包在 B 端的 `b_path`。
 
 ### 2.7 `simulators`
 
@@ -453,6 +453,8 @@ FILES = {
 ### 4.3 函数形式
 
 需要动态计算时，定义 `files()` 返回同样结构的值。
+
+统一包在 A 端读取和计算输入指纹。外部包的 `b_path` 指向 B 端可读目录，B 端检查存在性和可读性。A 端镜像与 B 端的内容差异目前不检测。受管 Git 包通过显式清单同步，项目内其余包由源树同步。
 
 ### 4.4 包优先级与依赖声明（`PRIORITY` / `DEPENDS`）
 
