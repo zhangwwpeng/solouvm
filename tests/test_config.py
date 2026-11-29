@@ -52,56 +52,38 @@ def raises(code: str, func, *args, **kwargs) -> ConfigError:
 @pytest.mark.parametrize(
     ("extra", "message"),
     [
-        ('CFG["rootdirs"] = []', "rootdirs"),
-        ('CFG["rootdirs"] = {"bad-name": "rtl"}', "rootdirs name"),
-        ('CFG["rootdirs"] = {"rtl": {"priority": 1}}', "rootdirs.rtl.path"),
-        ('CFG["rootdirs"] = {"rtl": {"path": "rtl", "priority": True}}', "rootdirs.rtl.priority"),
-        ('CFG["rootdirs"] = {"rtl": "$RTL"}', "literal directory path"),
-        ('CFG["rootdirs"] = {"rtl": "../rtl"}', "outside project root"),
-        ('CFG["rootdirs"] = {"rtl": "rtl"}; CFG["filelist_dirs"] = ["rtl"]', "mutually exclusive"),
-        ('CFG["rootdirs"] = {"rtl": "rtl"}; CFG["packages"] = {"rtl": {"path": "pkg"}}', "conflicts"),
+        ('CFG["rootdirs"] = {}', "rootdirs"),
+        ('CFG["filelist_dirs"] = []', "filelist_dirs"),
+        ('CFG["packages"] = None', "packages"),
+        ('CFG["simulators"][0]["packages"] = {}', "simulators[0].packages"),
     ],
 )
-def test_rootdirs_invalid_config(project: Path, extra: str, message: str) -> None:
-    conf(project, MINIMAL + extra + "\n")
+@pytest.mark.parametrize("in_local", [False, True])
+def test_removed_pkg_keys(project: Path, extra: str, message: str, in_local: bool) -> None:
+    if in_local and extra.startswith('CFG["simulators"]'):
+        extra = 'CFG["simulators"] = [{"name": "fake", "packages": {}}]'
+    target = project / ("solouvm.local.py" if in_local else "solouvm.conf.py")
+    write(target, ("LOCAL = {}\n" + extra.replace("CFG", "LOCAL") if in_local else MINIMAL + extra) + "\n")
     error = raises("CFG_INVALID", load_config, project)
     assert message in error.message
+    assert error.file == str(target)
+    assert error.hint.count(" → ") >= 4
+    assert 'use("rtl")' in error.hint
 
 
-def test_rootdirs_absolute_and_symlink_paths(project: Path, tmp_path: Path) -> None:
-    assert load_config(project).rootdirs == {}
-    inside = project / "rtl"
-    conf(project, MINIMAL + f'CFG["rootdirs"] = {{"rtl": {str(inside)!r}}}\n')
-    assert load_config(project).rootdirs["rtl"].path == str(inside)
-    outside = tmp_path / "external"
-    outside.mkdir()
-    inside.symlink_to(outside, target_is_directory=True)
-    error = raises("CFG_INVALID", load_config, project)
-    assert "outside project root" in error.message
-    assert "inside the project" in error.hint
-
-
-def test_rootdirs_local_merges_shorthand_and_mapping_by_name(project: Path) -> None:
-    conf(
-        project,
-        MINIMAL + 'CFG["rootdirs"] = {"rtl": "rtl", "dv": {"path": "dv", "priority": 20}}\n',
-    )
-    write(
-        project / "solouvm.local.py",
-        'LOCAL = {"rootdirs": {"dv": "local/dv", "rtl": {"priority": 5}, "extras": "extras"}}\n',
-    )
-    config = load_config(project)
-    assert list(config.rootdirs) == ["rtl", "dv", "extras"]
-    assert [(item.path, item.priority) for item in config.rootdirs.values()] == [
-        ("rtl", 5), ("local/dv", 20), ("extras", None),
-    ]
-    assert config.sources["rootdirs.rtl.path"] == "conf"
-    assert config.sources["rootdirs.rtl.priority"] == "local"
-    assert config.sources["rootdirs.dv.path"] == "local"
-    assert config.sources["rootdirs.dv.priority"] == "conf"
-
-
-# ---------------------------------------------------------------- 查找
+def test_pkg_sources_merge_by_name(project: Path) -> None:
+    conf(project, MINIMAL + '''
+CFG["pkgs"] = {"vip": "example/vip", "rtl": {"path": "rtl", "kind": "rtl"}}
+CFG["use"] = [use("vip"), use("rtl")]
+''')
+    write(project / "solouvm.local.py", '''
+        LOCAL = {"pkgs": {"vip": {"ref": "stable"}, "rtl": {"dir": "new/rtl"}}}
+    ''')
+    config = load_config(project, materialize=False)
+    assert [selection.name for selection in config.pkg_use] == ["vip", "rtl"]
+    assert config.pkgs["vip"].ref == "stable"
+    assert config.pkgs["rtl"].root == (project / "new/rtl").resolve()
+    assert config.pkgs["rtl"].kind == "rtl"
 
 
 def test_find_config_walks_up(project: Path) -> None:
@@ -175,7 +157,7 @@ def test_defaults_match_doc_table() -> None:
     assert DEFAULTS["simulators"] == []
     assert DEFAULTS["default_simulator"] is None
     assert DEFAULTS["top"] is None
-    assert DEFAULTS["filelist_dirs"] == []
+    assert {"packages", "rootdirs", "filelist_dirs"}.isdisjoint(DEFAULTS)
 
 
 def test_configs_do_not_share_lists(project: Path) -> None:
@@ -387,14 +369,16 @@ def test_simulator_settings_merge_from_baseline(project: Path) -> None:
         CFG = {
             "top": "base_top", "default_simulator": "plain",
             "defines": ["COMMON"], "incdirs": ["common"],
-            "packages": {"vip": {"git": "example/vip", "ref": "stable"}, "util": "example/util"},
+            "pkgs": {"vip": {"git": "example/vip", "ref": "stable"}, "util": "example/util",
+                     "local_vip": {"path": "vip"}},
+            "use": [use("vip"), use("util")],
             "builds": {"default": {"compile_opts": ["-base"]}},
             "run": {"opts": ["+base"], "env": {"SHARED": "base", "KEEP": "yes"}},
             "checks": {"max_uvm_warning": 2, "waivers": [Waiver(id="BASE", reason="base")]},
             "simulators": [
                 {"name": "plain", "builtin": "fake"},
                 {
-                    "name": "custom", "builtin": "fake", "packages": ["vip", "util"],
+                    "name": "custom", "builtin": "fake", "use": [use("vip"), use("util")],
                     "top": "other_top", "defines": ["COMMON", "OTHER"],
                     "incdirs": ["common", "other"],
                     "builds": {"default": {"timeout": "30m"}, "extra": {"timeout": 80}},
@@ -405,15 +389,13 @@ def test_simulator_settings_merge_from_baseline(project: Path) -> None:
         }
     """)
     write(project / "solouvm.local.py", """
-        LOCAL = {"simulators": [{"name": "custom", "packages": {"vip": {"path": "./vip"}}}]}
+        LOCAL = {"simulators": [{"name": "custom", "use": [use("local_vip"), use("util")]}]}
     """)
-    plain = load_config(project)
+    plain = load_config(project, materialize=False).for_simulator("plain")
     custom = plain.for_simulator("custom")
     assert custom.active_simulator == "custom"
-    assert list(custom.packages) == ["vip", "util"]
-    assert custom.packages["vip"].path == "./vip"
-    assert custom.packages["vip"].git is None
-    assert custom.packages["vip"].ref is None
+    assert list(custom.packages) == ["local_vip", "util"]
+    assert custom.pkgs["local_vip"].root == (project / "vip").resolve()
     assert custom.top == "other_top"
     assert custom.defines == ["COMMON", "OTHER"]
     assert custom.incdirs == ["common", "other"]
@@ -434,10 +416,8 @@ def test_simulator_settings_merge_from_baseline(project: Path) -> None:
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
-        ({"packages": []}, ".packages"),
-        ({"packages": {}}, ".packages"),
-        ({"packages": ["unknown"]}, "unknown global package 'unknown'"),
-        ({"packages": {"vip": {"ref": "different"}}}, "git url/ref/subdir conflicts"),
+        ({"use": ["vip"]}, "expected use(...)"),
+        ({"use": {}}, "expected a list"),
         ({"top": ""}, ".top"),
         ({"builds": {"default": {"timeout": []}}}, ".builds.default.timeout"),
         ({"checks": {"max_uvm_warning": "2"}}, ".checks.max_uvm_warning"),
@@ -447,7 +427,6 @@ def test_simulator_settings_merge_from_baseline(project: Path) -> None:
 def test_simulator_settings_reject_invalid_overrides(project: Path, overrides: dict, message: str) -> None:
     cfg = {
         "top": "tb_top", "default_simulator": "plain",
-        "packages": {"vip": {"git": "example/vip", "ref": "stable"}},
         "simulators": [
             {"name": "plain", "builtin": "fake"},
             {"name": "custom", "builtin": "fake", **overrides},
@@ -477,6 +456,14 @@ def test_top_level_config_cannot_read_simulator(project: Path) -> None:
 
 
 def test_provider_precedence_is_recorded(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def probe_b(transport, argv, *, cwd, check):
+        if argv == ["uname", "-sm"]:
+            return 0, "Linux x86_64\n"
+        assert argv[-1] == transport.workdir
+        return 0, f"{transport.workdir}\n"
+
+    monkeypatch.setattr("solouvm.providers.transport_ssh.SshTransport.exec_output", probe_b)
+    monkeypatch.setattr("solouvm.providers.transport_ssh.SshTransport.exists", lambda *_: False)
     providers = {
         name: {"transport": {"kind": "ssh", "host": f"{name}-host", "workdir": "/tmp/work"}}
         for name in ("project", "entry", "local_override", "command")
@@ -709,20 +696,3 @@ def test_a_side_unset_var_errors(project: Path, monkeypatch: pytest.MonkeyPatch)
     err = raises("CFG_INVALID", load_config, project)
     assert "NOPE" in err.message
     assert "providers.farm.transport.host" in err.message
-
-
-def test_filelist_dirs_normalizes_relative_and_rejects_absolute(project: Path) -> None:
-    conf(
-        project,
-        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "filelist_dirs": ["./", "../rtl/", "extra/fl"]}\n',
-    )
-    cfg = load_config(project)
-    assert cfg.filelist_dirs == [".", "../rtl", "extra/fl"]
-
-    conf(project, 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "filelist_dirs": ["/abs/rtl"]}\n')
-    err = raises("CFG_INVALID", load_config, project)
-    assert "filelist_dirs" in err.message
-    assert "relative" in err.message
-
-    conf(project, 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "t", "filelist_dirs": [""]}\n')
-    raises("CFG_INVALID", load_config, project)

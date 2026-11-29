@@ -22,20 +22,11 @@ from solouvm.collect.cases import (
     _case_files,
     _load_file,
 )
-from solouvm.collect.files import GROUPS, PACKAGE_GROUPS
 from solouvm.collect.pkg import resolve_pkgs
 from solouvm.config.load import expand_env, load_config
 from solouvm.errors import ERROR_CODES, ConfigError, SolouvmError
 from solouvm.gen.shell import sh_quote
 from solouvm.model import validate_records
-from solouvm.packages import (
-    ResolvedPackage,
-    collect_from_resolved,
-    iter_project_dependency_errors,
-    load_configured_filelists,
-    missing_package_dirs,
-    resolve_packages,
-)
 from solouvm.uvmgen.pkgfiles import find_svh_inconsistencies
 
 if TYPE_CHECKING:
@@ -58,7 +49,6 @@ __all__ = [
     "validate_project",
 ]
 
-_BASH_DEFAULT_ENV_RE = re.compile(r"\$\{\w+:-[^}]*\}")
 _SV_DECL_RE = re.compile(
     r"^\s*(?:module|package)\s+(?:automatic\s+|static\s+)?([A-Za-z_][A-Za-z0-9_$]*)\b",
     re.MULTILINE,
@@ -137,124 +127,6 @@ def _rel_display(root: Path, raw_file: str | Path | None) -> str | None:
         return path.resolve().relative_to(root.resolve()).as_posix()
     except (OSError, ValueError):
         return str(raw_file)
-
-
-def _check_dotf_defaults(
-    root: Path,
-    raw_spec: dict | list,
-    issues: list[ValidationIssue],
-    *,
-    base_dir: Path | None = None,
-    file_label: str = "filelist.py",
-    allowed_groups: tuple[str, ...] = GROUPS,
-    scope_root: Path | None = None,
-) -> None:
-    """Warn/error on ``${VAR:-default}`` inside filelist entries or imported ``.f`` files."""
-    eff_base = Path(base_dir) if base_dir is not None else root
-    if isinstance(raw_spec, (list, tuple)):
-        groups = {"rtl": list(raw_spec)} if "rtl" in allowed_groups else {}
-    elif isinstance(raw_spec, dict):
-        groups = {
-            g: list(raw_spec.get(g, []))
-            for g in allowed_groups
-            if isinstance(raw_spec.get(g), Sequence)
-        }
-    else:
-        return
-
-    seen_entries: set[str] = set()
-    visited_dotf: set[Path] = set()
-
-    def scan_dotf(dotf_path: Path, *, relative_to_dotf: bool) -> None:
-        try:
-            resolved = dotf_path.resolve()
-        except (OSError, RuntimeError):
-            return
-        if scope_root is not None and not resolved.is_relative_to(scope_root):
-            return
-        if resolved in visited_dotf or not dotf_path.is_file():
-            return
-        visited_dotf.add(resolved)
-        rel = _rel_display(root, dotf_path) or str(dotf_path)
-        for lineno, line in enumerate(
-            dotf_path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
-        ):
-            clean = line.split("//", 1)[0].split("#", 1)[0].strip()
-            if not clean:
-                continue
-            if _BASH_DEFAULT_ENV_RE.search(clean):
-                issues.append(
-                    ValidationIssue(
-                        file=rel,
-                        line=lineno,
-                        severity="error",
-                        message=(
-                            "default-value syntax '${VAR:-default}' is not allowed in .f entries "
-                            "(use '${VAR}' for simulator expansion; config.md §2.11)"
-                        ),
-                        code="CFG_INVALID",
-                        req="C-03",
-                    )
-                )
-            tokens = clean.split()
-            idx = 0
-            while idx < len(tokens):
-                tok = tokens[idx]
-                if tok in ("-f", "-F") and idx + 1 < len(tokens):
-                    nxt = tokens[idx + 1]
-                    use_dotf_base = relative_to_dotf if scope_root is not None else tok == "-F"
-                    base = dotf_path.parent if use_dotf_base else eff_base
-                    candidate = Path(nxt) if Path(nxt).is_absolute() else base / nxt
-                    scan_dotf(candidate, relative_to_dotf=tok == "-F")
-                    idx += 2
-                else:
-                    idx += 1
-
-    for group_entries in groups.values():
-        for entry in group_entries:
-            if not isinstance(entry, str):
-                continue
-            if _BASH_DEFAULT_ENV_RE.search(entry):
-                issues.append(
-                    ValidationIssue(
-                        file=file_label,
-                        line=None,
-                        severity="error",
-                        message=(
-                            f"default-value syntax '${{VAR:-default}}' in {entry!r} is not "
-                            "allowed in filelists (use '${{VAR}}' only; config.md §2.11)"
-                        ),
-                        code="CFG_INVALID",
-                        req="C-03",
-                    )
-                )
-            norm_entry = entry.strip()
-            if norm_entry and not norm_entry.startswith(("+", "-")) and "*" not in norm_entry:
-                if norm_entry in seen_entries:
-                    issues.append(
-                        ValidationIssue(
-                            file=file_label,
-                            line=None,
-                            severity="warning",
-                            message=f"duplicate filelist entry {entry!r} (F-08)",
-                            req="F-08",
-                        )
-                    )
-                seen_entries.add(norm_entry)
-            try:
-                tokens = shlex.split(entry)
-            except ValueError:
-                continue
-            idx = 0
-            while idx < len(tokens):
-                if tokens[idx] in ("-f", "-F") and idx + 1 < len(tokens):
-                    sub = Path(tokens[idx + 1])
-                    if not sub.is_absolute():
-                        sub = eff_base / sub
-                    scan_dotf(sub, relative_to_dotf=tokens[idx] == "-F")
-                    idx += 2
-                else:
-                    idx += 1
 
 
 def _check_duplicate_sv_modules(
@@ -396,109 +268,21 @@ def validate_project(
         return ValidationReport(issues=issues)
 
     root = Path(config.root)
-    if config.pkgs is not None:
-        try:
-            resolved = resolve_pkgs(config)
-        except ConfigError as exc:
-            warn = warn_missing_packages and exc.code == "FILES_MISSING"
-            issues.append(ValidationIssue(
-                file=_rel_display(root, exc.file), line=exc.line, severity="warning" if warn else "error",
-                message=exc.message, code=exc.code, hint=exc.hint,
-            ))
-        else:
-            _check_duplicate_sv_modules(root, [
-                str(item.path.relative_to(root.resolve())) if not item.pkg.external else str(item.path)
-                for item in resolved.entries
-            ], issues)
+    try:
+        resolved = resolve_pkgs(config)
+    except ConfigError as exc:
+        warn = warn_missing_packages and exc.code == "FILES_MISSING" and exc.hint is not None
+        issues.append(ValidationIssue(
+            file=_rel_display(root, exc.file), line=exc.line, severity="warning" if warn else "error",
+            message=exc.message, code=exc.code, hint=exc.hint,
+        ))
     else:
-        _validate_legacy_filelists(config, issues, warn_missing_packages=warn_missing_packages)
+        _check_duplicate_sv_modules(root, [
+            str(item.path.relative_to(root.resolve())) if not item.pkg.external else str(item.path)
+            for item in resolved.entries
+        ], issues)
 
     return _validate_project_cases(config, issues)
-
-
-def _validate_legacy_filelists(
-    config: Config, issues: list[ValidationIssue], *, warn_missing_packages: bool,
-) -> None:
-    root = Path(config.root)
-    pkgs: list[ResolvedPackage] = []
-    pkg_error = False
-    if config.packages:
-        try:
-            pkgs = resolve_packages(config, auto_fetch=False)
-        except SolouvmError as exc:
-            pkg_error = True
-            warn = warn_missing_packages and exc.code == "FILES_MISSING"
-            issues.append(
-                ValidationIssue(
-                    file=_rel_display(root, exc.file),
-                    line=exc.line,
-                    severity="warning" if warn else "error",
-                    message=exc.message,
-                    code=exc.code,
-                    hint=f"run 'solouvm pkg sync --sim {config.active_simulator}'" if warn else exc.hint,
-                )
-            )
-
-    try:
-        project_fls = load_configured_filelists(config)
-    except SolouvmError as exc:
-        issues.append(
-            ValidationIssue(
-                file=_rel_display(root, exc.file) or "filelist.py",
-                line=exc.line,
-                severity="error",
-                message=exc.message,
-                code=exc.code,
-                hint=exc.hint,
-            )
-        )
-    else:
-        for pkg in pkgs:
-            _check_dotf_defaults(
-                root,
-                pkg.filelist.spec,
-                issues,
-                base_dir=pkg.root_dir,
-                file_label=_rel_display(root, pkg.filelist.path) or str(pkg.filelist.path),
-                allowed_groups=PACKAGE_GROUPS,
-            )
-        if not pkg_error:
-            for exc in iter_project_dependency_errors(config, pkgs, project_fls):
-                issues.append(
-                    ValidationIssue(
-                        file=_rel_display(root, exc.file) or "filelist.py",
-                        line=exc.line,
-                        severity="error",
-                        message=exc.message,
-                        code=exc.code,
-                        hint=exc.hint,
-                    )
-                )
-        for pfl in project_fls:
-            _check_dotf_defaults(
-                root,
-                pfl.meta.spec,
-                issues,
-                base_dir=pfl.root_dir,
-                file_label=_rel_display(root, pfl.meta.path) or str(pfl.meta.path),
-                scope_root=pfl.root_dir if pfl.name is not None else None,
-            )
-        if not pkg_error:
-            try:
-                file_list = collect_from_resolved(root, pkgs, project_fls)
-            except SolouvmError as exc:
-                issues.append(
-                    ValidationIssue(
-                        file=_rel_display(root, exc.file) or "filelist.py",
-                        line=exc.line,
-                        severity="error",
-                        message=exc.message,
-                        code=exc.code,
-                        hint=exc.hint,
-                    )
-                )
-            else:
-                _check_duplicate_sv_modules(root, file_list.files, issues)
 
 
 def _validate_project_cases(config: Config, issues: list[ValidationIssue]) -> ValidationReport:
@@ -632,7 +416,8 @@ def _flatten_config(obj: object, prefix: str = "") -> list[tuple[str, object]]:
 
     out: list[tuple[str, object]] = []
     for k, v in raw_dict.items():
-        if prefix == "" and (k in ("root", "sources", "provider_override", "_sim_settings", "_pkg_uses")
+        if prefix == "" and (k in ("root", "sources", "provider_override", "_sim_settings", "_pkg_uses",
+                                  "implicit_project", "packages")
                              or (k == "pkgs" and v is None)):
             continue
         sub_key = f"{prefix}.{k}" if prefix else str(k)
@@ -665,6 +450,13 @@ def show_config(config: Config, key: str | None = None) -> list[dict[str, object
                 "source": _lookup_source(config.sources, dot_key),
             }
         )
+    if config.pkgs is not None:
+        entries.append({
+            "key": "use",
+            "value": _serialize_config_value(config.pkg_use),
+            "source": config.sources.get(f"simulators.{config.active_simulator}.use",
+                                         _lookup_source(config.sources, "use")),
+        })
 
     if key is None:
         return entries
@@ -713,13 +505,6 @@ SCHEMAS: dict[str, dict[str, object]] = {
         "title": "solouvm.config",
         "type": "object",
         "required": ["simulators", "top"],
-        "not": {
-            "required": ["rootdirs", "filelist_dirs"],
-            "properties": {
-                "rootdirs": {"minProperties": 1},
-                "filelist_dirs": {"minItems": 1},
-            },
-        },
         "properties": {
             "project": {"type": ["string", "null"]},
             "default_simulator": {"type": "string"},
@@ -731,12 +516,6 @@ SCHEMAS: dict[str, dict[str, object]] = {
                         "builtin": {"enum": ["vcs", "xrun", "questa", "xezim", "verilator", "fake"]},
                         "overrides": {"type": "object"}, "setup": {"type": "string"},
                         "provider": {"type": "string"},
-                        "packages": {
-                            "oneOf": [
-                                {"type": "array", "minItems": 1, "items": {"type": "string"}},
-                                {"type": "object", "minProperties": 1},
-                            ],
-                        },
                         "top": {"type": "string", "minLength": 1},
                         "defines": {"type": "array", "items": {"type": "string"}},
                         "incdirs": {"type": "array", "items": {"type": "string"}},
@@ -760,32 +539,15 @@ SCHEMAS: dict[str, dict[str, object]] = {
             "provider": {"type": "string"},
             "check": {"type": "object"},
             "case_dirs": {"type": "array", "items": {"type": "string"}},
-            "filelist_dirs": {"type": "array", "items": {"type": "string"}},
-            "rootdirs": {
-                "type": "object",
-                "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
-                "additionalProperties": {
-                    "oneOf": [
-                        {"type": "string", "minLength": 1},
-                        {
-                            "type": "object",
-                            "required": ["path"],
-                            "additionalProperties": False,
-                            "properties": {
-                                "path": {"type": "string", "minLength": 1},
-                                "priority": {"type": "integer"},
-                            },
-                        },
-                    ],
-                },
-            },
             "system_doc": {"type": "array", "items": {"type": "string"}},
             "triage": {"type": "object"},
             "doc": {"type": "object"},
             "history": {"type": "object"},
             "limits": {"type": "object"},
             "plugins": {"type": "array", "items": {"type": "string"}},
-            "packages": {"type": "object"},
+            "packages": False,
+            "rootdirs": False,
+            "filelist_dirs": False,
             "pkgs": {"type": "object"},
             "use": {"type": "array"},
             "uvm": {"type": "object"},
@@ -1141,7 +903,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     vr = validate_project(root, config=config)
     config_detail = f"{len(vr.errors)} errors, {len(vr.warnings)} warnings"
     config_hint = None if vr.ok else "run 'solouvm validate' for details"
-    if config.pkgs is not None and vr.errors:
+    if vr.errors:
         issue = vr.errors[0]
         config_detail = f"{config_detail}: {issue.message}"
         config_hint = issue.hint or config_hint
@@ -1154,17 +916,16 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
             hint=config_hint,
         )
     )
-    selected_pkgs = [] if config.pkgs is None else [
-        config.pkgs[selection.name] for selection in config.pkg_use
-    ]
-    if config.pkgs is None:
-        missing = missing_package_dirs(config)
-        package_count = len(config.packages)
-        package_hint = f"run 'solouvm pkg sync --sim {config.active_simulator}'" if missing else None
-    else:
-        missing = [pkg.name for pkg in selected_pkgs if not pkg.root.is_dir()]
-        package_count = len(selected_pkgs)
-        package_hint = "prepare the selected pkg directories on A" if missing else None
+    selected_pkgs = [(config.pkgs or {})[selection.name] for selection in config.pkg_use]
+    missing_pkgs = [pkg for pkg in selected_pkgs if not pkg.root.is_dir()]
+    missing = [pkg.name for pkg in missing_pkgs]
+    package_count = len(selected_pkgs)
+    package_hint = None
+    if missing_pkgs:
+        package_hint = (
+            f"run 'solouvm pkg sync --sim {config.active_simulator}'"
+            if any(pkg.git for pkg in missing_pkgs) else "prepare the selected pkg directories on A"
+        )
     checks.append(
         DoctorCheck(
             name="package_dirs",

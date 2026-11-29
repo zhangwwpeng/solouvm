@@ -97,21 +97,23 @@ def test_list_limit_truncation_and_zero(tmp_path: Path, capsys: pytest.CaptureFi
 
 
 def test_files_marks_outside_root(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    ext = tmp_path / "external_rtl.sv"
-    ext.write_text("module ext; endmodule\n", encoding="utf-8")
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "external_rtl.sv").write_text("module ext; endmodule\n", encoding="utf-8")
+    (external / "filelist.py").write_text('FILES = ["external_rtl.sv"]\n', encoding="utf-8")
     proj = tmp_path / "proj"
     proj.mkdir()
     _make_project(proj)
-    fpath = proj / "filelist.py"
-    text = fpath.read_text(encoding="utf-8").replace(
-        '"rtl/**/*.sv",',
-        f'"rtl/**/*.sv",\n        "{ext}",',
+    (proj / "solouvm.local.py").write_text(
+        f'LOCAL = {{"pkgs": {{"project": {{"path": "."}}, '
+        f'"external": {{"path": {str(external)!r}, "b_path": "/farm/ip"}}}}, '
+        '"use": [use("project"), use("external")]}\n',
+        encoding="utf-8",
     )
-    fpath.write_text(text, encoding="utf-8")
 
     assert main(["-c", str(proj), "files"]) == 0
     txt_out = capsys.readouterr().out
-    assert "[OUTSIDE ROOT]" in txt_out
+    assert "outside-root" in txt_out
 
     assert main(["-c", str(proj), "files", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)

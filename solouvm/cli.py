@@ -17,7 +17,6 @@ from solouvm.backends.base import Backend
 from solouvm.check import format_check_result, run_check
 from solouvm.cli_parser import Handler, build_parser
 from solouvm.collect import collect_cases
-from solouvm.collect.files import DIRECTIVE_KINDS, GROUPS
 from solouvm.completion import generate_completion
 from solouvm.config import Config, find_config, load_config
 from solouvm.cov import cov_merge, cov_report
@@ -280,67 +279,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
 
 def _cmd_files(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
-    if config.pkgs is not None:
-        return show_pkg_files(config, args, limit=_limit(args))
-    if args.pkg or args.kind or args.show_excluded or args.export_f or args.style:
-        raise ConfigError("package filters, exclusions and export require a pkgs/use configuration")
-    flist = collect_project_files(config, auto_fetch=False)
-    group_order = {group: index for index, group in enumerate(GROUPS)}
-    entries = sorted(flist.entries, key=lambda entry: group_order[entry.group])
-    shown, trunc = output.truncate_items(
-        entries, _limit(args), more="solouvm files --limit 0"
-    )
-    entry_data = [
-        {
-            "group": entry.group,
-            "path": entry.path,
-            "source": entry.source if entry.origin.startswith("pkg:") else entry.origin,
-            "priority": entry.priority,
-            "outside_root": entry.outside_root,
-        }
-        for entry in shown
-    ]
-    sources = [
-        {**source.counts, "source": source.source, "kind": source.kind, "priority": source.priority}
-        for source in flist.sources
-    ]
-    directives = {
-        kind: [asdict(item) for item in flist.directives[kind]]
-        for kind in DIRECTIVE_KINDS
-    }
-    totals = {
-        "files": len(entries),
-        **{group: len(flist.groups[group]) for group in GROUPS},
-        **{kind: len(items) for kind, items in directives.items()},
-    }
-    if ui.is_json_mode():
-        data = {"entries": entry_data, "sources": sources, "total": len(entries),
-                **directives, "totals": totals}
-        output.emit_json("files", data, truncated=trunc)
-        return 0
-
-    summary_columns = ("priority", "source", "kind", *GROUPS, *DIRECTIVE_KINDS)
-    ui.compact_table(
-        ["PRIORITY", "SOURCE", "KIND", "RTL", "TB", "TOP", "INCDIR", "DEFINE", "LIB"],
-        [[str(source[key]) for key in summary_columns] for source in sources],
-    )
-    ui.compact_table(
-        ["GROUP", "PATH", "SOURCE", "PRIORITY", "NOTE"],
-        [[row["group"], row["path"], row["source"], str(row["priority"]),
-          "[OUTSIDE ROOT]" if row["outside_root"] else "—"] for row in entry_data],
-    )
-    if trunc:
-        ui.info(f"{trunc['omitted']} more files (solouvm files --limit 0)")
-    for kind in DIRECTIVE_KINDS:
-        ui.raw(f"{kind.upper()}  {totals[kind]}", respect_quiet=True)
-        if getattr(args, kind, False) and directives[kind]:
-            ui.compact_table(
-                ["GROUP", "VALUE", "SOURCE", "PRIORITY"],
-                [[row["group"], row["value"], row["source"], str(row["priority"])]
-                 for row in directives[kind]],
-            )
-    ui.summary(f"{len(entries)} files")
-    return 0
+    return show_pkg_files(config, args, limit=_limit(args))
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -528,7 +467,7 @@ def _cmd_uvm_diff(args: argparse.Namespace) -> int:
 
 def _cmd_lint_style(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
-    flist = package_files(config, local=True) if config.pkgs is not None else collect_project_files(config)
+    flist = package_files(config, local=True)
     issues = lint_style(config.root, files=flist)
     has_err = any(i.severity == "error" for i in issues)
     code = 1 if issues else 0
@@ -586,9 +525,8 @@ def _plan_for_exec(config: Config, provider: Provider, args: argparse.Namespace)
 def _collect_execution_files(args: argparse.Namespace, *, auto_fetch: bool = True):
     config, provider = _load_ctx(args)
     files = collect_project_files(config, auto_fetch=auto_fetch)
-    if config.pkgs is None:
-        config = config.refresh_package_commits()
-        args.project_config = config
+    config = config.refresh_package_commits()
+    args.project_config = config
     return config, provider, files
 
 

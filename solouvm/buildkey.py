@@ -18,8 +18,8 @@ from solouvm.collect.files import GROUPS
 from solouvm.collect.pkg import PkgInput
 from solouvm.errors import ConfigError
 from solouvm.gen.makefile import render_root_makefile
-from solouvm.gen.pkg import IGNORED_DIRS, PkgFileList, package_files, package_options
-from solouvm.packages import package_snapshot
+from solouvm.gen.pkg import PkgFileList, package_files, package_options
+from solouvm.packages import IGNORED_DIRS, package_snapshot
 
 if TYPE_CHECKING:
     from solouvm.backends.base import Backend

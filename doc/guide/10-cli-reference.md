@@ -48,7 +48,7 @@
 | | `triage plan\|packet\|write\|review\|status` | 分诊规划、7 节上下文包、写结论、主代理审查与状态 |
 | | `doc` / `progress` | 导出 Markdown 用例手册 / 输出全局进度与矛盾提示 |
 | **覆盖率与维护** | `cov merge` / `cov report` / `clean` / `help [TOPIC]` | 合库、覆盖率报告、清理 `.solouvm` 产物、离线读设计文档 |
-| | `pkg list\|sync\|update` | 查看、拉取或更新 `CFG["packages"]` 外部包 |
+| | `pkg list\|sync\|update` | 查看、拉取或更新 `pkgs` 声明并通过 `use` 选择的包 |
 | | `update [--repo URL] [--ref REF] [--user\|--system]` | 联网从 Git 仓库更新 CLI 安装 |
 | | `completion <bash\|zsh>` | 生成 Bash/Zsh 命令行补全脚本 |
 

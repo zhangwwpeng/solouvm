@@ -56,18 +56,20 @@ def test_validate_and_doctor_missing_nondefault_package(
     _write(root / "solouvm.conf.py", """
         CFG = {
             "top": "tb_top", "default_simulator": "plain",
+            "pkgs": {"project": {"path": "."}, "vip": {"git": "../missing"}},
+            "use": [use("project")],
             "simulators": [
                 {"name": "plain", "builtin": "fake"},
-                {"name": "extra", "builtin": "fake", "packages": {"vip": {"git": "../missing"}}},
+                {"name": "extra", "builtin": "fake", "use": [use("vip")]},
             ],
         }
     """)
     assert main(["-c", str(root), "validate"]) == 0
     text = capsys.readouterr().out
-    assert "warning: [sim=extra] package 'vip'" in text
-    assert "solouvm pkg sync --sim extra" in text
+    assert "warning: [sim=extra] pkg 'vip'" in text
+    assert "solouvm pkg sync vip --sim extra" in text
     assert main(["-c", str(root), "validate", "--sim", "extra"]) == 2
-    assert "error: [sim=extra] package 'vip'" in capsys.readouterr().out
+    assert "error: [sim=extra] pkg 'vip'" in capsys.readouterr().out
 
     for args, code in [([], 0), (["--sim", "extra"], 2)]:
         assert main(["-c", str(root), "--json", "doctor", *args]) == code
@@ -79,14 +81,14 @@ def test_validate_and_doctor_missing_nondefault_package(
     assert not (root / ".solouvm/packages").exists()
 
 
-def test_validate_and_doctor_rootdirs_only(
+def test_validate_and_doctor_selected_pkgs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = tmp_path / "proj"
     _write(
         root / "solouvm.conf.py",
         'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb", '
-        '"rootdirs": {"rtl": "rtl", "dv": "dv"}}\n',
+        '"pkgs": {"rtl": {"path": "rtl"}, "dv": {"path": "dv"}}, "use": [use("rtl"), use("dv")]}\n',
     )
     _write(root / "rtl/filelist.py", "FILES = []\n")
     _write(root / "dv/filelist.py", 'DEPENDS = ["rtl"]\nFILES = []\n')
@@ -112,12 +114,12 @@ def test_validate_and_doctor_rootdirs_only(
     assert validate_project(root).ok
 
 
-def test_validate_checks_rootdir_filelists_with_host_filelist(tmp_path: Path) -> None:
+def test_validate_checks_pkg_ownership_and_dependencies(tmp_path: Path) -> None:
     root = tmp_path / "proj"
     _write(
         root / "solouvm.conf.py",
         'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb", '
-        '"rootdirs": {"outer": "outer", "inner": "outer/inner"}}\n',
+        '"pkgs": {"outer": {"path": "outer"}, "inner": {"path": "outer/inner"}}, "use": [use("outer"), use("inner")]}\n',
     )
     _write(root / "filelist.py", "FILES = []\n")
     _write(root / "case.py", 'from solouvm import Case\nCASES = [Case(name="smoke")]\n')
@@ -125,24 +127,25 @@ def test_validate_checks_rootdir_filelists_with_host_filelist(tmp_path: Path) ->
     _write(root / "outer/inner/dut.sv", "module dut; endmodule\n")
     [missing] = validate_project(root).errors
     assert missing.code == "FILES_MISSING"
-    assert "outer/inner/filelist.py" in missing.message
+    assert missing.file == "outer/inner/filelist.py"
 
     _write(root / "outer/inner/filelist.py", 'FILES = ["dut.sv"]\n')
     [duplicate] = validate_project(root).errors
     assert duplicate.code == "CFG_INVALID"
-    assert "rootdirs 'outer' and 'inner' both list" in duplicate.message
+    assert "pkg 'inner'" in duplicate.message
 
+    _write(root / "outer/filelist.py", "FILES = []\n")
     _write(root / "outer/inner/filelist.py", 'FILES = ["-F ../../outside.f"]\n')
     _write(root / "outside.f", "${SHARED:-/fallback}/outside.sv\n")
     [escape] = validate_project(root).errors
     assert escape.code == "CFG_INVALID"
-    assert "rootdir 'inner'" in escape.message and "resolves outside" in escape.message
+    assert "pkg 'inner'" in escape.message and "escapes" in escape.message
 
-    _write(root / "outer/inner/filelist.py", 'PRIORITY = 1\nDEPENDS = ["outer"]\nFILES = []\n')
+    _write(root / "outer/inner/filelist.py", 'PRIORITY = 1\nDEPENDS = ["missing"]\nFILES = []\n')
     [dependency] = validate_project(root).errors
     assert dependency.code == "CFG_INVALID"
     assert dependency.file == "outer/inner/filelist.py"
-    assert "earlier declared rootdir" in dependency.message
+    assert "missing" in dependency.message
 
 
 def test_validate_ready_missing_expect_and_expect_fail_true(tmp_path: Path) -> None:
@@ -182,7 +185,7 @@ def test_validate_detects_dotf_bash_default_syntax(tmp_path: Path) -> None:
     _write(root / "filelist.py", 'FILES = {"rtl": ["-f ip.f", "rtl/*.sv"]}\n')
     report = validate_project(root)
     assert not report.ok
-    assert any("${VAR:-default}" in err.message for err in report.errors)
+    assert any("pkg-relative path" in err.message for err in report.errors)
 
 
 def test_validate_warns_duplicate_sv_modules(tmp_path: Path) -> None:
@@ -268,15 +271,15 @@ def test_get_schema_all_names_and_errors() -> None:
     assert exc.value.code == "CFG_INVALID"
 
 
-def test_config_schema_rootdirs() -> None:
-    schema = get_schema("config")
-    rootdirs = schema["properties"]["rootdirs"]
-    assert rootdirs["propertyNames"]["pattern"] == "^[a-z][a-z0-9_]*$"
-    shorthand, expanded = rootdirs["additionalProperties"]["oneOf"]
-    assert shorthand["type"] == "string"
-    assert expanded["required"] == ["path"]
-    assert expanded["properties"]["priority"] == {"type": "integer"}
-    assert schema["not"]["required"] == ["rootdirs", "filelist_dirs"]
+def test_config_schema_package_selection() -> None:
+    properties = get_schema("config")["properties"]
+    assert all(properties[key] is False for key in ("packages", "rootdirs", "filelist_dirs"))
+    assert properties["pkgs"]["type"] == "object"
+    assert properties["use"]["type"] == "array"
+    entries = properties["simulators"]["items"]
+    assert entries["additionalProperties"] is False
+    assert "packages" not in entries["properties"]
+    assert entries["properties"]["use"]["type"] == "array"
 
 
 # ---------------------------------------------------------------- doctor (Z-02)

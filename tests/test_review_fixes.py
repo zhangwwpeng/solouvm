@@ -221,6 +221,7 @@ def test_p1_7_and_p1_8_lsf_bsub_preserves_spaces_and_questa_wave_no_duplicate_do
         files=q_files,
         build_keys={"default": "111122223333"},
         backend=get_backend("questa"),
+        b_root=str(q_cfg_dir.resolve()),
     )
     job_recipe = q_mk.split("run/smoke__1:")[1]
     assert "solouvm_opt" in job_recipe
@@ -661,7 +662,8 @@ def test_questa_live_transcript_scan_and_makefile_cov_wave(tmp_path: Path) -> No
     files = collect_files(root, load_filelist(root))
     plan = build_plan(cases=collect_cases(cfg), config=cfg, run_id="r-q")
     mk = render_run_mk(
-        config=cfg, plan=plan, backend=backend, files=files, build_keys={"cov": "abc123"}
+        config=cfg, plan=plan, backend=backend, files=files, build_keys={"cov": "abc123"},
+        b_root=str(root.resolve()),
     )
     assert "qrun -64 -sv -optimize +acc" in mk
     assert "qrun -64 -c -simulate -outdir" in mk

@@ -35,7 +35,6 @@ from solouvm.config.schema import (
     PackageConfig,
     ProviderConfig,
     RegressConfig,
-    RootDirConfig,
     RunConfig,
     SimulatorSettings,
     SyncConfig,
@@ -43,11 +42,8 @@ from solouvm.config.schema import (
     TriageConfig,
     UvmConfig,
     invalid,
-    resolve_rootdir_path,
-    v_any_int,
     v_choice,
     v_nonempty_str,
-    v_optional,
     v_str_list,
 )
 from solouvm.errors import ConfigError
@@ -68,6 +64,12 @@ _NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 
 # ${VAR:-默认值}、${VAR}、$VAR
 _ENV_RE = re.compile(r"\$\{(?P<braced>\w+)(?::-(?P<default>[^}]*))?\}|\$(?P<bare>[A-Za-z_]\w*)")
+
+_PKG_MIGRATION = """旧写法 → 新写法
+{"packages": {"vip": "https://example.org/vip.git"}} → {"pkgs": {"vip": {"git": "https://example.org/vip.git"}}, "use": [use("vip")]}
+{"rootdirs": {"rtl": "rtl"}} → {"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")]}
+{"filelist_dirs": ["rtl"]} → {"pkgs": {"project": {"path": "."}, "rtl": {"path": "rtl"}}, "use": [use("rtl"), use("project")]}
+{"simulators": [{"name": "vcs", "builtin": "vcs", "packages": ["vip"]}]} → {"pkgs": {"vip": {"path": "vip"}}, "simulators": [{"name": "vcs", "builtin": "vcs", "use": [use("vip")]}]}"""
 
 
 # ---------------------------------------------------------------- 公共函数
@@ -198,56 +200,6 @@ def _validate_provider_section(
     return out
 
 
-def _validate_packages_layer(data: object, prefix: str = "packages") -> dict[str, dict[str, object]]:
-    if not isinstance(data, dict):
-        raise invalid(prefix, "dict", data)
-    opt_str = v_optional(v_nonempty_str, "non-empty str")
-    opt_int = v_optional(v_any_int, "int")
-    pkg_spec: dict[str, object] = {
-        "git": opt_str,
-        "ref": opt_str,
-        "path": opt_str,
-        "subdir": opt_str,
-        "priority": opt_int,
-    }
-    out: dict[str, dict[str, object]] = {}
-    for pname, pval in data.items():
-        path = f"{prefix}.{pname}"
-        if not isinstance(pname, str):
-            raise invalid(path, "str key", pname)
-        if pname in (".", "..") or not _NAME_RE.match(pname):
-            raise invalid(path, "a package name of letters, digits, '_', '.', '-'", pname)
-        if isinstance(pval, str):
-            git_val = v_nonempty_str(path, pval)
-            out[pname] = {"git": git_val}
-            continue
-        if not isinstance(pval, dict):
-            raise invalid(path, "str or dict", pval)
-        entry = _validate(pval, pkg_spec, f"{path}.")
-        if entry.get("git") is not None and entry.get("path") is not None:
-            raise ConfigError(
-                f"{path}: cannot specify both 'git' and 'path'",
-                code="CFG_INVALID",
-            )
-        out[pname] = entry
-    return out
-
-
-def _prepare_packages_merge(merged_pkgs: dict, layer_pkgs: dict) -> None:
-    """Clear mutually exclusive source keys when an override switches git <-> path."""
-    for pname, lval in layer_pkgs.items():
-        base_entry = merged_pkgs.get(pname)
-        if not isinstance(base_entry, dict) or not isinstance(lval, dict):
-            continue
-        has_path = lval.get("path") is not None
-        has_git = lval.get("git") is not None
-        if has_path and not has_git:
-            base_entry.pop("git", None)
-            base_entry.pop("ref", None)
-        elif has_git and not has_path:
-            base_entry.pop("path", None)
-
-
 def _validate_providers_layer(
     data: object,
     registry: ProviderRegistry,
@@ -312,6 +264,13 @@ def load_config(
         layers.append(("cli", cli, None))
 
     for _, data, file in layers:
+        removed = sorted({"packages", "rootdirs", "filelist_dirs"} & data.keys())
+        if isinstance(entries := data.get("simulators"), list):
+            removed.extend(f"simulators[{index}].packages" for index, entry in enumerate(entries)
+                           if isinstance(entry, dict) and "packages" in entry)
+        if removed:
+            raise ConfigError(f"removed configuration keys: {', '.join(removed)}",
+                              file=file, hint=_PKG_MIGRATION)
         if legacy := ({"simulator", "sim"} & data.keys()):
             raise ConfigError(
                 f"legacy configuration keys: {', '.join(sorted(legacy))}",
@@ -334,22 +293,18 @@ def load_config(
             registry=registry,
             effective_kinds=effective_kinds,
         )
-        if isinstance(checked.get("packages"), dict) and isinstance(merged.get("packages"), dict):
-            _prepare_packages_merge(merged["packages"], checked["packages"])
-        if isinstance(checked.get("pkgs"), dict) and isinstance(merged.get("pkgs"), dict):
-            for name, override in checked["pkgs"].items():
-                previous = merged["pkgs"].get(name)
-                if isinstance(previous, dict) and isinstance(override, dict):
-                    old_sources = previous.keys() & {"git", "path", "dir", "dotf"}
-                    new_sources = override.keys() & {"git", "path", "dir", "dotf"}
-                    if new_sources and old_sources != new_sources:
-                        merged["pkgs"][name] = {key: previous[key] for key in ("kind",) if key in previous}
-        if "simulators" in checked:
-            checked["simulators"] = _with_file(
-                file, _merge_simulators, merged["simulators"], checked["simulators"]
-            )
-        merged = deep_merge(merged, checked)
         sources.update(dict.fromkeys(_leaves(checked), label))
+        if isinstance(checked.get("pkgs"), dict):
+            checked["pkgs"] = _merge_pkg_declarations(merged.pop("pkgs", {}), checked["pkgs"])
+        if "simulators" in checked:
+            entries = checked["simulators"]
+            checked["simulators"] = _with_file(
+                file, _merge_simulators, merged["simulators"], entries
+            )
+            for entry in entries:
+                if "use" in entry:
+                    sources[f"simulators.{entry['name']}.use"] = label
+        merged = deep_merge(merged, checked)
 
     # Re-validate merged built-in provider sections in case a layer switched kind from plugin
     # back to a built-in kind leaving plugin-only keys behind.
@@ -370,11 +325,38 @@ def load_config(
     if not materialize:
         return config
     config = config.for_simulator(config.default_simulator)
-    if config.pkgs is not None:
+    if not config.implicit_project or (root / "filelist.py").exists():
         from solouvm.collect.pkg import resolve_pkgs
 
         resolve_pkgs(config)
     return config
+
+
+def _merge_pkg_declarations(base: object, overrides: dict) -> dict:
+    if not isinstance(base, dict):
+        return overrides
+
+    def normalize(entry: object) -> object:
+        if isinstance(entry, str):
+            return {"git": entry}
+        if isinstance(entry, dict) and "dir" in entry and "path" not in entry:
+            return {("path" if key == "dir" else key): value for key, value in entry.items()}
+        return entry
+
+    previous = dict(base)
+    updates = dict(overrides)
+    for name, override in updates.items():
+        original = normalize(previous.get(name))
+        if original is None:
+            continue
+        override = updates[name] = normalize(override)
+        if isinstance(original, dict) and isinstance(override, dict):
+            previous[name] = original
+            keys = {"git", "path", "dotf"}
+            new_source = override.keys() & keys
+            if new_source and original.keys() & keys != new_source:
+                previous[name] = {key: original[key] for key in ("kind",) if key in original}
+    return deep_merge(previous, updates)
 
 
 def _merge_simulators(base: list, layer: object) -> list:
@@ -393,33 +375,8 @@ def _merge_simulators(base: list, layer: object) -> list:
             raise ConfigError(f"{path}.name: duplicate {name!r} also at simulators[{seen[name]}].name")
         seen[name] = index
         previous = entries.get(name, {})
-        if "packages" in entry:
-            entry = {**entry, "packages": _validate_sim_packages(
-                entry["packages"], f"{path} ({name}).packages"
-            )}
-            if isinstance(entry["packages"], dict):
-                prior_packages = previous.get("packages", {})
-                if isinstance(prior_packages, list):
-                    prior_packages = {pkg_name: {} for pkg_name in prior_packages}
-                prior_packages = _copy(prior_packages)
-                for pkg_name, override in entry["packages"].items():
-                    if override.get("git") and prior_packages.get(pkg_name, {}).get("path"):
-                        override.setdefault("ref", None)
-                _prepare_packages_merge(prior_packages, entry["packages"])
-                previous = {**previous, "packages": prior_packages}
         entries[name] = deep_merge(previous, entry)
     return list(entries.values())
-
-
-def _validate_sim_packages(raw: object, path: str) -> list[str] | dict[str, dict[str, object]]:
-    if not isinstance(raw, (list, dict)) or not raw:
-        raise invalid(path, "a non-empty package name list or package mapping", raw)
-    if isinstance(raw, list):
-        return list(dict.fromkeys(v_str_list(path, raw)))
-    return _validate_packages_layer(raw, path)
-
-
-# ---------------------------------------------------------------- 执行配置文件
 
 
 def _execute(path: Path, name: str) -> dict:
@@ -491,12 +448,6 @@ def _validate(
             raise invalid(path, "str key", key)
         if key == "providers" and prefix == "" and registry is not None:
             out[key] = _validate_providers_layer(value, registry, effective_kinds or {})
-            continue
-        if key == "packages" and prefix == "":
-            out[key] = _validate_packages_layer(value)
-            continue
-        if key == "rootdirs" and prefix == "":
-            out[key] = _validate_rootdirs_layer(value)
             continue
         if key in spec:
             sub = spec[key]
@@ -575,27 +526,18 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
             code="CFG_INVALID",
             hint=f"defined providers: {', '.join(sorted(providers))}",
         )
-    packages = _build_packages(merged["packages"])
-    rootdirs = _build_rootdirs(root, merged["rootdirs"], packages)
-    if rootdirs and merged["filelist_dirs"]:
-        raise ConfigError("rootdirs and filelist_dirs are mutually exclusive")
-    pkg_model = (
+    implicit_project = not (
         "pkgs" in merged or "use" in merged
         or any("use" in entry for entry in merged["simulators"])
     )
-    pkgs = None
-    global_use = None
+    pkgs = build_pkgs(root, merged.get("pkgs", {"project": {"path": "."}}), expand=_expand)
+    global_use = (
+        validate_uses(merged.get("use", [use("project")]), pkgs, "use")
+        if "use" in merged or "pkgs" not in merged else None
+    )
     pkg_uses = {}
-    if pkg_model:
-        if packages or rootdirs or merged["filelist_dirs"] or any(
-            "packages" in entry for entry in merged["simulators"]
-        ):
-            raise ConfigError("pkgs/use cannot be combined with packages, rootdirs, or filelist_dirs")
-        pkgs = build_pkgs(root, merged.get("pkgs", {"project": {"path": "."}}), expand=_expand)
-        if "use" in merged or "pkgs" not in merged:
-            global_use = validate_uses(merged.get("use", [use("project")]), pkgs, "use")
     baseline = SimulatorSettings(
-        packages=packages,
+        packages={},
         top=merged["top"],
         incdirs=merged["incdirs"],
         defines=merged["defines"],
@@ -605,7 +547,6 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
     )
     simulators = {}
     settings = {}
-    git_bindings: dict[str, tuple[str, tuple[str, str | None, str | None]]] = {}
     for index, entry in enumerate(merged["simulators"]):
         entry_path = f"simulators[{index}]"
         profile = resolve_sim_profile(
@@ -618,25 +559,21 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
             )
         simulators[profile.name] = profile
         path = f"{entry_path} ({profile.name})"
-        if pkgs is not None:
-            if "use" in entry:
-                pkg_uses[profile.name] = validate_uses(entry["use"], pkgs, f"{path}.use")
-            elif global_use is None:
-                raise ConfigError(f"{path}.use: pkgs requires an explicit use list")
-            else:
-                pkg_uses[profile.name] = global_use
+        if "use" in entry:
+            pkg_uses[profile.name] = validate_uses(entry["use"], pkgs, f"{path}.use")
+        elif global_use is None:
+            raise ConfigError(f"{path}.use: pkgs requires an explicit use list")
+        else:
+            pkg_uses[profile.name] = global_use
         view_settings = _build_simulator_settings(entry, path, merged, baseline)
-        for name, package in view_settings.packages.items():
-            if name in rootdirs:
-                raise ConfigError(f"{path}.packages.{name}: name conflicts with rootdir {name!r}")
-            if package.git is None:
-                continue
-            binding = (package.git, package.ref, package.subdir)
-            other, expected = git_bindings.setdefault(name, (profile.name, binding))
-            if binding != expected:
-                raise ConfigError(
-                    f"{path}.packages.{name}: git url/ref/subdir conflicts with simulator {other!r}",
-                    hint="use distinct logical package names for different git bindings",
+        if not implicit_project:
+            for selection in pkg_uses[profile.name]:
+                pkg = pkgs[selection.name]
+                checkout = root.resolve() / ".solouvm/packages" / pkg.name
+                subdir = pkg.root.relative_to(checkout).as_posix() if pkg.git and pkg.root != checkout else None
+                view_settings.packages[pkg.name] = PackageConfig(
+                    name=pkg.name, git=pkg.git, ref=pkg.ref,
+                    path=None if pkg.git else str(pkg.root), subdir=subdir,
                 )
         view_settings.resolve_commits(lambda _: "absent", path=path)
         settings[profile.name] = view_settings
@@ -670,10 +607,9 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         history=HistoryConfig(**merged["history"]),
         limits=LimitsConfig(**merged["limits"]),
         plugins=merged["plugins"],
-        filelist_dirs=merged["filelist_dirs"],
         pkgs=pkgs,
+        implicit_project=implicit_project,
         _pkg_uses=pkg_uses,
-        rootdirs=rootdirs,
         uvm=UvmConfig(**merged["uvm"]),
         sources=sources,
         _sim_settings=settings,
@@ -688,7 +624,7 @@ def _build_modes(raw: dict) -> dict[str, BuildConfig]:
 def _build_simulator_settings(
     entry: dict, path: str, merged: dict, baseline: SimulatorSettings
 ) -> SimulatorSettings:
-    fields = {key: entry[key] for key in SIMULATOR_SETTINGS if key in entry and key != "packages"}
+    fields = {key: entry[key] for key in SIMULATOR_SETTINGS if key in entry}
     field_spec = {key: SPEC[key] for key in fields}
     if "top" in fields:
         field_spec["top"] = v_nonempty_str
@@ -698,19 +634,8 @@ def _build_simulator_settings(
     except ConfigError as exc:
         message = exc.message if path in exc.message else f"{path}.checks: {exc.message}"
         raise ConfigError(message, hint=exc.hint) from None
-    packages = baseline.packages
-    if isinstance(selected := entry.get("packages"), list):
-        packages = {}
-        for name in selected:
-            if name not in baseline.packages:
-                raise ConfigError(f"{path}.packages: unknown global package {name!r}")
-            packages[name] = baseline.packages[name]
-    elif isinstance(selected, dict):
-        raw = {name: _copy(merged["packages"].get(name, {})) for name in selected}
-        _prepare_packages_merge(raw, selected)
-        packages = _build_packages(deep_merge(raw, selected), path=f"{path}.packages")
     return SimulatorSettings(
-        packages=packages,
+        packages={},
         top=overrides.get("top", baseline.top),
         defines=list(dict.fromkeys([*baseline.defines, *overrides["defines"]]))
         if "defines" in overrides else baseline.defines,
@@ -722,107 +647,6 @@ def _build_simulator_settings(
         if "run" in overrides else baseline.run,
         checks=checks,
     )
-
-
-def _validate_rootdirs_layer(data: object) -> dict[str, dict]:
-    if not isinstance(data, dict):
-        raise invalid("rootdirs", "a dict of named rootdirs", data)
-    rootdirs = {}
-    for name, raw in data.items():
-        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", name):
-            raise invalid("rootdirs name", "a name matching ^[a-z][a-z0-9_]*$", name)
-        prefix = f"rootdirs.{name}"
-        if isinstance(raw, str):
-            raw = {"path": raw}
-        if not isinstance(raw, dict) or raw.keys() - {"path", "priority"}:
-            raise invalid(prefix, "a path string or a dict with path and optional priority", raw)
-        rootdirs[name] = _validate(raw, {"path": v_nonempty_str, "priority": v_any_int}, f"{prefix}.")
-    return rootdirs
-
-
-def _build_rootdirs(
-    root: Path, data: dict[str, dict], packages: dict[str, PackageConfig]
-) -> dict[str, RootDirConfig]:
-    rootdirs = {}
-    for name, raw in data.items():
-        prefix = f"rootdirs.{name}"
-        if name in packages:
-            raise ConfigError(f"{prefix}: name conflicts with package {name!r}")
-        path = v_nonempty_str(f"{prefix}.path", raw.get("path"))
-        resolve_rootdir_path(root, path, f"{prefix}.path")
-        rootdirs[name] = RootDirConfig(path, raw.get("priority"))
-    return rootdirs
-
-
-def _clean_pkg_str(path: str, raw: object) -> str | None:
-    if raw is None:
-        return None
-    text = _expand(path, str(raw)).strip()
-    if "\n" in text or "\r" in text:
-        raise ConfigError(f"{path}: newlines are not allowed", code="CFG_INVALID")
-    if not text:
-        raise ConfigError(f"{path}: expected non-empty str", code="CFG_INVALID")
-    return text
-
-
-def _build_packages(raw_packages: dict, path: str = "packages") -> dict[str, PackageConfig]:
-    out: dict[str, PackageConfig] = {}
-    for pname, raw in raw_packages.items():
-        prefix = f"{path}.{pname}"
-        git_url = _clean_pkg_str(f"{prefix}.git", raw.get("git"))
-        ref = _clean_pkg_str(f"{prefix}.ref", raw.get("ref"))
-        local_path = _clean_pkg_str(f"{prefix}.path", raw.get("path"))
-        subdir = _clean_pkg_str(f"{prefix}.subdir", raw.get("subdir"))
-        priority = raw.get("priority")
-
-        if git_url is not None and git_url.startswith("-"):
-            raise ConfigError(
-                f"{prefix}.git: repository URL cannot start with '-'",
-                code="CFG_INVALID",
-            )
-        if ref is not None and ref.startswith("-"):
-            raise ConfigError(
-                f"{prefix}.ref: git ref cannot start with '-'",
-                code="CFG_INVALID",
-            )
-        if git_url is not None and local_path is not None:
-            raise ConfigError(
-                f"{prefix}: cannot specify both 'git' and 'path'",
-                code="CFG_INVALID",
-            )
-        if git_url is None and local_path is None:
-            raise ConfigError(
-                f"{prefix}: must specify either 'git' or 'path'",
-                code="CFG_INVALID",
-            )
-        if local_path is not None and ref is not None:
-            raise ConfigError(
-                f"{prefix}: 'ref' is only supported with 'git' packages",
-                code="CFG_INVALID",
-            )
-        if subdir is not None:
-            norm_sub = subdir.replace("\\", "/")
-            if (
-                os.path.isabs(subdir)
-                or norm_sub.startswith("/")
-                or ".." in Path(norm_sub).parts
-                or (len(norm_sub) >= 2 and norm_sub[1] == ":")
-            ):
-                raise ConfigError(
-                    f"{prefix}.subdir: must be a relative path inside the package ({subdir!r})",
-                    code="CFG_INVALID",
-                )
-            subdir = norm_sub.rstrip("/") or None
-
-        out[pname] = PackageConfig(
-            name=pname,
-            git=git_url,
-            ref=ref,
-            path=local_path,
-            subdir=subdir,
-            priority=priority,
-        )
-    return out
 
 
 def _expand(path: str, value: str) -> str:

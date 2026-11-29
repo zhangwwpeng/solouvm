@@ -29,7 +29,6 @@ from solouvm.gen.makefile import expand_template
 from solouvm.gen.pkg import (
     PkgFileList,
     check_external_packages,
-    managed_sync_files,
     package_files,
     package_options,
 )
@@ -618,7 +617,6 @@ def run_faketop(
             f"{check_rel}/filelist.tb.f",
             *group_files,
             *package_sync_files(root, config),
-            *managed_sync_files(files, root),
         }
     )
     rc, log_text, duration_s = run_check_job(

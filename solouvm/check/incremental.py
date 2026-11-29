@@ -34,7 +34,6 @@ from solouvm.gen.pkg import (
     PkgFileList,
     check_external_packages,
     input_path,
-    managed_sync_files,
     package_files,
     package_options,
 )
@@ -774,7 +773,6 @@ def run_incremental_rtl(
             *script_files,
             dotf_path.relative_to(root).as_posix(),
             *package_sync_files(root, config),
-            *managed_sync_files(files, root),
         }
     )
     rc, log_text, duration_s = run_check_job(

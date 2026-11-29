@@ -214,7 +214,7 @@ solouvm judge
 | `cov merge / report` | 在执行机 B 合并并汇总覆盖率 |
 | `clean` | 清理生成物与运行目录 |
 | `update` | 联网从 Git 仓库拉取新版并执行安装更新 |
-| `pkg list / sync / update` | 查看、拉取或更新 `CFG["packages"]` 外部库 |
+| `pkg list / sync / update` | 查看、拉取或更新 `pkgs` 声明并通过 `use` 选择的包 |
 | `completion <bash\|zsh>` | 输出 Bash/Zsh 命令行补全脚本（随 `install.sh` 自动安装） |
 
 以上是主要命令，完整 47 个子命令参数与使用方式见 [doc/guide/10-cli-reference.md](doc/guide/10-cli-reference.md) 与 [doc/cli.md](doc/cli.md)。
@@ -227,7 +227,7 @@ solouvm judge
 - 不在执行机上做判定。
 - 不把波形、覆盖率库回传到控制机。
 - 不管交互式调试：Verdi 等 GUI 在执行机上自行使用；只提供只读的文本化波形查询。
-- 不做递归 SAT/传递依赖求解：支持通过 `CFG["packages"]` 单次拉取 Git/本地包并按其 `filelist.py` 中的 `PRIORITY`/`DEPENDS` 校验加载顺序；复杂 RTL IP 依赖仍可交给 FuseSoC / Bender 输出 `.f` 后导入。
+- 不做递归 SAT/传递依赖求解：支持通过 `pkgs` / `use` 选择 Git 或本地包并按其 `filelist.py` 中的 `PRIORITY` / `DEPENDS` 排定加载顺序；复杂 RTL IP 依赖仍可交给 FuseSoC / Bender 输出 `.f` 后导入。
 - 不做 RTL lint、formal、综合流程（`lint-style` 只检查 UVM 环境是否符合风格规范）。
 
 ## 7. 文档

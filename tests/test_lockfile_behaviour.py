@@ -1,4 +1,4 @@
-"""Pre-migration filelist and build reuse baselines for the unified package design."""
+"""Filelist ordering, build reuse and retired syntax in the unified model."""
 
 from __future__ import annotations
 
@@ -64,8 +64,8 @@ def _build_dir(root: Path, key: str) -> Path:
             {
                 "filelist.f": "+define+COMMON\n{base}rtl/z.sv\n{base}rtl/a.sv\n{base}tb/tb_top.sv\n",
                 "filelist.rtl.f": "+define+COMMON\n{base}rtl/z.sv\n{base}rtl/a.sv\n{base}tb/tb_top.sv\n",
-                "filelist.tb.f": "",
-                "filelist.top.f": "",
+                "filelist.tb.f": "+define+COMMON\n",
+                "filelist.top.f": "+define+COMMON\n",
             },
             id="flat-preserves-list-order",
         ),
@@ -78,12 +78,14 @@ def _build_dir(root: Path, key: str) -> Path:
             [("rtl", "rtl/z.sv"), ("rtl", "rtl/a.sv"), ("tb", "tb/env.sv"), ("top", "tb/tb_top.sv")],
             {
                 "filelist.f": (
-                    "+define+COMMON\n+incdir+{base}rtl/inc\n{base}rtl/z.sv\n{base}rtl/a.sv\n"
-                    "+define+TB_ONLY\n{base}tb/env.sv\n{base}tb/tb_top.sv\n"
+                    "+define+TB_ONLY\n+define+COMMON\n+incdir+{base}rtl/inc\n"
+                    "{base}rtl/z.sv\n{base}rtl/a.sv\n{base}tb/env.sv\n{base}tb/tb_top.sv\n"
                 ),
-                "filelist.rtl.f": "+define+COMMON\n+incdir+{base}rtl/inc\n{base}rtl/z.sv\n{base}rtl/a.sv\n",
-                "filelist.tb.f": "+define+COMMON\n+define+TB_ONLY\n{base}tb/env.sv\n",
-                "filelist.top.f": "+define+COMMON\n{base}tb/tb_top.sv\n",
+                "filelist.rtl.f": (
+                    "+define+TB_ONLY\n+define+COMMON\n+incdir+{base}rtl/inc\n{base}rtl/z.sv\n{base}rtl/a.sv\n"
+                ),
+                "filelist.tb.f": "+define+TB_ONLY\n+define+COMMON\n+incdir+{base}rtl/inc\n{base}tb/env.sv\n",
+                "filelist.top.f": "+define+TB_ONLY\n+define+COMMON\n+incdir+{base}rtl/inc\n{base}tb/tb_top.sv\n",
             },
             id="grouped-rtl-tb-top",
         ),
@@ -102,7 +104,7 @@ def _build_dir(root: Path, key: str) -> Path:
                     "+define+COMMON\n{base}rtl/a.sv\n{base}rtl/a/alpha.sv\n"
                     "{base}rtl/z.sv\n{base}rtl/z/alpha.sv\n"
                 ),
-                "filelist.tb.f": "",
+                "filelist.tb.f": "+define+COMMON\n",
                 "filelist.top.f": "+define+COMMON\n{base}tb/tb_top.sv\n",
             },
             id="recursive-glob-sorts-full-paths",
@@ -122,9 +124,8 @@ def test_single_root_compile_filelist_golden(
         _write(tmp_path / source, "// test source\n")
     _write(tmp_path / "rtl/inc/defs.svh", "// test header\n")
     listed = _success(tmp_path, capsys, "files")
-    assert listed["entries"] == [
-        {"group": group, "path": path, "source": "filelist.py", "priority": 100, "outside_root": False}
-        for group, path in entries
+    assert [(row["group"], row["pkg"], row["pkg_path"], row["path"]) for row in listed["entries"]] == [
+        (group, "project", path, f"{BUILD_PREFIX}{path}") for group, path in entries
     ]
 
     gen = _success(tmp_path, capsys, "gen")
@@ -161,14 +162,17 @@ def test_single_root_compile_filelist_golden(
         ),
     ],
 )
-def test_legacy_multiroot_priority_order(
+def test_multiple_pkg_priority_order(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     declaration: list[str],
     priorities: dict[str, int],
     expected: list[tuple[str, int]],
 ) -> None:
-    _project(tmp_path, filelist_dirs=declaration)
+    _project(tmp_path, pkgs={name: {"path": name} for name in declaration})
+    uses = ", ".join(f"use({name!r})" for name in declaration)
+    with (tmp_path / "solouvm.conf.py").open("a", encoding="utf-8") as config:
+        config.write(f'CFG["use"] = [{uses}]\n')
     for name in declaration:
         priority = f"PRIORITY = {priorities[name]}\n" if name in priorities else ""
         _write(tmp_path / name / "filelist.py", f'{priority}FILES = ["src.sv"]\n')
@@ -176,10 +180,10 @@ def test_legacy_multiroot_priority_order(
 
     listed = _success(tmp_path, capsys, "files")
     assert [(source["source"], source["priority"]) for source in listed["sources"]] == [
-        (f"{name}/filelist.py", priority) for name, priority in expected
+        (name, priority) for name, priority in expected
     ]
     assert [(entry["path"], entry["priority"]) for entry in listed["entries"]] == [
-        (f"{name}/src.sv", priority) for name, priority in expected
+        (f"{BUILD_PREFIX}{name}/src.sv", priority) for name, priority in expected
     ]
     gen = _success(tmp_path, capsys, "gen")
     build = _build_dir(tmp_path, gen["builds"]["default"])
@@ -188,7 +192,7 @@ def test_legacy_multiroot_priority_order(
     ).encode("utf-8")
 
 
-def test_build_key_and_cache_survive_checkout_copy(
+def test_checkout_copy_preserves_semantic_key_and_rebuilds_at_new_root(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     original = tmp_path / "original"
@@ -204,56 +208,36 @@ def test_build_key_and_cache_survive_checkout_copy(
 
     moved = tmp_path / "another" / "checkout"
     shutil.copytree(original, moved, symlinks=True)
-    assert _success(moved, capsys, "gen")["builds"] == {"default": key}
-    assert (_build_dir(moved, key) / "filelist.f").read_bytes() == b"../../../../../rtl/dut.sv\n"
+    moved_key = _success(moved, capsys, "gen")["builds"]["default"]
+    assert moved_key.split("-b", 1)[0] == key.split("-b", 1)[0]
+    assert moved_key != key
+    assert (_build_dir(moved, moved_key) / "filelist.f").read_bytes() == b"../../../../../rtl/dut.sv\n"
     code, envelope, events = _command(moved, capsys, "regress")
     assert code == 0, envelope
-    assert [(event["mode"], event["build_key"]) for event in events if event["event"] == "build_cached"] == [
-        ("default", key)
-    ]
+    assert not any(event["event"] == "build_cached" for event in events)
+    assert (_build_dir(moved, key) / ".ok").is_file()
+    assert (_build_dir(moved, moved_key) / ".ok").is_file()
+    code, envelope, events = _command(moved, capsys, "regress")
+    assert code == 0, envelope
+    assert [event["build_key"] for event in events if event["event"] == "build_cached"] == [moved_key]
 
 
-@pytest.fixture(params=["absolute", "env-var", "library-directory"])
-def legacy_filelist_entry(request: pytest.FixtureRequest, tmp_path: Path) -> tuple[Path, str, str, str]:
+@pytest.mark.parametrize("kind", ["absolute", "env-var", "library-directory", "escape"])
+def test_implicit_project_rejects_legacy_entry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str,
+) -> None:
     root = tmp_path / "checkout"
     _project(root)
     _write(root / "rtl/dut.sv", "// test source\n")
     _write(root / "vendor/cell.v", "// test library\n")
     entries = {
-        "absolute": (str(tmp_path / "external.sv"), str(tmp_path / "external.sv")),
-        "env-var": ("$IP_ROOT/extra.sv", "$IP_ROOT/extra.sv"),
-        "library-directory": ("-y vendor", f"-y {BUILD_PREFIX}vendor"),
+        "absolute": str(tmp_path / "external.sv"),
+        "env-var": "$IP_ROOT/extra.sv",
+        "library-directory": "-y vendor",
+        "escape": "../external.sv",
     }
-    entry, rendered = entries[request.param]
-    _write(root / "filelist.py", f'FILES = ["rtl/dut.sv", {entry!r}]\n')
-    return root, request.param, entry, rendered
-
-
-def test_current_filelist_accepts_legacy_entry(
-    legacy_filelist_entry: tuple[Path, str, str, str], capsys: pytest.CaptureFixture[str],
-) -> None:
-    root, kind, entry, rendered = legacy_filelist_entry
-    listed = _success(root, capsys, "files")
-    files = [(row["path"], row["outside_root"]) for row in listed["entries"]]
-    if kind == "library-directory":
-        assert files == [("rtl/dut.sv", False)]
-        assert [directive["value"] for directive in listed["libs"]] == [entry]
-        expected = f"{rendered}\n{BUILD_PREFIX}rtl/dut.sv\n"
-    else:
-        assert files == [("rtl/dut.sv", False), (entry, kind == "absolute")]
-        expected = f"{BUILD_PREFIX}rtl/dut.sv\n{rendered}\n"
-    gen = _success(root, capsys, "gen")
-    filelist = _build_dir(root, gen["builds"]["default"]) / "filelist.f"
-    assert filelist.read_bytes() == expected.encode("utf-8")
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Unified pkg migration rejects legacy FILES entries")
-def test_migrated_filelist_rejects_legacy_entry(
-    legacy_filelist_entry: tuple[Path, str, str, str], capsys: pytest.CaptureFixture[str],
-) -> None:
-    root, kind, _, _ = legacy_filelist_entry
+    _write(root / "filelist.py", f'FILES = ["rtl/dut.sv", {entries[kind]!r}]\n')
     code, envelope, _ = _command(root, capsys, "files")
     assert code == 2, envelope
     assert envelope["error"]["code"] == "CFG_INVALID"
-    if kind == "library-directory":
-        assert "pkg" in envelope["error"]["hint"]
+    assert "pkg" in envelope["error"]["hint"]

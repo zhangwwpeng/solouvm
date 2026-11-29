@@ -1,4 +1,6 @@
 CFG = {
+    "pkgs": {"project": {"path": "."}},
+    "use": [use("project")],
     "top": "tb_top",
     "simulators": [{
         "name": "fake",

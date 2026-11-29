@@ -71,6 +71,13 @@ def _source_error(
     return ConfigError(f"pkg {pkg.name!r} {field_name}: {message}", file=file, hint=hint)
 
 
+_PATH_MIGRATION = (
+    'FILES = ["$IP_ROOT/dut.sv"] → '
+    'CFG["pkgs"] = {"ip": {"path": "$IP_ROOT", "b_path": "/farm/ip"}}; '
+    'CFG["use"] = [use("ip")]; put FILES = ["dut.sv"] in the ip pkg filelist.py'
+)
+
+
 def _strings(source: PkgSource, name: str) -> list[str]:
     values = source.metadata.get(name, ())
     if not isinstance(values, (list, tuple)) or not all(isinstance(item, str) for item in values):
@@ -91,7 +98,7 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
                 hint=(_MIRROR_HINT if pkg.external else
                       f"run 'solouvm pkg sync {pkg.name} --sim {config.active_simulator}'" if pkg.git else None),
             )
-            if pkg.git:
+            if pkg.git or config.implicit_project or not pkg.external:
                 raise ConfigError(error.message, code="FILES_MISSING", file=file, hint=error.hint)
             raise error
         try:
@@ -177,7 +184,7 @@ class _PkgCollector:
                 or any(char in raw for char in "$~\r\n\0")):
             raise _source_error(
                 self.source.pkg, origin, field_name, f"expected a pkg-relative path, got {raw!r}",
-                hint="declare external locations with pkgs path and b_path",
+                hint=_PATH_MIGRATION,
             )
         return base / path
 
@@ -187,7 +194,8 @@ class _PkgCollector:
         pkg = self.source.pkg
         lexical = Path(os.path.normpath(candidate))
         if not lexical.is_relative_to(pkg.root):
-            raise _source_error(pkg, origin, field_name, f"path escapes pkg root: {candidate}")
+            raise _source_error(pkg, origin, field_name, f"path escapes pkg root: {candidate}",
+                                hint=_PATH_MIGRATION)
         reason = self._exclusion(lexical, origin, field_name, globbed)
         if reason:
             self.result.excluded.append(PkgInput(
@@ -200,7 +208,8 @@ class _PkgCollector:
         except (OSError, RuntimeError) as exc:
             raise _source_error(pkg, origin, field_name, f"cannot resolve {candidate}: {exc}") from exc
         if not resolved.is_relative_to(pkg.root):
-            raise _source_error(pkg, origin, field_name, f"path escapes pkg root: {candidate}")
+            raise _source_error(pkg, origin, field_name, f"path escapes pkg root: {candidate}",
+                                hint=_PATH_MIGRATION)
         item = PkgInput(resolved, resolved.relative_to(pkg.root).as_posix(), pkg, group,
                         self.source.priority, origin, "outside-root" if pkg.external else "-")
         if resolved != lexical and (reason := self._exclusion(resolved, origin, field_name, globbed)):
@@ -262,7 +271,8 @@ class _PkgCollector:
             index = next(index for index, part in enumerate(parts) if any(char in part for char in "*?["))
             prefix = base.joinpath(*parts[:index])
             if ".." in parts[index:]:
-                raise _source_error(self.source.pkg, origin, "FILES", f"'..' after a wildcard: {raw!r}")
+                raise _source_error(self.source.pkg, origin, "FILES", f"'..' after a wildcard: {raw!r}",
+                                    hint=_PATH_MIGRATION)
             prefix_item = self._input(prefix, group, origin, "FILES", globbed=True)
             if prefix_item is None:
                 return
@@ -367,7 +377,8 @@ class _PkgCollector:
                 item = PkgInput(pkg.root / argument, argument, pkg, group, self.source.priority,
                                 origin, "excluded:unsupported")
                 error = _source_error(pkg, origin, "FILES", f"excluded:unsupported -y directory {argument!r}",
-                                      hint="declare that directory as a pkg")
+                                      hint='FILES = ["-y vendor"] → put FILES = ["*.v"] in vendor/filelist.py '
+                                           'and select use("vendor") from pkgs={"vendor": {"path": "vendor"}}')
                 raise PkgInputError(error, item)
             if token in {"-f", "-F", "-v"}:
                 if index == len(tokens) or tokens[index].startswith(("-", "+")):

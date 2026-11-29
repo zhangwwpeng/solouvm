@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,9 +10,6 @@ from solouvm.collect.pkg import PkgInput, PkgResolution, resolve_pkgs
 from solouvm.config.schema import Config
 from solouvm.errors import ConfigError
 from solouvm.providers.base import Provider
-
-IGNORED_DIRS = {".git", ".svn", "__pycache__"}
-
 
 @dataclass
 class PkgFileList(FileList):
@@ -74,24 +70,6 @@ def package_options(files: FileList) -> list[str]:
         for token in (item.value.split(" ", 1)
                       if item.value.startswith(("-timescale ", "-ntb_opts ")) else [item.value])
     ]
-
-
-def managed_sync_files(files: FileList | None, root: Path) -> list[str]:
-    if not isinstance(files, PkgFileList) or files.resolution is None:
-        return []
-    paths = []
-    for source in files.resolution.sources:
-        if source.pkg.git is None:
-            continue
-        checkout = root / ".solouvm/packages" / source.pkg.name
-        for directory, dirs, names in os.walk(checkout):
-            dirs[:] = sorted(set(dirs) - IGNORED_DIRS)
-            paths.extend(
-                (Path(directory) / name).relative_to(root).as_posix()
-                for name in sorted(names)
-                if name not in IGNORED_DIRS and (Path(directory) / name).is_file()
-            )
-    return sorted(set(paths))
 
 
 def external_packages(files: FileList) -> list[tuple[str, str]]:

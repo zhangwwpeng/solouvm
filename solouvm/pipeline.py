@@ -27,7 +27,7 @@ from solouvm.gen import (
     render_run_job,
     write_generated_project_files,
 )
-from solouvm.gen.pkg import PkgFileList, check_external_packages, managed_sync_files, package_files
+from solouvm.gen.pkg import PkgFileList, check_external_packages, package_files
 from solouvm.history import (
     capture_env,
     controller_is_active,
@@ -248,7 +248,6 @@ def _preview_gen(
     for mode, key in sorted(build_keys.items()):
         manifest.extend(f"{build_path(mode, plan.simulator or backend.name, key)}/{gf}" for gf in group_files)
     manifest.extend(package_sync_files(root, config))
-    manifest.extend(managed_sync_files(files, root))
     return sorted(set(manifest))
 
 
@@ -654,8 +653,6 @@ def _gen_manifest(
                 manifest.append(rel)
     if config is not None:
         manifest.extend(package_sync_files(root, config))
-        if config.pkgs is not None:
-            manifest.extend(managed_sync_files(package_files(config), root))
     return sorted(set(manifest))
 
 

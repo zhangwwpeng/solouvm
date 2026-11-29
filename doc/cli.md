@@ -114,7 +114,7 @@ solouvm [全局参数] <命令> [命令参数]
 
 ### `solouvm init`
 
-在当前目录生成起步项目（Z-01、U-03）：`solouvm.conf.py`、`filelist.py`、`tbspec.py`、`case.py`、系统文档骨架、`.gitignore` 条目，以及按 uvm-style.md 生成的示例 env、agent、test。默认使用 `fake` 后端，生成后直接 `solouvm regress` 即可跑通。已有同名文件时不覆盖，报错退出。
+在当前目录生成起步项目（Z-01、U-03）：`solouvm.conf.py`、`filelist.py`、`tbspec.py`、`case.py`、系统文档骨架、`.gitignore` 条目，以及按 uvm-style.md 生成的示例 env、agent、test。生成的配置声明 `pkgs` 和 `use`，以项目根的清单作为 `project` 包。默认使用 `fake` 后端，生成后直接 `solouvm regress` 即可跑通。已有同名文件时不覆盖，报错退出。
 
 | 参数 | 说明 |
 |------|------|
@@ -132,11 +132,9 @@ solouvm [全局参数] <命令> [命令参数]
 
 ### `solouvm files`
 
-先按来源列出优先级和各组文件、指令的数量，再逐行显示文件的分组、路径、来源、优先级和备注。需要在执行端提供相同绝对路径的外部文件标记为 `[OUTSIDE ROOT]`。
+按包汇总标签、来源、优先级及其来源、从 0 开始的 `USE#`、文件与指令计数和状态。文件明细按包拓扑顺序及包内 `rtl → tb → top` 顺序展示。项目内文件路径相对于构建目录，外部文件显示 B 端绝对路径并标记 `outside-root`。
 
-默认仅汇总指令数量。可组合使用 `--incdirs`、`--defines`、`--libs` 展开对应指令及其来源。`--json` 始终提供 `sources`、`entries`、`incdirs`、`defines`、`libs` 和 `totals`。`--limit` 限制文件明细行数，`--limit 0` 显示全部文件。
-
-使用 `pkgs` / `use` 时，汇总包含包名、标签、来源、优先级及其来源、从 0 开始的 `USE#`、文件与指令计数和状态。明细按包拓扑顺序及包内 `rtl → tb → top` 顺序展示。包内文件显示相对于构建目录的路径，外部文件显示 B 端绝对路径。JSON 提供 `sources`、`entries`、`excluded` 和带来源的 `directives`。
+可用 `--incdirs`、`--defines`、`--libs` 展开对应指令及来源。`--json` 提供 `sources`、`entries`、`excluded`、`directives` 和 `total`。`--limit` 限制明细行数，`--limit 0` 显示全部。
 
 | 参数 | 说明 |
 |------|------|
@@ -597,7 +595,7 @@ eval "$(solouvm completion bash)"       # bash
 
 ### `solouvm pkg list | sync | update`
 
-管理默认仿真器实例的生效包。三个子命令均接受 `--sim NAME` 选择实例，或 `--all` 操作全部实例用到的包。
+管理默认仿真器实例在 `use` 中选择的包，声明放在 `pkgs`。三个子命令均接受 `--sim NAME` 选择实例，或 `--all` 操作全部实例用到的包。
 
 | 子命令 | 说明 | `--role triage` |
 |--------|------|------------------|

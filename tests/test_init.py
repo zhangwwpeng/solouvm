@@ -108,7 +108,8 @@ def test_init_fake_project_runs_and_judges_pass(tmp_path: Path) -> None:
     run_mk = sol_dir / "runs" / run_id / "run.mk"
     run_mk.parent.mkdir(parents=True, exist_ok=True)
     run_mk.write_text(
-        render_run_mk(plan=plan, config=cfg, files=fl, build_keys=build_keys, backend=backend),
+        render_run_mk(plan=plan, config=cfg, files=fl, build_keys=build_keys, backend=backend,
+                      b_root=str(tmp_path.resolve())),
         encoding="utf-8",
     )
 

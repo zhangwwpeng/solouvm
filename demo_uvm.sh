@@ -85,7 +85,7 @@ run_single_case() {
 if [ "${SIM}" = "fake" ]; then
   mkdir -p "${DEMO_DIR}/rtl" "${DEMO_DIR}/tb"
   cat > "${DEMO_DIR}/rtl/adder.sv" <<'EOF'
-module tb_top;
+module adder;
 endmodule
 EOF
   cat > "${DEMO_DIR}/tb/tb_top.sv" <<'EOF'
@@ -126,6 +126,8 @@ EOF
 
   cat > "${DEMO_DIR}/solouvm.conf.py" <<'EOF'
 CFG = {
+    "pkgs": {"project": {"path": "."}},
+    "use": [use("project")],
     "top": "tb_top",
     "simulators": [{"name": "fake", "builtin": "fake", "overrides": {
         "build": "touch {simv}",
@@ -261,6 +263,8 @@ ssh -o ControlMaster=auto -o ControlPersist=120 -o "ControlPath=${CTL_PATH}" "${
 
 cat > "${DEMO_DIR}/solouvm.conf.py" <<EOF
 CFG = {
+    "pkgs": {"project": {"path": "."}},
+    "use": [use("project")],
     "simulators": [{"name": "${SIM}", "builtin": "${SIM}", "provider": "remote", "setup": '${SETUP}'}],
     "top": "tb_top",
     "provider": "remote",

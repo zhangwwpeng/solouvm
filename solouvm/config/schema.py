@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import posixpath
 import re
 from collections.abc import Callable
 from copy import deepcopy
@@ -60,8 +59,6 @@ DEFAULTS: dict[str, object] = {
         "where": "auto",
     },
     "case_dirs": [],
-    "filelist_dirs": [],
-    "rootdirs": {},
     "system_doc": [],
     "triage": {
         "pass_policy": "changed",
@@ -74,7 +71,6 @@ DEFAULTS: dict[str, object] = {
     "history": {"keep": 50},
     "limits": {"max_jobs": 2000},
     "plugins": [],
-    "packages": {},
     "uvm": {"templates": None},
 }
 
@@ -148,12 +144,6 @@ def v_int(minimum: int) -> Validator:
     return check
 
 
-def v_any_int(path: str, value: object) -> object:
-    if not _is_int(value):
-        raise invalid(path, "int", value)
-    return value
-
-
 def v_optional(inner: Validator, expected: str) -> Validator:
     def check(path: str, value: object) -> object:
         if value is None:
@@ -170,36 +160,6 @@ def v_str_list(path: str, value: object) -> object:
     if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) for v in value):
         raise invalid(path, "list[str]", value)
     return list(value)
-
-
-def normalize_relative_dir(path: str, item: object) -> str:
-    """Validate and normalize a relative directory entry (reject empty, newlines, absolute)."""
-    if not isinstance(item, str) or not item.strip():
-        raise invalid(path, "non-empty relative directory path", item)
-    if "\n" in item or "\r" in item:
-        raise ConfigError(f"{path}: directory {item!r} cannot contain newlines", code="CFG_INVALID")
-    clean = item.strip()
-    if (
-        Path(clean).is_absolute()
-        or clean.startswith(("/", "\\"))
-        or (len(clean) >= 2 and clean[1] == ":")
-    ):
-        raise ConfigError(
-            f"{path}: directory {item!r} must be a relative path from project root "
-            "(e.g. '../rtl')",
-            code="CFG_INVALID",
-            hint=(
-                "use a relative path matching the RTL/DV layout, "
-                "or use CFG['packages'] for external absolute paths"
-            ),
-        )
-    norm = posixpath.normpath(clean.replace("\\", "/"))
-    return "." if norm == "" else norm
-
-
-def v_relative_dir_list(path: str, value: object) -> object:
-    items = v_str_list(path, value)
-    return [normalize_relative_dir(path, item) for item in items]  # type: ignore[union-attr]
 
 
 def v_str_or_list(path: str, value: object) -> object:
@@ -351,8 +311,6 @@ SPEC: dict[str, object] = {
         "where": v_choice("local", "remote", "auto"),
     },
     "case_dirs": v_str_list,
-    "filelist_dirs": v_relative_dir_list,
-    "rootdirs": v_any,
     "system_doc": v_str_list,
     "triage": {
         "pass_policy": v_choice("none", "changed", "all"),
@@ -365,7 +323,6 @@ SPEC: dict[str, object] = {
     "history": {"keep": v_int(1)},
     "limits": {"max_jobs": v_int(1)},
     "plugins": v_str_list,
-    "packages": v_any,
     "uvm": {"templates": v_optional(v_nonempty_str, "non-empty str")},
 }
 
@@ -495,7 +452,7 @@ class PackageConfig:
     priority: int | None = None
 
 
-SIMULATOR_SETTINGS = ("packages", "top", "defines", "incdirs", "builds", "run", "checks")
+SIMULATOR_SETTINGS = ("top", "defines", "incdirs", "builds", "run", "checks")
 _PKG_COMMIT = re.compile(r"\{pkg_commit:([^{}]*)\}")
 
 
@@ -551,27 +508,6 @@ class SimulatorSettings:
         return {"defines": defines, "run": replace(self.run, opts=opts), "checks": checks}
 
 
-@dataclass(frozen=True)
-class RootDirConfig:
-    path: str
-    priority: int | None = None
-
-
-def resolve_rootdir_path(root: Path, path: str, field_name: str) -> Path:
-    if "$" in path or "\x00" in path or "\n" in path or "\r" in path:
-        raise invalid(field_name, "a literal directory path without variables or control characters", path)
-    try:
-        resolved = (root / path).resolve()
-    except (OSError, RuntimeError) as exc:
-        raise ConfigError(f"{field_name}: cannot resolve {path!r}: {exc}") from None
-    if not resolved.is_relative_to(root.resolve()):
-        raise ConfigError(
-            f"{field_name}: {resolved} is outside project root {root}",
-            hint="only rootdirs inside the project are supported",
-        )
-    return resolved
-
-
 @dataclass
 class Config:
     root: Path
@@ -600,12 +536,11 @@ class Config:
     plugins: list[str]
     uvm: UvmConfig
     packages: dict[str, PackageConfig] = field(default_factory=dict)
-    filelist_dirs: list[str] = field(default_factory=list)
     sources: dict[str, str] = field(default_factory=dict)  # 键路径 -> default|conf|local|cli
     provider_override: str | None = None
-    rootdirs: dict[str, RootDirConfig] = field(default_factory=dict)
     _sim_settings: dict[str, SimulatorSettings] = field(default_factory=dict, repr=False, compare=False)
     pkgs: dict[str, Pkg] | None = None
+    implicit_project: bool = False
     _pkg_uses: dict[str, tuple[PackageUse, ...]] = field(default_factory=dict, repr=False)
 
     @property
@@ -624,11 +559,6 @@ class Config:
         if name not in self.simulators:
             known = ", ".join(sorted(self.simulators))
             raise ConfigError(f"unknown simulator {name!r}; declared simulators: {known}")
-
-    def packages_for_simulator(self, name: str) -> dict[str, PackageConfig]:
-        self._require_simulator(name)
-        settings = self._sim_settings.get(name)
-        return settings.packages if settings is not None else self.packages
 
     def for_simulator(self, name: str) -> Config:
         self._require_simulator(name)
@@ -653,6 +583,7 @@ class Config:
     def select_simulator(self, name: str) -> SimulatorProfile:
         view = self.for_simulator(name)
         self.active_simulator = name
+        self.packages = view.packages
         for field_name in SIMULATOR_SETTINGS:
             setattr(self, field_name, getattr(view, field_name))
         return self.profile

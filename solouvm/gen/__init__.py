@@ -14,7 +14,7 @@ from solouvm.gen.makefile import (
     render_root_makefile,
     render_run_mk,
 )
-from solouvm.gen.pkg import managed_sync_files, package_files
+from solouvm.gen.pkg import package_files
 from solouvm.gen.scripts import LAUNCH_SH, RUN_JOB_SH, render_launch, render_run_job
 from solouvm.gen.shell import make_escape, relpath, sh_quote
 from solouvm.packages import package_sync_files
@@ -115,6 +115,5 @@ def write_generated_project_files(
     _write_text(root / run_mk_rel, run_mk_text)
     manifest.append(run_mk_rel)
     manifest.extend(package_sync_files(root, config))
-    manifest.extend(managed_sync_files(files, root))
 
     return sorted(set(manifest))

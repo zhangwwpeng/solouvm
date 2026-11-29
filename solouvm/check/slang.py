@@ -24,7 +24,6 @@ from solouvm.gen.pkg import (
     PkgFileList,
     check_external_packages,
     input_path,
-    managed_sync_files,
     package_files,
 )
 from solouvm.gen.shell import check_no_newlines, relpath, sh_quote
@@ -851,8 +850,7 @@ def run_slang(
     else:
         files = package_files(config, files)
         check_external_packages(files, provider)
-        push_list = sorted({f"{check_rel}/check.f", *package_sync_files(root, config),
-                            *managed_sync_files(files, root)})
+        push_list = sorted({f"{check_rel}/check.f", *package_sync_files(root, config)})
         provider.sync.push(provider.transport, str(root), push_list)
         rc, stdout, stderr = _exec_slang_remote(provider=provider, argv=argv, check_rel=check_rel)
     duration_s = time.monotonic() - start

@@ -7,7 +7,6 @@ from pathlib import Path
 
 from solouvm.backends import get_backend
 from solouvm.collect.cases import collect_cases
-from solouvm.collect.files import collect_files, load_filelist
 from solouvm.config.load import load_config
 from solouvm.errors import ConfigError
 from solouvm.gen.makefile import render_root_makefile
@@ -92,14 +91,17 @@ def _render_conf(*, simulator: str, bare: bool) -> str:
                 "slang_args": ["--timescale", "1ns/1ps"],
             }},
             "case_dirs": [],
-            "filelist_dirs": [],
+            "pkgs": {{"project": {{"path": "."}}}},
+            "use": [use("project")],
             "system_doc": {sys_doc},
         }}
         """
     )
 
 
-def _render_filelist() -> str:
+def _render_filelist(*, bare: bool) -> str:
+    if bare:
+        return "FILES = []\n"
     return textwrap.dedent(
         """\
         FILES = {
@@ -305,7 +307,6 @@ def _self_validate(root_path: Path, *, bare: bool) -> None:
         cfg = load_config(root_path / "solouvm.conf.py")
         load_tbspec(root_path)
         if not bare:
-            collect_files(root_path, load_filelist(root_path))
             _check_svh(root_path)
         cases = collect_cases(cfg)
         for case in cases:
@@ -336,7 +337,7 @@ def init_project(
     root_path = Path(root)
     targets: dict[Path, str] = {
         Path("solouvm.conf.py"): _render_conf(simulator=simulator, bare=bare),
-        Path("filelist.py"): _render_filelist(),
+        Path("filelist.py"): _render_filelist(bare=bare),
         Path("tbspec.py"): _render_tbspec(),
         Path("case.py"): _render_case(simulator),
     }

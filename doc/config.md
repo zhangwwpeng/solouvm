@@ -89,7 +89,8 @@ CFG = {
 
     "check": {"slang": "slang", "uvm_src": "${UVM_HOME}/src", "exclude": ["ip/encrypted/**"]},
     "case_dirs": ["cases"],
-    "filelist_dirs": ["../rtl"],
+    "pkgs": {"project": {"path": "."}},
+    "use": [use("project")],
     "system_doc": ["doc/verif/system.md"],
     "triage": {"pass_policy": "changed", "packet_limit": 20000, "debug_dir": "docs/debug"},
     "doc": {"lang": "zh", "out": "docs/cases"},
@@ -119,7 +120,8 @@ CFG = {
 | `provider` | str | `"local"` | 默认使用哪个 provider；通常留给 `solouvm.local.py` 设置 | |
 | `check` | dict | 见 2.9 | fast compile 参数 | E |
 | `case_dirs` | list[str] | `[]` | 自动收集 `cases/*.py` 的目录 | M-15 |
-| `filelist_dirs` | list[str] | `[]` | 额外查找 `filelist.py` 的相对目录列表（先查项目根 `dv/`，再按序追加） | |
+| `pkgs` | dict | 隐式 `project` | 包声明，见 §2.6 | |
+| `use` | list | `[use("project")]`（省略 `pkgs` 时） | 生效包列表，显式声明 `pkgs` 时在全局或每个实例提供 | |
 | `system_doc` | list[str] | `[]` | 项目级验证说明文档，附在每个分诊上下文包中 | AI-03 |
 | `triage` | dict | 见 2.10 | 分诊策略 | AI-05 |
 | `doc` | dict | `{"lang": "zh", "out": "docs/cases"}` | 导出文档的语言与默认输出目录 | M-08 |
@@ -206,11 +208,11 @@ CFG = {
 }
 ```
 
-包来源可以是 Git URL 简写、`{"git": URL, "ref": REF}`、`path`（也可写 `dir`）或 `dotf`。Git 来源从 `.solouvm/packages/<name>` 读取已有检出。`path` 与 `dotf` 在 A 端展开环境变量。项目外的包须在 A 端可读，并声明字面绝对 `b_path` 供 B 使用。`kind` 可用任意非空字符串，只供展示和筛选。
+包来源可以是 Git URL 简写、`{"git": URL, "ref": REF}`、`path`（也可写 `dir`）或 `dotf`。Git 来源使用 `.solouvm/packages/<name>`，支持 `ref` 和检出内的相对 `subdir`。`solouvm pkg sync` 克隆缺失的 Git 包，`solouvm pkg update` 刷新现有检出。`path` 与 `dotf` 在 A 端展开环境变量。项目外的包须在 A 端可读，并声明字面绝对 `b_path` 供 B 使用。`kind` 可用任意非空字符串，只供展示和筛选。
 
 显式 `pkgs` 的生效包由 `use` 决定。仿真器条目中的 `use` 整份替换全局列表。`DEPENDS` 要求被依赖的包排在前面，当前可排入的包按 `priority`、`use` 索引排序。优先级依次取 `use(priority=...)`、包声明值、默认 100。目录包在 `filelist.py` 声明 `PRIORITY`、`DEPENDS`、`LIB`，还可声明 `INCDIRS`、`DEFINES`、`OPTIONS`。`dotf` 包在声明中使用 `priority`、`depends`、`lib`。`use(opts=...)` 为预留字段，预编译库请求会报错。
 
-新模型的清单只接受包内相对路径。`-f` 从包根解释清单内容，`-F` 从清单所在目录解释，`-v` 可引用单文件。绝对路径、变量、`~`、越界和 `-y` 会报错。父包的 glob 自动排除子包文件，显式引用子包文件会报错。`packages`、`rootdirs` 和 `filelist_dirs` 项目仍可使用现有入口。`doctor` 检查生效的外部包在 B 端的 `b_path`。
+新模型的清单只接受包内相对路径。`-f` 从包根解释清单内容，`-F` 从清单所在目录解释，`-v` 可引用单文件。绝对路径、变量、`~`、越界和 `-y` 会报错。父包的 glob 自动排除子包文件，显式引用子包文件会报错。省略 `pkgs` 时，项目根 `filelist.py` 作为隐式 `project` 包读取并应用同一语法。迁移旧键见 §4.5。`doctor` 检查生效的外部包在 B 端的 `b_path`。
 
 ### 2.7 `simulators`
 
@@ -222,14 +224,14 @@ CFG = {
 
 | 键 | 实例覆盖规则 |
 |----|--------------|
-| `packages` | 名称列表从全局包中选取子集。映射仅选取其中的键，同名包递归合并，也可以声明新包。显式空列表或空映射报错。 |
+| `use` | 整份替换全局 `use`，选择全局 `pkgs` 中声明的包。 |
 | `top` | 用非空字符串替换全局顶层模块名。 |
 | `defines` / `incdirs` | 全局列表在前，实例列表在后，按首次出现顺序去重。 |
 | `builds` | 按编译模式递归合并，可追加模式或只改某个字段。 |
 | `run` | 递归合并字典，列表和标量替换。例如 `env` 逐项合并，`opts` 整体替换。 |
 | `checks` | 逐键覆盖，`waivers` 追加。`Case(checks=...)` 在实例之上应用同一规则，`max_uvm_warning=None` 解除限制。 |
 
-生成、同步和运行使用选中实例的包。不同实例的同名 Git 包必须使用相同 URL、`ref` 和 `subdir`，需要不同绑定时请分别命名。`LOCAL["simulators"]` 按实例名合并，也可用包映射修改原包列表中的一个包，其余选中的包继续生效。切换 `git` 和 `path` 时会清理原来源专用字段。
+生成、同步和运行使用选中实例的包。需要不同 Git URL、`ref` 或 `subdir` 时，分别声明包名并在实例中选择。`LOCAL["simulators"]` 按实例名合并，`LOCAL["pkgs"]` 按包名合并。切换来源类型时清理旧来源专用字段。
 
 `defines`、`checks` 的字符串以及 `run.opts` 支持 `{pkg_commit:NAME}`。A 端用选中实例所引用包的克隆目录 `.solouvm/packages/NAME` 中的 Git HEAD 前 12 位替换，例如 `defines: ["VIP_REV={pkg_commit:vip}"]`。没有克隆时替换为 `absent`，名称不在实例生效包集合中时配置加载失败。
 
@@ -328,32 +330,6 @@ push 按显式清单进行（H-08、H-09）：
 | `debug_dir` | `"docs/debug"` | 调试文档的存放目录（入库），文档路径为 `<debug_dir>/<run_id>/<序号>.md` |
 | `weak_signals` | `True` | 是否把 J-19 的虚假 pass 弱信号纳入分诊 |
 
-### 2.12 `packages`
-
-声明外部 Git 或本地路径包（如 VIP / UVM Agent 仓库）：
-
-```python
-CFG = {
-    "simulators": [{"name": "vcs", "builtin": "vcs"}],
-    "top": "tb_top",
-    "packages": {
-        "base_uvc": "https://github.com/org/base_uvc.git",  # 简写，默认当作 git URL
-        "apb_agent": {
-            "git": "https://github.com/org/apb_agent.git",
-            "ref": "v1.2.0",       # 可选：branch / tag / commit
-            # "subdir": "vip/apb", # 可选：仓库内相对子目录
-            # "priority": 50,      # 可选：覆盖包内 filelist.py 的 PRIORITY
-        },
-    },
-}
-```
-
-- 每个包必须包含 `git`（远端仓库）或 `path`（本地目录，常用在 `solouvm.local.py` 中联调），不可同时填写；`solouvm.local.py` 切换 `path` 时会自动清掉继承的 `git`/`ref`（反之亦然）。
-- Git 包拉取到项目内的 `.solouvm/packages/<name>/`：**运行命令时仅检查目录是否存在，存在即直接复用，不存在才执行单次 `git clone`**；不会自动递归拉取子依赖。需主动拉取最新代码时使用 `solouvm pkg update`。
-- **要求每个包目录内必须存在 `filelist.py`**，否则报 `FILES_MISSING`。被宿主作为 package 引入时，仅收集其中的 `rtl` 与 `tb` 组，忽略包自身的 `top` 组（避免与宿主 `tb_top` 冲突）；该仓库独立运行自测时不受影响。
-- 包内 `filelist.py` 可选声明 `PRIORITY = 100`（整数，**数字越小优先级越高、越先编译**；数字越大越靠后）与 `DEPENDS = ["base_uvc"]`：按 `(effective_priority, CFG['packages'] 声明顺序)` 排序后依次校验，若 `DEPENDS` 中的包未在宿主 `CFG['packages']` 中配置或尚未加载（优先级倒挂/成环），立即报错 `CFG_INVALID`。
-- 推送到执行机 B 时，已克隆到 `.solouvm/packages/` 下的包文件（不含 `.git/`）会自动纳入同步清单。
-
 ### 2.11 环境变量展开
 
 字符串中可以写 `${VAR}`。按值在哪里使用，分两类处理（C-03）：
@@ -361,12 +337,9 @@ CFG = {
 | 类别 | 字段 | 处理 |
 |------|------|------|
 | 只在 A 上使用 | `providers` 中的主机、远端目录、`ssh_opts`；`check` 的各项（`check.where=local` 时）；`system_doc`、`doc`、`triage` 中的路径 | 加载时在 A 上展开；可写 `${VAR:-默认值}`；未设置且无默认值时报错 |
-| 写进生成物、在 B 上使用 | `incdirs`、`defines`、`builds.*`、`run.opts`、`run.env`、`simulators` 中的命令、`job.pre` / `job.post`、`setup`、文件清单条目 | 由 B 上的 shell 或仿真器展开环境变量 |
+| 写进生成物、在 B 上使用 | `incdirs`、`defines`、`builds.*`、`run.opts`、`run.env`、`simulators` 中的命令、`job.pre` / `job.post`、`setup` | 由 B 上的 shell 或仿真器展开环境变量 |
 
-规则：
-
-- 写进 `.f` 文件的值只允许 `${VAR}` 形式，不允许 `${VAR:-默认值}`（仿真器不认）；`validate` 检查。
-- 不确定：各仿真器对 `.f` 文件中 `${VAR}` 的展开支持需逐一核对；slang 在 A 上运行时，由 solouvm 用 A 的环境先展开再交给 slang。
+包声明的 `git`、`ref`、`path`、`dir` 和 `dotf` 在 A 端展开环境变量。`b_path` 写成 B 端的字面绝对路径。清单 `FILES`、清单 `INCDIRS` 和导入 `.f` 的路径均使用包内相对路径。
 
 ## 3. `solouvm.local.py`
 
@@ -424,7 +397,7 @@ FILES = {
 | `tb` | UVM 包、agent、sequence、interface | 是 |
 | `top` | `tb_top`、`bind`、任何引用 DUT 层次路径的代码 | 否 |
 
-- 三组都可省略，省略即为空。合并的 `filelist.f` 按 rtl → tb → top 的顺序拼接。
+- 三组都可省略，省略即为空。合并的 `filelist.f` 按包的拓扑顺序拼接，每个包内按 rtl → tb → top 展开。
 - 也可以直接写列表 `FILES = [...]`，等同于全部放进 `rtl` 组；这时 `check` 无法执行 fake_top，会给出提示。
 - 同一文件出现多次时只保留第一次。
 - 生成的文件清单中，路径都改写为相对于工具运行目录（编译目录、check 目录）的形式，项目可以整体搬移（N-05）。
@@ -437,18 +410,12 @@ FILES = {
 |------|------|
 | `rtl/a.sv` | 单个文件 |
 | `rtl/*.sv`、`rtl/**/*.sv` | glob，按文件名排序后展开 |
-| `-f path.f` / `-F path.f` | 导入已有 `.f`；`-f` 内的相对路径相对当前工作目录，`-F` 相对该 `.f` 所在目录（与 Xcelium 的语义一致；各仿真器对 `-f` 的约定不同，实现前逐一核对） |
-| `+incdir+dir` | 本组的 include 目录 |
-| `+define+NAME=VALUE` | 本组的宏 |
-| `-v file` / `-y dir` / `+libext+.v+.sv` | 库文件与库目录 |
+| `-f path.f` / `-F path.f` | 导入 `.f`，`-f` 的内容相对包根，`-F` 的内容相对该 `.f` 所在目录 |
+| `+incdir+dir` | 全局 include 目录 |
+| `+define+NAME=VALUE` | 全局宏 |
+| `-v file` / `+libext+.v+.sv` | 单个库文件和库文件扩展名 |
 
-导入的 `.f` 按同样规则递归解析（F-06）。其中的绝对路径与环境变量：
-
-- 位于项目根之内的绝对路径，转成相对路径；
-- 位于项目根之外的，保持原样，并在 `solouvm files` 中标出——这些文件 B 上必须存在相同路径（F-07）；
-- `$VAR` / `${VAR}` 原样保留，由 B 上的仿真器展开，A 不展开（不确定：各仿真器的支持情况，见 §2.11）。
-
-任一条目匹配不到文件时报错，列出全部缺失条目（F-03）。
+导入的 `.f` 按同样规则递归解析。清单路径须解析到该包内，绝对路径、变量、`~`、越界或 `-y` 会触发 `CFG_INVALID`。未匹配到文件的条目会报告所在的包和清单。
 
 ### 4.3 函数形式
 
@@ -458,7 +425,7 @@ FILES = {
 
 ### 4.4 包优先级与依赖声明（`PRIORITY` / `DEPENDS`）
 
-任意 `filelist.py`（尤其是通过 `CFG["packages"]` 引入的库）均可在模块顶层可选声明：
+每个目录包可以在 `filelist.py` 顶层声明优先级和依赖。
 
 ```python
 PRIORITY = 50                 # 整数，默认 100；数字越小优先级越高（越先编译），数字越大越晚编译
@@ -469,43 +436,23 @@ FILES = {
 }
 ```
 
-- 宿主 `filelist.py` 也可以写 `DEPENDS = ["apb_agent"]`，在所有 package 加载完成后校验其依赖是否已配齐。
-- 被作为 package 收集时，`FILES` 中的相对路径、`glob`、`+incdir+`、`-f`/`-F`、`-v`/`-y` 均以该 package 根目录为基准展开，仅并入 `rtl` 与 `tb` 组（跳过 `top`）。
+`DEPENDS` 引用当前生效 `use` 中的包，依赖方排在其依赖之后。同层按有效优先级及 `use` 顺序排序，`top` 组参与编译，可在接入第三方包时将其独立自测入口移出共享清单。
 
-### 4.5 多目录与 RTL 独立目录（`filelist_dirs`）
+### 4.5 迁移对照
 
-当验证环境与 DUT 处于固定相对层级、但 RTL 不在 `dv/`（即 `solouvm.conf.py` 所在目录）内部时（例如同级目录 `repo/rtl` 与 `repo/dv`），可以在 `CFG["filelist_dirs"]` 中声明额外的相对目录列表：
+旧键出现在 `CFG`、`LOCAL` 或仿真器条目中会触发 `CFG_INVALID`。将以下片段放入配置字典，按项目实际目录与包名替换示例值。
 
-```python
-CFG = {
-    "simulators": [{"name": "vcs", "builtin": "vcs"}],
-    "top": "tb_top",
-    "filelist_dirs": ["../rtl"],
-}
-```
+| 旧写法 | 新写法 |
+|--------|--------|
+| `"packages": {"vip": "https://example.org/vip.git"}` | `"pkgs": {"vip": {"git": "https://example.org/vip.git"}}, "use": [use("vip")]` |
+| `"packages": {"vip": {"path": "vip", "priority": 20}}` | `"pkgs": {"vip": {"path": "vip"}}, "use": [use("vip", priority=20)]` |
+| `"rootdirs": {"rtl": "rtl"}` | `"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")]` |
+| `"filelist_dirs": ["rtl"]` | `"pkgs": {"rtl": {"path": "rtl"}, "project": {"path": "."}}, "use": [use("rtl"), use("project")]` |
+| 仿真器条目 `"packages": ["vip"]` | 仿真器条目 `"use": [use("vip")]`，全局 `pkgs` 声明 `vip` |
+| `FILES = ["$IP_ROOT/dut.sv"]` 或绝对路径 | `"pkgs": {"ip": {"path": "$IP_ROOT", "b_path": "/farm/ip"}}, "use": [use("ip")]`，在镜像目录 `filelist.py` 写 `FILES = ["dut.sv"]` |
+| `FILES = ["-y vendor"]` | 给 `vendor/filelist.py` 写 `FILES = ["*.v"]`，声明 `"pkgs": {"vendor": {"path": "vendor"}}` 并加入 `use("vendor")` |
 
-- 查找顺序：默认先检查项目根目录（`dv/`）下的 `filelist.py`（若存在则先加载），再按 `CFG["filelist_dirs"]` 声明顺序依次查找各目录中的 `filelist.py`；如设置了 `filelist_dirs` 且其中已有 `filelist.py`，项目根目录自身的 `filelist.py` 也可以省略。
-- **必须填写相对路径**（相对 `solouvm.conf.py` 所在目录，如 `../rtl`），禁止填写绝对路径（需要跨仓库或绝对路径引入外部依赖时请使用 `CFG["packages"]`）。
-- 各追加 `filelist.py` 内的相对路径、`glob`、`+incdir+`、`-f`/`-F`、`-v`/`-y` 均以该 `filelist.py` 所在目录为基准解析，并保持**相对路径**形式（如 `../rtl/...`，写入编译/check 目录 `.f` 时自动换算为 `../../../../../rtl/...` / `../../../rtl/...`），便于工作区或远端镜像保持同构搬移，且本地存在时构建键依然可复用。
-- 追加目录中的 `filelist.py` 同样支持顶层可选 `PRIORITY`（默认 100）与 `DEPENDS`；未显式覆盖 `PRIORITY` 时按「项目根 `filelist.py` → `filelist_dirs` 声明顺序」合并。
-
-### 4.6 项目内命名目录（`rootdirs`）
-
-```python
-CFG["rootdirs"] = {
-    "soc": {"path": "subsys/soc", "priority": 10},
-    "dv": "dv",
-}
-```
-
-- 名字用小写字母开头，后续可用小写字母、数字和下划线。名字不能与 `packages` 中的包重复。
-- 路径相对于项目根，也可填写解析后仍在项目内的绝对路径。路径使用具体值。收集时每个目录必须存在并包含 `filelist.py`。
-- 非空的 `rootdirs` 与 `filelist_dirs` 互斥。省略两者时使用项目根的 `filelist.py`。
-- `LOCAL["rootdirs"]` 按名称覆盖路径与优先级，未填写的字段继承 `CFG`。字符串简写只覆盖 `path`。
-- `solouvm validate` 和 `solouvm doctor` 使用同样的命名目录发现与依赖检查。配置了命名目录时，项目根的 `filelist.py` 可省略。
-- 组内先合并包，再合并命名目录，最后合并可选的项目根清单。命名目录按有效优先级排序，同优先级按声明顺序。优先级依次取配置值、清单的 `PRIORITY` 和默认值 100。
-- `DEPENDS` 可引用已加载的包，或声明在当前条目前且按有效优先级先加载的命名目录。
-- 文件条目、glob 命中、include 目录、库路径和导入的 `.f` 都必须解析到所属目录内。导入后的内容按对应的基准目录解释，`-f` 使用所属 rootdir，`-F` 使用被导入的 `.f` 的目录。同一个物理源文件出现在两个命名目录中会报错。
+如果 RTL 位于项目根的同级目录，按外部包填写 `"path": "../rtl", "b_path": "/farm/rtl"`。新增显式 `pkgs` 时，如仍需使用项目根清单，声明并选择 `project`。
 
 ## 5. `case.py`
 

@@ -5,64 +5,19 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from collections.abc import Iterable, Iterator, Sequence
-from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from solouvm import runtime
-from solouvm.collect.files import (
-    DEFAULT_FILELIST_PRIORITY,
-    FILELIST_NAME,
-    GROUPS,
-    PACKAGE_GROUPS,
-    FileList,
-    LoadedFilelist,
-    ProjectFilelist,
-    _Collector,
-    load_filelist_meta,
-    load_project_filelists,
-    load_rootdir_filelists,
-)
+from solouvm.collect.files import DEFAULT_FILELIST_PRIORITY, FILELIST_NAME, FileList, load_filelist_meta
 from solouvm.config.pkg import Pkg
 from solouvm.config.schema import Config, PackageConfig
 from solouvm.errors import ConfigError, InfraError, SolouvmError
 from solouvm.providers.base import log_command
 
 PACKAGES_DIR = ".solouvm/packages"
-
-__all__ = [
-    "PACKAGES_DIR",
-    "ResolvedPackage",
-    "check_host_depends",
-    "collect_from_resolved",
-    "collect_project_files",
-    "ensure_packages",
-    "iter_project_dependency_errors",
-    "list_packages",
-    "load_configured_filelists",
-    "package_sync_files",
-    "resolve_packages",
-    "resolve_project_files",
-    "sync_packages",
-    "update_packages",
-]
-
-
-@dataclass(frozen=True)
-class ResolvedPackage:
-    """Resolved package ready for ordered file collection."""
-
-    name: str
-    config: PackageConfig
-    repo_dir: Path
-    root_dir: Path
-    source_kind: str
-    fetched: bool
-    priority: int
-    depends: tuple[str, ...]
-    filelist: LoadedFilelist
-
+IGNORED_DIRS = {".git", ".svn", "__pycache__"}
 
 def _run_git(args: Sequence[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     cmd = ["git", *args] if cwd is None else ["git", "-C", str(cwd), *args]
@@ -93,7 +48,7 @@ def _clone_package_repo(pkg_name: str, repo: str, ref: str | None, clone_dir: Pa
                 f"package {pkg_name!r}: git clone {repo!r} failed: "
                 f"{detail or f'exit code {proc.returncode}'}",
                 code="PROVIDER_FAILED",
-                hint=f"check packages.{pkg_name}.git URL and git access",
+                hint=f"check pkgs.{pkg_name}.git URL and git access",
             )
     else:
         proc = _run_git(
@@ -134,7 +89,7 @@ def _clone_package_repo(pkg_name: str, repo: str, ref: str | None, clone_dir: Pa
                         f"package {pkg_name!r}: git fetch {repo!r} at {ref!r} failed: "
                         f"{detail or f'exit code {err_proc.returncode}'}",
                         code="PROVIDER_FAILED",
-                        hint=f"check packages.{pkg_name}.git URL and packages.{pkg_name}.ref",
+                        hint=f"check pkgs.{pkg_name}.git URL and pkgs.{pkg_name}.ref",
                     )
 
     rev_proc = _run_git(["rev-parse", "--short", "HEAD"], cwd=clone_dir)
@@ -174,12 +129,6 @@ def _pkg_repo_dir(root: Path, pkg_cfg: PackageConfig) -> Path:
     return root / PACKAGES_DIR / pkg_cfg.name
 
 
-def _pkg_root_dir(repo_dir: Path, pkg_cfg: PackageConfig) -> Path:
-    if pkg_cfg.subdir:
-        return repo_dir / pkg_cfg.subdir
-    return repo_dir
-
-
 def package_head(root: Path, package: PackageConfig) -> str | None:
     """Read a fetched package HEAD for A-side configuration placeholders."""
     if package.git is None:
@@ -205,13 +154,6 @@ def package_snapshot(config: Config) -> list[dict[str, object]]:
             "dirty": bool(status) if status is not None else None,
         })
     return result
-
-
-def missing_package_dirs(config: Config) -> list[str]:
-    return [
-        package.name for package in config.packages.values()
-        if not _pkg_root_dir(_pkg_repo_dir(config.root, package), package).is_dir()
-    ]
 
 
 def _select_package_names(config: Config, names: Sequence[str] | None) -> list[str]:
@@ -252,7 +194,7 @@ def ensure_packages(
                 raise ConfigError(
                     f"local package {pkg_name!r} directory does not exist: {repo_dir}",
                     code="FILES_MISSING",
-                    hint=f"check packages.{pkg_name}.path in config",
+                    hint=f"check pkgs.{pkg_name}.path in config",
                 )
             results.append(
                 {
@@ -328,248 +270,31 @@ def ensure_packages(
     return results
 
 
-def resolve_packages(config: Config, *, auto_fetch: bool = True) -> list[ResolvedPackage]:
-    """Ensure packages are present, load each ``filelist.py``, sort by priority and check deps."""
-    if not config.packages:
-        return []
-
-    root = Path(config.root)
-    fetched_map: dict[str, bool] = {}
-    if auto_fetch:
-        for item in ensure_packages(config, force_update=False):
-            fetched_map[str(item["name"])] = bool(item["fetched"])
-
-    staged: list[tuple[int, int, ResolvedPackage]] = []
-    for decl_idx, pkg_cfg in enumerate(config.packages.values()):
-        repo_dir = _pkg_repo_dir(root, pkg_cfg)
-        if not repo_dir.is_dir():
-            hint = (
-                f"run 'solouvm pkg sync {pkg_cfg.name}'"
-                if pkg_cfg.git is not None
-                else f"check packages.{pkg_cfg.name}.path in config"
-            )
-            raise ConfigError(
-                f"package {pkg_cfg.name!r} directory does not exist: {repo_dir}",
-                code="FILES_MISSING",
-                hint=hint,
-            )
-
-        root_dir = _pkg_root_dir(repo_dir, pkg_cfg)
-        if not root_dir.is_dir():
-            raise ConfigError(
-                f"package {pkg_cfg.name!r} subdir {pkg_cfg.subdir!r} not found in {repo_dir}",
-                code="FILES_MISSING",
-                hint=f"check packages.{pkg_cfg.name}.subdir in config",
-            )
-
-        try:
-            fl_meta = load_filelist_meta(root_dir)
-        except ConfigError as exc:
-            if exc.code == "FILES_MISSING":
-                raise ConfigError(
-                    f"package {pkg_cfg.name!r} is missing required filelist.py in {root_dir}",
-                    code="FILES_MISSING",
-                    file=root_dir / "filelist.py",
-                ) from None
-            raise
-
-        eff_priority = pkg_cfg.priority if pkg_cfg.priority is not None else fl_meta.priority
-        source_kind = "path" if pkg_cfg.path is not None else "git"
-        resolved = ResolvedPackage(
-            name=pkg_cfg.name,
-            config=pkg_cfg,
-            repo_dir=repo_dir,
-            root_dir=root_dir,
-            source_kind=source_kind,
-            fetched=fetched_map.get(pkg_cfg.name, False),
-            priority=eff_priority,
-            depends=fl_meta.depends,
-            filelist=fl_meta,
-        )
-        staged.append((eff_priority, decl_idx, resolved))
-
-    staged.sort(key=lambda item: (item[0], item[1]))
-    sorted_pkgs = [item[2] for item in staged]
-
-    loaded: set[str] = set()
-    for pkg in sorted_pkgs:
-        for dep in pkg.depends:
-            if dep == pkg.name:
-                raise ConfigError(
-                    f"package {pkg.name!r} cannot depend on itself",
-                    code="CFG_INVALID",
-                    file=pkg.filelist.path,
-                )
-            if dep not in config.packages:
-                raise ConfigError(
-                    f"package {pkg.name!r} depends on {dep!r}, "
-                    "which is not configured in CFG['packages']",
-                    code="CFG_INVALID",
-                    file=pkg.filelist.path,
-                    hint=f"add {dep!r} to the packages selected for simulator {config.active_simulator!r}",
-                )
-            if dep not in loaded:
-                raise ConfigError(
-                    f"package {pkg.name!r} (priority={pkg.priority}) depends on {dep!r}, "
-                    "which has not been loaded yet (lower numeric priority compiles first)",
-                    code="CFG_INVALID",
-                    file=pkg.filelist.path,
-                    hint=(
-                        f"give {dep!r} a lower numeric priority than {pkg.name!r} "
-                        "or place it earlier in CFG['packages']"
-                    ),
-                )
-        loaded.add(pkg.name)
-
-    return sorted_pkgs
-
-
-def check_host_depends(
-    host_filelist: LoadedFilelist,
-    loaded_packages: set[str],
-) -> None:
-    """Validate host ``filelist.py`` ``DEPENDS`` against loaded package names."""
-    for dep in host_filelist.depends:
-        if dep not in loaded_packages:
-            raise ConfigError(
-                f"host filelist.py depends on package {dep!r}, "
-                "which is not configured in CFG['packages']",
-                code="CFG_INVALID",
-                file=host_filelist.path,
-                hint=f"add {dep!r} to CFG['packages'] in solouvm.conf.py",
-            )
-
-
-def collect_from_resolved(
-    root: Path,
-    pkgs: Sequence[ResolvedPackage],
-    project_filelists: Sequence[ProjectFilelist],
-) -> FileList:
-    """Merge resolved packages and discovered project filelists into a :class:`FileList`."""
-    collector = _Collector(root)
-    for pkg in pkgs:
-        pkg_is_rel = pkg.config.git is not None or (
-            pkg.config.path is not None and not Path(pkg.config.path).is_absolute()
-        )
-        collector.add_spec(
-            pkg.filelist.spec,
-            base_dir=pkg.root_dir,
-            source_prefix=f"pkg:{pkg.name}:",
-            allowed_groups=PACKAGE_GROUPS,
-            use_base_for_dash_f=True,
-            prefer_relative=pkg_is_rel,
-            origin=f"pkg:{pkg.name}",
-            source_kind="package",
-            priority=pkg.priority,
-        )
-    for pfl in project_filelists:
-        is_root = pfl.rel_dir == "."
-        collector.add_spec(
-            pfl.meta.spec,
-            base_dir=pfl.root_dir,
-            source_prefix="" if is_root else f"{pfl.rel_dir}/filelist.py:",
-            allowed_groups=GROUPS,
-            use_base_for_dash_f=not is_root,
-            prefer_relative=True,
-            origin=FILELIST_NAME if is_root else f"{pfl.rel_dir}/{FILELIST_NAME}",
-            source_kind="project" if pfl.name is None else f"rootdir:{pfl.name}",
-            priority=pfl.meta.priority,
-            rootdir_name=pfl.name,
-        )
-    return collector.finalize()
-
-
-def load_configured_filelists(config: Config) -> list[ProjectFilelist]:
-    """Load filelists using the configured host discovery mode."""
-    root = Path(config.root)
-    if config.rootdirs:
-        return load_rootdir_filelists(root, config.rootdirs)
-    return load_project_filelists(root, config.filelist_dirs)
-
-
-def iter_project_dependency_errors(
-    config: Config,
-    pkgs: Sequence[ResolvedPackage],
-    filelists: Sequence[ProjectFilelist],
-) -> Iterator[ConfigError]:
-    """Validate project dependencies in collection order, yielding one error per filelist."""
-    loaded_names = {pkg.name for pkg in pkgs}
-    declaration = {name: index for index, name in enumerate(config.rootdirs)}
-    for pfl in filelists:
-        if pfl.name is None:
-            try:
-                check_host_depends(pfl.meta, loaded_names)
-            except ConfigError as exc:
-                yield exc
-            continue
-        for dep in pfl.meta.depends:
-            if dep not in loaded_names or declaration.get(dep, -1) >= declaration[pfl.name]:
-                yield ConfigError(
-                    f"rootdir {pfl.name!r} depends on {dep!r}, which must be a loaded package "
-                    "or an earlier declared rootdir that sorts before it by priority",
-                    file=pfl.meta.path,
-                )
-                break
-        loaded_names.add(pfl.name)
-
-
-def resolve_project_files(
-    config: Config,
-    *,
-    auto_fetch: bool = True,
-) -> tuple[FileList, list[ResolvedPackage], list[ProjectFilelist]]:
-    """Resolve compile inputs, plus legacy package and filelist metadata where applicable."""
-    if config.pkgs is not None:
-        from solouvm.gen.pkg import package_files
-
-        if auto_fetch:
-            ensure_packages(_unified_git_config(config, _unified_pkg_variants(config).values()))
-        return package_files(config), [], []
-    root = Path(config.root)
-    pkgs = resolve_packages(config, auto_fetch=auto_fetch)
-    project_fls = load_configured_filelists(config)
-    for exc in iter_project_dependency_errors(config, pkgs, project_fls):
-        raise exc
-    return collect_from_resolved(root, pkgs, project_fls), pkgs, project_fls
-
-
 def collect_project_files(config: Config, *, auto_fetch: bool = True) -> FileList:
-    """Collect merged compile files from configured packages and the host ``filelist.py``."""
-    flist, _, _ = resolve_project_files(config, auto_fetch=auto_fetch)
-    return flist
+    """Collect compile inputs from selected packages, fetching managed checkouts as needed."""
+    from solouvm.gen.pkg import package_files
+
+    if auto_fetch:
+        ensure_packages(_unified_git_config(config, _unified_pkg_variants(config).values()))
+        config = config.refresh_package_commits()
+    return package_files(config)
 
 
 def package_sync_files(root: Path, config: Config) -> list[str]:
     """Return root-relative POSIX file paths for cloned git packages to include in B sync."""
-    base_root = Path(root)
-    files: list[str] = []
-    seen: set[str] = set()
+    files: set[str] = set()
     for pkg_cfg in config.packages.values():
         if pkg_cfg.git is None:
             continue
-        pkg_dir = base_root / PACKAGES_DIR / pkg_cfg.name
-        if not pkg_dir.is_dir():
-            continue
+        pkg_dir = root / PACKAGES_DIR / pkg_cfg.name
         for dirpath, dirs, filenames in os.walk(pkg_dir, followlinks=False):
-            dirs[:] = sorted(d for d in dirs if d not in (".git", "__pycache__"))
-            for fname in sorted(filenames):
-                candidate = Path(dirpath) / fname
-                if not candidate.is_file():
-                    continue
-                rel = candidate.relative_to(base_root).as_posix()
-                if rel not in seen:
-                    seen.add(rel)
-                    files.append(rel)
+            dirs[:] = sorted(set(dirs) - IGNORED_DIRS)
+            files.update(
+                (Path(dirpath) / filename).relative_to(root).as_posix()
+                for filename in set(filenames) - IGNORED_DIRS
+                if (Path(dirpath) / filename).is_file()
+            )
     return sorted(files)
-
-
-def _package_variants(config: Config) -> list[tuple[PackageConfig, list[str]]]:
-    variants: dict[tuple, tuple[PackageConfig, list[str]]] = {}
-    for name in config.simulators:
-        for pkg in config.packages_for_simulator(name).values():
-            key = (pkg.name, pkg.git, pkg.path, pkg.ref, pkg.subdir)
-            variants.setdefault(key, (pkg, []))[1].append(name)
-    return list(variants.values())
 
 
 def _unified_pkg_variants(
@@ -593,7 +318,8 @@ def _unified_git_config(config: Config, variants: Iterable[tuple[Pkg, list[str]]
     })
 
 
-def _list_unified_packages(config: Config, *, all_simulators: bool) -> list[dict[str, object]]:
+def list_packages(config: Config, *, all_simulators: bool = False) -> list[dict[str, object]]:
+    """Inspect selected packages without fetching checkouts."""
     rows = []
     for pkg, simulators in _unified_pkg_variants(config, all_simulators=all_simulators).values():
         checkout = config.root.resolve() / PACKAGES_DIR / pkg.name if pkg.git else pkg.root
@@ -626,166 +352,41 @@ def _list_unified_packages(config: Config, *, all_simulators: bool) -> list[dict
     return rows
 
 
-def list_packages(config: Config, *, all_simulators: bool = False) -> list[dict[str, object]]:
-    """Inspect configured packages on disk without cloning or modifying them."""
-    if config.pkgs is not None:
-        return _list_unified_packages(config, all_simulators=all_simulators)
-    root = Path(config.root)
-    rows: list[dict[str, object]] = []
+def _sync_packages(
+    config: Config, *, names: Sequence[str] | None, all_simulators: bool, force_update: bool
+) -> dict[str, object]:
+    from solouvm.collect.pkg import resolve_pkgs
+
+    variants = _unified_pkg_variants(config, all_simulators=all_simulators)
+    git_config = _unified_git_config(config, variants.values())
+    results = ensure_packages(git_config, names=names, force_update=force_update)
+    orders = {}
+    simulators = config.simulators if all_simulators else (config.active_simulator,)
+    for name in simulators:
+        view = config if name == config.active_simulator else config.for_simulator(name)
+        git_packages = _unified_git_config(view, _unified_pkg_variants(view).values()).packages
+        if all(_pkg_repo_dir(config.root, pkg).is_dir() for pkg in git_packages.values()):
+            orders[name] = [source.pkg.name for source in resolve_pkgs(view).sources]
     if all_simulators:
-        variants = _package_variants(config)
-    else:
-        variants = [
-            (pkg, [name for name in config.simulators if pkg.name in config.packages_for_simulator(name)])
-            for pkg in config.packages.values()
-        ]
-    for pkg_cfg, simulators in variants:
-        repo_dir = _pkg_repo_dir(root, pkg_cfg)
-        root_dir = _pkg_root_dir(repo_dir, pkg_cfg)
-        source_kind = "path" if pkg_cfg.path is not None else "git"
-        exists = repo_dir.is_dir() and root_dir.is_dir()
-        commit = _best_effort_commit(repo_dir) if (exists and source_kind == "git") else None
-        priority: int | str = pkg_cfg.priority if pkg_cfg.priority is not None else "-"
-        depends: list[str] = []
-        filelist_ok = False
-        error: str | None = None
-
-        if not repo_dir.is_dir():
-            error = "not fetched" if source_kind == "git" else "directory missing"
-        elif not root_dir.is_dir():
-            error = f"subdir missing: {pkg_cfg.subdir}"
-        else:
-            try:
-                context = runtime.use_simulator(config.simulators[simulators[0]]) if all_simulators else nullcontext()
-                with context:
-                    meta = load_filelist_meta(root_dir)
-                filelist_ok = True
-                if pkg_cfg.priority is None:
-                    priority = meta.priority
-                depends = list(meta.depends)
-            except SolouvmError as exc:
-                error = exc.message
-
-        if priority == "-":
-            priority = DEFAULT_FILELIST_PRIORITY
-
-        rows.append(
-            {
-                "name": pkg_cfg.name,
-                "source_kind": source_kind,
-                "source": pkg_cfg.git if source_kind == "git" else pkg_cfg.path,
-                "ref": pkg_cfg.ref,
-                "subdir": pkg_cfg.subdir,
-                "path": str(repo_dir),
-                "root_dir": str(root_dir),
-                "exists": exists,
-                "commit": commit,
-                "priority": priority,
-                "depends": depends,
-                "filelist_ok": filelist_ok,
-                "error": error,
-                "simulators": simulators,
-            }
-        )
-    return rows
-
-
-def _post_fetch_resolve(
-    config: Config,
-    ensure_results: list[dict[str, object]],
-    names: Sequence[str] | None,
-) -> dict[str, object]:
-    root = Path(config.root)
-    all_present = not names or all(
-        _pkg_repo_dir(root, pkg_cfg).is_dir() for pkg_cfg in config.packages.values()
-    )
-    if all_present:
-        resolved = resolve_packages(config, auto_fetch=False)
-        order = [pkg.name for pkg in resolved]
-    else:
-        for item in ensure_results:
-            pkg_cfg = config.packages[str(item["name"])]
-            root_dir = _pkg_root_dir(_pkg_repo_dir(root, pkg_cfg), pkg_cfg)
-            if not root_dir.is_dir():
-                raise ConfigError(
-                    f"package {pkg_cfg.name!r} subdir {pkg_cfg.subdir!r} not found",
-                    code="FILES_MISSING",
-                )
-            load_filelist_meta(root_dir)
-        order = [str(item["name"]) for item in ensure_results]
-    return {
-        "packages": ensure_results,
-        "resolved_order": order,
-    }
-
-
-def _sync_all_packages(
-    config: Config, *, names: Sequence[str] | None, force_update: bool
-) -> dict[str, object]:
-    variants = _package_variants(config)
-    union = {pkg.name: pkg for pkg, _ in variants}
-    selected = set(_select_package_names(replace(config, packages=union), names))
-    results = []
-    per_simulator = {name: [] for name in config.simulators}
-    for pkg, simulators in variants:
-        if pkg.name not in selected:
-            continue
-        single = replace(config, packages={pkg.name: pkg})
-        [result] = ensure_packages(single, force_update=force_update)
-        results.append({**result, "simulators": simulators})
-        for name in simulators:
-            per_simulator[name].append(result)
-    orders: dict[str, list[str]] = {}
-    for name, synced in per_simulator.items():
-        if synced:
-            view = config.for_simulator(name)
-            with runtime.use_simulator(view.profile):
-                data = _post_fetch_resolve(view, synced, names)
-            orders[name] = data["resolved_order"]
-    return {
+        results = [{**item, "simulators": variants[str(item["name"])][1]} for item in results]
+    data: dict[str, object] = {
         "packages": results,
         "resolved_order": list(dict.fromkeys(pkg for order in orders.values() for pkg in order)),
-        "simulator_orders": orders,
     }
+    if all_simulators:
+        data["simulator_orders"] = orders
+    return data
 
 
 def sync_packages(
     config: Config, *, names: Sequence[str] | None = None, all_simulators: bool = False
 ) -> dict[str, object]:
-    """Clone missing configured packages (skip existing) and validate dependency order."""
-    if config.pkgs is not None:
-        from solouvm.collect.pkg import resolve_pkgs
-
-        variants = _unified_pkg_variants(config, all_simulators=all_simulators)
-        git_config = _unified_git_config(config, variants.values())
-        results = ensure_packages(git_config, names=names)
-        orders = {}
-        simulators = config.simulators if all_simulators else (config.active_simulator,)
-        for name in simulators:
-            view = config if name == config.active_simulator else config.for_simulator(name)
-            git_packages = _unified_git_config(view, _unified_pkg_variants(view).values()).packages
-            if all(_pkg_repo_dir(config.root, pkg).is_dir() for pkg in git_packages.values()):
-                orders[name] = [source.pkg.name for source in resolve_pkgs(view).sources]
-        if all_simulators:
-            results = [{**item, "simulators": variants[str(item["name"])][1]} for item in results]
-        data: dict[str, object] = {
-            "packages": results,
-            "resolved_order": list(dict.fromkeys(pkg for order in orders.values() for pkg in order)),
-        }
-        if all_simulators:
-            data["simulator_orders"] = orders
-        return data
-    if all_simulators:
-        return _sync_all_packages(config, names=names, force_update=False)
-    ensure_results = ensure_packages(config, force_update=False, names=names)
-    return _post_fetch_resolve(config, ensure_results, names)
+    """Clone missing Git packages and validate dependency order."""
+    return _sync_packages(config, names=names, all_simulators=all_simulators, force_update=False)
 
 
 def update_packages(
     config: Config, *, names: Sequence[str] | None = None, all_simulators: bool = False
 ) -> dict[str, object]:
-    """Re-clone configured git packages (skipping local ``path`` packages) and validate order."""
-    if all_simulators:
-        return _sync_all_packages(config, names=names, force_update=True)
-    ensure_results = ensure_packages(config, force_update=True, names=names)
-    return _post_fetch_resolve(config, ensure_results, names)
+    """Refresh selected Git checkouts and validate dependency order."""
+    return _sync_packages(config, names=names, all_simulators=all_simulators, force_update=True)

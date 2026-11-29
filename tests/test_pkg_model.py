@@ -494,22 +494,29 @@ def test_pkg_cache_preserves_artifacts_from_another_b_root(tmp_path: Path) -> No
         assert (right / old / ".b-root").read_text().strip() == str(left.resolve())
 
 
-def test_pkg_and_legacy_keys_differ_for_equivalent_sources(
+def test_implicit_and_explicit_project_have_equal_semantic_keys(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    legacy = tmp_path / "legacy"
-    unified = tmp_path / "unified"
-    _project(legacy, "")
-    _write(legacy / "filelist.py", 'FILES = ["first/src.sv"]\n')
-    _write(legacy / "first/src.sv")
-    _project(unified, '"pkgs": {"first": {"path": "first"}}, "use": [use("first")]')
-    _pkg(unified, "first")
-    legacy_key = _run(legacy, capsys, "gen")["builds"]["default"]
-    _, _, unified_key, _ = _generate(unified, "unified")
-    legacy_list = legacy / build_path("default", "fake", legacy_key) / "filelist.f"
-    unified_list = unified / build_path("default", "fake", unified_key) / "filelist.f"
-    assert legacy_list.read_bytes() == unified_list.read_bytes()
-    assert unified_key.split("-b", 1)[0] != legacy_key
+    root = tmp_path / "project"
+    _project(root, "")
+    _pkg(root, ".")
+    implicit_key = _run(root, capsys, "gen")["builds"]["default"]
+    _project(root, '"pkgs": {"project": {"path": "."}}, "use": [use("project")]')
+    explicit_key = _run(root, capsys, "gen")["builds"]["default"]
+    assert explicit_key == implicit_key
+
+
+def test_smoke_project_files_validate_and_gen(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    smoke = Path(__file__).resolve().parents[1] / "smoke_test"
+    root = tmp_path / "smoke"
+    shutil.copytree(smoke, root, ignore=shutil.ignore_patterns(".solouvm", "__pycache__"))
+    listed = _run(root, capsys, "files")
+    assert listed["total"] > 0
+    assert [source["pkg"] for source in listed["sources"]] == ["project"]
+    _run(root, capsys, "validate")
+    generated = _run(root, capsys, "gen")
+    key = generated["builds"]["default"]
+    assert (root / build_path("default", "fake", key) / "filelist.f").is_file()
 
 
 def test_pkg_cli_execution_and_judge(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -654,6 +661,9 @@ def test_pkg_git_list_sync_and_auto_fetch(
     manifest = _run(tmp_path, capsys, "gen", "--sim", "other")["manifest"]
     assert fetched[-1] == ("extra", "example/extra", None)
     assert ".solouvm/packages/extra/src/src.sv" in manifest
+    updated = _run(tmp_path, capsys, "pkg", "update", "--all")
+    assert updated["simulator_orders"] == {"fake": ["vip"], "other": ["extra"]}
+    assert [row["status"] for row in updated["packages"]] == ["updated", "updated"]
 
 
 @pytest.mark.parametrize("workdir", ["~", "~/work's tree", "~/work's tree/new", "work's tree"])
