@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -24,6 +24,7 @@ from solouvm.collect.files import (
     load_project_filelists,
     load_rootdir_filelists,
 )
+from solouvm.config.pkg import Pkg
 from solouvm.config.schema import Config, PackageConfig
 from solouvm.errors import ConfigError, InfraError, SolouvmError
 from solouvm.providers.base import log_command
@@ -521,6 +522,8 @@ def resolve_project_files(
     if config.pkgs is not None:
         from solouvm.gen.pkg import package_files
 
+        if auto_fetch:
+            ensure_packages(_unified_git_config(config, _unified_pkg_variants(config).values()))
         return package_files(config), [], []
     root = Path(config.root)
     pkgs = resolve_packages(config, auto_fetch=auto_fetch)
@@ -569,8 +572,64 @@ def _package_variants(config: Config) -> list[tuple[PackageConfig, list[str]]]:
     return list(variants.values())
 
 
+def _unified_pkg_variants(
+    config: Config, *, all_simulators: bool = False,
+) -> dict[str, tuple[Pkg, list[str]]]:
+    assert config.pkgs is not None
+    variants: dict[str, tuple[Pkg, list[str]]] = {}
+    names = config.simulators if all_simulators else (config.active_simulator,)
+    for name in names:
+        view = config if name == config.active_simulator else config.for_simulator(name)
+        for selection in view.pkg_use:
+            pkg = config.pkgs[selection.name]
+            variants.setdefault(pkg.name, (pkg, []))[1].append(name)
+    return variants
+
+
+def _unified_git_config(config: Config, variants: Iterable[tuple[Pkg, list[str]]]) -> Config:
+    return replace(config, packages={
+        pkg.name: PackageConfig(name=pkg.name, git=pkg.git, ref=pkg.ref)
+        for pkg, _ in variants if pkg.git is not None
+    })
+
+
+def _list_unified_packages(config: Config, *, all_simulators: bool) -> list[dict[str, object]]:
+    rows = []
+    for pkg, simulators in _unified_pkg_variants(config, all_simulators=all_simulators).values():
+        checkout = config.root.resolve() / PACKAGES_DIR / pkg.name if pkg.git else pkg.root
+        filelist = pkg.dotf or pkg.root / FILELIST_NAME
+        priority = pkg.priority
+        depends = list(pkg.depends)
+        error = None
+        if not checkout.is_dir():
+            error = "not fetched" if pkg.git else "directory missing"
+        elif not filelist.is_file() or not os.access(filelist, os.R_OK):
+            error = f"filelist missing or unreadable: {filelist}"
+        elif not pkg.dotf:
+            try:
+                with runtime.use_simulator(config.simulators[simulators[0]]):
+                    meta = load_filelist_meta(pkg.root, pkg_model=True)
+                priority = meta.priority
+                depends = list(meta.depends)
+            except SolouvmError as exc:
+                error = exc.message
+        rows.append({
+            "name": pkg.name, "source_kind": "git" if pkg.git else "dotf" if pkg.dotf else "path",
+            "source": pkg.source, "ref": pkg.ref,
+            "subdir": str(pkg.root.relative_to(checkout)) if pkg.root != checkout else None,
+            "path": str(checkout), "root_dir": str(pkg.root), "exists": pkg.root.is_dir(),
+            "commit": _best_effort_commit(checkout) if pkg.git and checkout.is_dir() else None,
+            "priority": DEFAULT_FILELIST_PRIORITY if priority is None else priority,
+            "depends": depends, "filelist_ok": error is None, "error": error,
+            "simulators": simulators,
+        })
+    return rows
+
+
 def list_packages(config: Config, *, all_simulators: bool = False) -> list[dict[str, object]]:
     """Inspect configured packages on disk without cloning or modifying them."""
+    if config.pkgs is not None:
+        return _list_unified_packages(config, all_simulators=all_simulators)
     root = Path(config.root)
     rows: list[dict[str, object]] = []
     if all_simulators:
@@ -694,6 +753,28 @@ def sync_packages(
     config: Config, *, names: Sequence[str] | None = None, all_simulators: bool = False
 ) -> dict[str, object]:
     """Clone missing configured packages (skip existing) and validate dependency order."""
+    if config.pkgs is not None:
+        from solouvm.collect.pkg import resolve_pkgs
+
+        variants = _unified_pkg_variants(config, all_simulators=all_simulators)
+        git_config = _unified_git_config(config, variants.values())
+        results = ensure_packages(git_config, names=names)
+        orders = {}
+        simulators = config.simulators if all_simulators else (config.active_simulator,)
+        for name in simulators:
+            view = config if name == config.active_simulator else config.for_simulator(name)
+            git_packages = _unified_git_config(view, _unified_pkg_variants(view).values()).packages
+            if all(_pkg_repo_dir(config.root, pkg).is_dir() for pkg in git_packages.values()):
+                orders[name] = [source.pkg.name for source in resolve_pkgs(view).sources]
+        if all_simulators:
+            results = [{**item, "simulators": variants[str(item["name"])][1]} for item in results]
+        data: dict[str, object] = {
+            "packages": results,
+            "resolved_order": list(dict.fromkeys(pkg for order in orders.values() for pkg in order)),
+        }
+        if all_simulators:
+            data["simulator_orders"] = orders
+        return data
     if all_simulators:
         return _sync_all_packages(config, names=names, force_update=False)
     ensure_results = ensure_packages(config, force_update=False, names=names)

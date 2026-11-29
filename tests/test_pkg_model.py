@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from solouvm.errors import ConfigError
 from solouvm.gen.pkg import check_external_packages, package_files
 from solouvm.model import Plan
 from solouvm.paths import build_path, root_build_key
-from solouvm.pipeline import _build_ready, gen
+from solouvm.pipeline import _b_root, _build_ready, gen
 from solouvm.providers import get_provider
 
 
@@ -585,3 +586,156 @@ def test_pkg_cli_rejects_library_request(tmp_path: Path, capsys: pytest.CaptureF
     _pkg(tmp_path, "rtl")
     error = _run(tmp_path, capsys, "gen", code=2)
     assert error["code"] == "CFG_INVALID" and "libraries are not enabled" in error["message"]
+
+
+@pytest.mark.parametrize("origin", ["global", "mode", "pkg"])
+def test_pkg_root_incdir_ignores_generated_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], origin: str,
+) -> None:
+    extra = {"global": ', "incdirs": ["."]',
+             "mode": ', "builds": {"default": {"incdirs": ["."]}}', "pkg": ""}[origin]
+    _project(tmp_path, f'"pkgs": {{"project": {{"path": "."}}}}, "use": [use("project")]{extra}')
+    _write(tmp_path / "filelist.py",
+           ('INCDIRS = ["."]\n' if origin == "pkg" else "") + 'FILES = ["src.sv"]\n')
+    _write(tmp_path / "src.sv")
+    first = _run(tmp_path, capsys, "gen")["builds"]
+    for directory in (".solouvm", ".git", ".svn", "__pycache__"):
+        _write(tmp_path / directory / "generated", "changed")
+    assert _run(tmp_path, capsys, "gen")["builds"] == first
+    _write(tmp_path / "include/header.svh", "// real input")
+    assert _run(tmp_path, capsys, "gen")["builds"] != first
+
+
+@pytest.mark.parametrize("explicit", ['"defines": ["FOO=2"]', '"builds": {"default": {"defines": ["FOO=2"]}}'])
+def test_pkg_explicit_define_wins(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], explicit: str,
+) -> None:
+    _project(tmp_path, f'"pkgs": {{"rtl": {{"path": "rtl"}}}}, "use": [use("rtl")], {explicit}')
+    _pkg(tmp_path, "rtl", metadata='DEFINES = ["FOO=1", "KEEP=1"]\n')
+    key = _run(tmp_path, capsys, "gen")["builds"]["default"]
+    dotf = tmp_path / build_path("default", "fake", key) / "filelist.f"
+    assert [line for line in dotf.read_text().splitlines() if line.startswith("+define+")] == [
+        "+define+KEEP=1", "+define+FOO=2",
+    ]
+    _pkg(tmp_path, "rtl", metadata='DEFINES = ["FOO=3", "KEEP=1"]\n')
+    assert _run(tmp_path, capsys, "gen")["builds"]["default"] == key
+
+
+def test_pkg_git_list_sync_and_auto_fetch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _project(tmp_path, '''"pkgs": {
+        "vip": {"git": "example/vip", "ref": "stable", "subdir": "src"},
+        "extra": {"git": "example/extra", "subdir": "src"},
+    }, "use": [use("vip")], "default_simulator": "fake",
+        "simulators": [{"name": "fake", "builtin": "fake"},
+                       {"name": "other", "builtin": "fake", "use": [use("extra")]}]''')
+    fetched = []
+
+    def clone(name: str, url: str, ref: str | None, checkout: Path) -> str:
+        fetched.append((name, url, ref))
+        _pkg(checkout, "src")
+        return "test-commit"
+
+    monkeypatch.setattr("solouvm.packages._clone_package_repo", clone)
+    rows = _run(tmp_path, capsys, "pkg", "list")["packages"]
+    assert [(row["name"], row["source_kind"], row["error"]) for row in rows] == [
+        ("vip", "git", "not fetched"),
+    ]
+    assert [row["name"] for row in _run(tmp_path, capsys, "pkg", "list", "--all")["packages"]] == [
+        "vip", "extra",
+    ]
+    assert "pkg sync vip" in _run(tmp_path, capsys, "build", "--dry-run", code=2)["hint"]
+    assert fetched == []
+    assert _run(tmp_path, capsys, "pkg", "sync", "vip")["resolved_order"] == ["vip"]
+    assert fetched == [("vip", "example/vip", "stable")]
+    assert _run(tmp_path, capsys, "pkg", "list")["packages"][0]["filelist_ok"]
+    assert _run(tmp_path, capsys, "pkg", "sync", "vip")["packages"][0]["status"] == "cached"
+    manifest = _run(tmp_path, capsys, "gen", "--sim", "other")["manifest"]
+    assert fetched[-1] == ("extra", "example/extra", None)
+    assert ".solouvm/packages/extra/src/src.sv" in manifest
+
+
+@pytest.mark.parametrize("workdir", ["~", "~/work's tree", "~/work's tree/new", "work's tree"])
+def test_pkg_b_root_expands_remote_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workdir: str,
+) -> None:
+    _project(tmp_path, '"use": []')
+    home = tmp_path / "remote home"
+    (home / "work's tree").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+
+    class RemoteTransport:
+        def exec_output(self, argv, *, cwd, check):
+            proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=check)
+            return proc.returncode, proc.stdout
+
+    config = load_config(tmp_path)
+    transport = RemoteTransport()
+    transport.workdir = workdir
+    provider = replace(get_provider(config), transport=transport)
+    assert _b_root(config, provider) == str(home.resolve() / workdir.removeprefix("~").lstrip("/"))
+
+
+def test_pkg_incremental_expands_local_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _project(tmp_path, '''"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")],
+        "defines": ["FOO=$PKG_DEFINE"], "incdirs": ["$PKG_INCLUDE"],
+        "builds": {"default": {"defines": ["MODE=$PKG_DEFINE"], "incdirs": ["$PKG_MODE_INCLUDE"]}}''')
+    _pkg(tmp_path, "rtl")
+    monkeypatch.setenv("PKG_DEFINE", "3")
+    monkeypatch.setenv("PKG_INCLUDE", "global_include")
+    monkeypatch.setenv("PKG_MODE_INCLUDE", "mode_include")
+    config = load_config(tmp_path)
+    for local in (True, False):
+        dotf = _write_incremental_dotf(
+            config=config, files=package_files(config, local=local),
+            files_to_compile=["rtl/src.sv"], expand_local=local,
+        ).read_text()
+        if local:
+            assert "+define+FOO=3\n+define+MODE=3\n" in dotf
+            assert "+incdir+../../../global_include\n+incdir+../../../mode_include\n" in dotf
+        else:
+            assert "+define+FOO=$PKG_DEFINE\n+define+MODE=$PKG_DEFINE\n" in dotf
+            assert "+incdir+$PKG_INCLUDE\n+incdir+$PKG_MODE_INCLUDE\n" in dotf
+
+
+def test_pkg_dotf_symlink_uses_target_parent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    _project(tmp_path, '"pkgs": {"rtl": {"dotf": "rtl/root.f"}}, "use": [use("rtl")]')
+    _write(tmp_path / "rtl/root.f", "-F link.f\n")
+    _write(tmp_path / "rtl/nested/real.f", "src.sv\n")
+    _write(tmp_path / "rtl/nested/src.sv")
+    (tmp_path / "rtl/link.f").symlink_to("nested/real.f")
+    key = _run(tmp_path, capsys, "gen")["builds"]["default"]
+    dotf = tmp_path / build_path("default", "fake", key) / "filelist.f"
+    assert dotf.read_text() == "../../../../../rtl/nested/src.sv\n"
+
+
+def test_pkg_compile_key_covers_tool_options_and_adjacent_headers(tmp_path: Path) -> None:
+    _project(tmp_path, '"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")]')
+    _pkg(tmp_path, "rtl")
+    _write(tmp_path / "rtl/src.sv", '`include "adjacent.svh"\n')
+    _write(tmp_path / "rtl/adjacent.svh", "// baseline")
+    config = load_config(tmp_path)
+    backend = config.profile.backend
+
+    def key(view=config, tool=backend, abi="test-abi") -> str:
+        return compute_build_keys(
+            config=view, files=package_files(view), backend=tool, modes=["default"],
+            run_id="test", save_cache=False, sim_version="FAKE-SIM 1.0", tool_abi=abi,
+        ).keys["default"]
+
+    baseline = key()
+    assert key(replace(config, top="another_top")) != baseline
+    assert key(replace(config, builds={"default": replace(config.builds["default"], coverage=True)})) != baseline
+    assert key(tool=replace(backend, build=backend.build + " +compile")) != baseline
+    assert key(tool=replace(backend, cov_build="+coverage")) != baseline
+    assert key(abi="other-abi") != baseline
+    _write(tmp_path / "rtl/adjacent.svh", "// changed")
+    assert key() != baseline
+    _write(tmp_path / "rtl/adjacent.svh", "// baseline")
+    _write(tmp_path / "rtl/filelist.py", 'FILES = ["src.sv"]\nOPTIONS = ["-timescale 1ns/1ps"]\n')
+    assert key() != baseline

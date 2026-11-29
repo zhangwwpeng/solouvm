@@ -84,7 +84,7 @@ def _backend_for(config: Config) -> Backend:
 
 
 def _execution_files(config: Config, files: FileList | None, *, dry_run: bool) -> FileList:
-    if files is None and config.pkgs is None:
+    if files is None:
         return collect_project_files(config, auto_fetch=not dry_run)
     return package_files(config, files)
 
@@ -98,7 +98,12 @@ def _b_root(config: Config, provider: Provider) -> str:
         rc, text = transport.exec_output(
             ["sh", "-c", '''
 path=$1
-case "$path" in /*) ;; *) path="$HOME/$path";; esac
+case "$path" in
+    /*) ;;
+    '~') path="$HOME" ;;
+    '~/'*) path="$HOME/${path#\\~/}" ;;
+    *) path="$HOME/$path" ;;
+esac
 tail=
 while [ ! -d "$path" ]; do
     [ ! -e "$path" ] && [ ! -L "$path" ] || exit 1

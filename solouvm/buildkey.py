@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from solouvm.collect.files import GROUPS
 from solouvm.collect.pkg import PkgInput
 from solouvm.errors import ConfigError
+from solouvm.gen.makefile import render_root_makefile
 from solouvm.gen.pkg import IGNORED_DIRS, PkgFileList, package_files, package_options
 from solouvm.packages import package_snapshot
 
@@ -321,6 +322,7 @@ def compute_build_keys(
         keys = {}
         non_reusable = {}
         abi = tool_abi or f"{platform.system()} {platform.machine()}"
+        generated_makefile = render_root_makefile(solouvm_version).encode()
 
         def fingerprint(path: Path) -> str:
             return cache.file_sha1(path)
@@ -332,11 +334,14 @@ def compute_build_keys(
             if not path.is_dir():
                 raise FileNotFoundError(path)
             entries = []
+            ignored = IGNORED_DIRS | {".solouvm"}
             for directory, dirs, names in os.walk(path, onerror=fail):
-                dirs[:] = sorted(set(dirs) - IGNORED_DIRS)
-                for name in sorted(set(names) - IGNORED_DIRS):
+                dirs[:] = sorted(set(dirs) - ignored)
+                for name in sorted(set(names) - ignored):
                     file = Path(directory) / name
                     if file.is_file():
+                        if file == resolved_root / "Makefile" and file.read_bytes() == generated_makefile:
+                            continue
                         entries.append((file.relative_to(path).as_posix(), fingerprint(file)))
             return sorted(entries)
 
@@ -345,12 +350,15 @@ def compute_build_keys(
 
         for mode in mode_list:
             build_cfg = config.builds[mode]
+            explicit_defines = {
+                value.split("=", 1)[0]: value for value in [*config.defines, *build_cfg.defines]
+            }
             hasher = hashlib.sha1()
             reasons: list[str] = []
             _feed(hasher, "unified-pkg-v1", mode, config.top, backend.family, backend.name,
                   backend.simv, backend.build, backend.cov_build, build_cfg.coverage,
                   backend.setup, eff_provider_setup, sim_version or "", abi,
-                  solouvm_version, list(config.defines), list(build_cfg.defines),
+                  solouvm_version, list(explicit_defines.values()),
                   package_options(pkg_files), list(build_cfg.compile_opts), "all-source")
             for source in resolution.sources:
                 if source.pkg.external:
@@ -366,6 +374,8 @@ def compute_build_keys(
                 for kind in ("defines", "incdirs", "libs"):
                     for item in resolution.directives[kind]:
                         if item.pkg is None:
+                            continue
+                        if kind == "defines" and item.value.split("=", 1)[0] in explicit_defines:
                             continue
                         if item.path is None:
                             _feed(hasher, kind, item.pkg, item.group, item.value)

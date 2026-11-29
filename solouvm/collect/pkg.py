@@ -89,7 +89,7 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
                 pkg, file, "dotf" if pkg.dotf else "FILES",
                 "source filelist is unreadable on A",
                 hint=(_MIRROR_HINT if pkg.external else
-                      f"prepare the Git checkout under .solouvm/packages/{pkg.name}" if pkg.git else None),
+                      f"run 'solouvm pkg sync {pkg.name} --sim {config.active_simulator}'" if pkg.git else None),
             )
             if pkg.git:
                 raise ConfigError(error.message, code="FILES_MISSING", file=file, hint=error.hint)
@@ -378,7 +378,7 @@ class _PkgCollector:
                 if item is None:
                     continue
                 if token in {"-f", "-F"}:
-                    self._dotf(item, candidate.parent if token == "-F" else item.pkg.root, stack)
+                    self._dotf(item, item.path.parent if token == "-F" else item.pkg.root, stack)
                 elif self._claim(item, "FILES"):
                     self.result.directives["libs"].append(
                         PkgDirective(f"-v {item.pkg_path}", item.pkg.name, origin, group, item)

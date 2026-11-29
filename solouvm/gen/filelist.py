@@ -86,8 +86,11 @@ def _build_lines(
         assert files.resolution is not None
         for value in extra_defines:
             check_no_newlines(value, field="defines")
-        globals_ = [
-            *(_quote_token(f"+define+{value}") for value in extra_defines),
+        explicit = {value.split("=", 1)[0]: value for value in extra_defines}
+        merged = [
+            *(_quote_token(f"+define+{item.value}") for item in files.resolution.directives["defines"]
+              if item.pkg is not None and item.value.split("=", 1)[0] not in explicit),
+            *(_quote_token(f"+define+{value}") for value in explicit.values()),
             *(f"+incdir+{_format_path(root, resolved_root, value, base_rel)}"
               for value in extra_incdirs),
         ]
@@ -103,18 +106,12 @@ def _build_lines(
                                 base_rel, outside=item.pkg.external)
 
         def render_directive(kind, item):
-            if kind == "defines":
-                return _quote_token(f"+define+{item.value}")
             if kind == "incdirs":
                 return f"+incdir+{render_path(item.path)}"
             return f"-v {render_path(item.path)}" if item.path else item.value
 
-        global_directives = [
-            render_directive(kind, item)
-            for kind in ("defines", "incdirs") for item in files.resolution.directives[kind]
-            if item.pkg is not None
-        ]
-        merged = [*globals_, *global_directives]
+        merged.extend(render_directive("incdirs", item)
+                      for item in files.resolution.directives["incdirs"] if item.pkg is not None)
         per_group = {group: list(merged) for group in GROUPS}
         for source in files.resolution.sources:
             name = source.pkg.name

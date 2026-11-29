@@ -23,6 +23,7 @@ from solouvm.check.faketop import (
 from solouvm.check.slang import (
     CHECK_REL_DIR,
     CheckDiagnostic,
+    _expand_if_needed,
     format_check_path,
     is_missing_binary_output,
     resolve_in_root,
@@ -630,10 +631,12 @@ def _write_incremental_dotf(
         entries = [item for item in resolution.entries if item.group == "rtl"
                    and input_path(item, root, local=True) in selected]
         view = replace(files, resolution=replace(resolution, entries=entries))
+        defines = [*config.defines, *(default_build.defines if default_build else [])]
+        incdirs = [*config.incdirs, *(default_build.incdirs if default_build else [])]
         _, groups = _build_lines(
             root=root, resolved_root=resolved_root, files=view, base_rel=check_rel,
-            extra_defines=[*config.defines, *(default_build.defines if default_build else [])],
-            extra_incdirs=[*config.incdirs, *(default_build.incdirs if default_build else [])],
+            extra_defines=[_expand_if_needed(value) for value in defines] if expand_local else defines,
+            extra_incdirs=[_expand_if_needed(value) for value in incdirs] if expand_local else incdirs,
         )
         dotf_path = check_dir / "filelist.rtl.inc.f"
         dotf_path.write_text("".join(f"{line}\n" for line in groups["rtl"]), encoding="utf-8")
