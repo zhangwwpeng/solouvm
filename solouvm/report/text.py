@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from solouvm import ui
 from solouvm.report.json import (
     CATEGORY_ORDER,
     PASS_STATUSES,
@@ -11,6 +12,21 @@ from solouvm.report.json import (
 )
 
 __all__ = ["render_text"]
+
+
+def _append_wrapped_tokens(lines: list[str], prefix: str, items: list[str], max_width: int = 100) -> None:
+    if not items:
+        lines.append(f"{prefix}-")
+        return
+    cont = " " * len(prefix)
+    cur = f"{prefix}{items[0]}"
+    for item in items[1:]:
+        if len(cur) + 2 + len(item) <= max_width:
+            cur = f"{cur}  {item}"
+        else:
+            lines.append(cur)
+            cur = f"{cont}{item}"
+    lines.append(cur)
 
 
 def _last_log(job: dict[str, object]) -> str | None:
@@ -52,68 +68,109 @@ def render_text(
 
     lines: list[str] = []
     partial_tag = " [PARTIAL]" if partial else ""
-    lines.append(f"Run: {run_id}{partial_tag}  (judged {judged_at})")
+    lines.extend(ui.wrap_prefixed("Run: ", f"{run_id}{partial_tag}  (judged {judged_at})"))
     if "simulator" in payload or payload.get("legacy"):
-        lines.append(f"Simulator: {payload.get('simulator') or '-'}" + (" (legacy)" if payload.get("legacy") else ""))
+        lines.append(
+            f"Simulator: {payload.get('simulator') or '-'}"
+            + (" (legacy)" if payload.get("legacy") else "")
+        )
     pct = f" ({100.0 * passed / total:.1f}%)" if total else ""
     lines.append(f"Summary: {passed}/{total} passed{pct}  duration={duration_s:.3f}s")
 
-    status_parts = [f"{s}={int(by_status_dict.get(s, 0) or 0)}" for s in STATUS_ORDER]
-    lines.append(f"Status: {'  '.join(status_parts)}")
-    cat_parts = [f"{c}={int(by_category_dict.get(c, 0) or 0)}" for c in CATEGORY_ORDER]
-    lines.append(f"Categories: {'  '.join(cat_parts)}")
+    status_parts = [
+        f"{s}={int(by_status_dict.get(s, 0) or 0)}"
+        for s in STATUS_ORDER
+        if int(by_status_dict.get(s, 0) or 0) > 0
+    ]
+    _append_wrapped_tokens(lines, "Status: ", status_parts)
+    cat_parts = [
+        f"{c}={int(by_category_dict.get(c, 0) or 0)}"
+        for c in CATEGORY_ORDER
+        if int(by_category_dict.get(c, 0) or 0) > 0
+    ]
+    _append_wrapped_tokens(lines, "Categories: ", cat_parts)
 
     jobs = [j for j in (payload.get("jobs") or []) if isinstance(j, dict)]
     failures = [j for j in jobs if str(j.get("status", "")) not in PASS_STATUSES]
     if failures:
         lines.append("")
         lines.append(f"Failures ({len(failures)}):")
+        failure_rows: list[list[str]] = []
+        detail_blocks: list[list[str]] = []
         for job in failures:
-            jid = job.get("job_id", "")
-            case = job.get("case", "")
-            seed = job.get("seed", "")
-            status = job.get("status", "")
-            cat = job.get("category") or "-"
-            reason = job.get("reason", "")
-            flaky_tag = " [flaky]" if job.get("flaky") else ""
-            lines.append(
-                f"  - {jid} [{status}/{cat}]{flaky_tag} (case={case}, seed={seed}): {reason}"
-            )
+            jid = str(job.get("job_id", ""))
+            seed = str(job.get("seed", "-"))
+            status = str(job.get("status", ""))
+            cat = str(job.get("category") or "-")
+            reason = str(job.get("reason", "") or "")
+            if job.get("flaky"):
+                reason = f"{reason} [flaky]".strip()
+            failure_rows.append([jid, status, cat, seed, reason or "-"])
+
+            details: list[str] = []
             log_path = _last_log(job)
             if log_path:
-                lines.append(f"    log: {log_path}")
+                details.extend(ui.wrap_prefixed("    log: ", log_path))
             first_err = job.get("first_error")
             if isinstance(first_err, dict):
-                lines.append(
-                    f"    first_error: line {first_err.get('line')}: {first_err.get('text')}"
+                details.extend(
+                    ui.wrap_prefixed(
+                        "    first_error: ",
+                        f"line {first_err.get('line')}: {first_err.get('text')}",
+                    )
                 )
             known = job.get("known")
             if isinstance(known, list) and known:
-                lines.append(f"    known: {', '.join(str(k) for k in known)}")
+                details.extend(ui.wrap_prefixed("    known: ", ", ".join(str(k) for k in known)))
             triage = job.get("triage")
             if isinstance(triage, dict):
                 stale_tag = " (stale)" if triage.get("stale") else ""
-                lines.append(
-                    f"    triage: {triage.get('task')} {triage.get('verdict')} "
-                    f"[{triage.get('review')}]{stale_tag}"
+                details.extend(
+                    ui.wrap_prefixed(
+                        "    triage: ",
+                        f"{triage.get('task')} {triage.get('verdict')} "
+                        f"[{triage.get('review')}]{stale_tag}",
+                    )
                 )
             repro = job.get("repro")
             if isinstance(repro, dict):
                 if repro.get("make"):
-                    lines.append(f"    repro (make): {repro['make']}")
+                    details.extend(ui.wrap_prefixed("    repro (make): ", str(repro["make"])))
                 if repro.get("solouvm"):
-                    lines.append(f"    repro (solouvm): {repro['solouvm']}")
+                    details.extend(ui.wrap_prefixed("    repro (solouvm): ", str(repro["solouvm"])))
+            if details:
+                detail_blocks.append([f"  {jid}:", *details])
+
+        lines.append(
+            ui.format_table(
+                ["JOB", "STATUS", "CAT", "SEED", "REASON"],
+                failure_rows,
+                right_align=[False, False, False, True, False],
+            )
+        )
+        for block in detail_blocks:
+            lines.extend(block)
 
     signatures = [s for s in (payload.get("signatures") or []) if isinstance(s, dict)]
     if signatures:
         lines.append("")
         lines.append(f"Signatures ({len(signatures)}):")
-        for sig in signatures:
-            cases = ", ".join(str(c) for c in (sig.get("cases") or []))
-            lines.append(
-                f"  - {sig.get('id')} (x{sig.get('count')}, cases=[{cases}], "
-                f"example={sig.get('example')}): {sig.get('text')}"
+        sig_rows = [
+            [
+                str(sig.get("id", "")),
+                str(sig.get("count", 0)),
+                ", ".join(str(c) for c in (sig.get("cases") or [])) or "-",
+                str(sig.get("text", "") or "-"),
+            ]
+            for sig in signatures
+        ]
+        lines.append(
+            ui.format_table(
+                ["ID", "COUNT", "CASES", "TEXT"],
+                sig_rows,
+                right_align=[False, True, False, False],
             )
+        )
 
     waivers = payload.get("waivers")
     if isinstance(waivers, dict):
@@ -127,11 +184,11 @@ def render_text(
                 used_str = ", ".join(
                     f"{w.get('id')} ({w.get('lines')} lines)" for w in used if isinstance(w, dict)
                 )
-                lines.append(f"  used: {used_str}")
+                lines.extend(ui.wrap_prefixed("  used: ", used_str))
             if unused:
-                lines.append(f"  unused: {', '.join(str(u) for u in unused)}")
+                lines.extend(ui.wrap_prefixed("  unused: ", ", ".join(str(u) for u in unused)))
             if expired:
-                lines.append(f"  expired: {', '.join(str(e) for e in expired)}")
+                lines.extend(ui.wrap_prefixed("  expired: ", ", ".join(str(e) for e in expired)))
 
     weak_jobs = [
         j for j in jobs if isinstance(j.get("weak_signals"), list) and j.get("weak_signals")
@@ -139,9 +196,14 @@ def render_text(
     if weak_jobs:
         lines.append("")
         lines.append(f"Weak signals ({len(weak_jobs)}):")
-        for job in weak_jobs:
-            sigs = "; ".join(str(s) for s in job["weak_signals"])  # type: ignore[attr-defined]
-            lines.append(f"  - {job.get('job_id')}: {sigs}")
+        weak_rows = [
+            [
+                str(job.get("job_id", "")),
+                "; ".join(str(s) for s in job["weak_signals"]),  # type: ignore[attr-defined]
+            ]
+            for job in weak_jobs
+        ]
+        lines.append(ui.format_table(["JOB", "SIGNALS"], weak_rows))
 
     if jobs and slow_n > 0:
         ranked = sorted(
@@ -150,16 +212,24 @@ def render_text(
         )[:slow_n]
         lines.append("")
         lines.append(f"Slowest jobs (top {len(ranked)}):")
-        for job in ranked:
-            dur = job_duration(job)
-            lines.append(f"  - {job.get('job_id')}: {dur:.3f}s ({job.get('status')})")
+        slow_rows = [
+            [str(job.get("job_id", "")), f"{job_duration(job):.3f}s", str(job.get("status", ""))]
+            for job in ranked
+        ]
+        lines.append(
+            ui.format_table(
+                ["JOB", "DURATION", "STATUS"],
+                slow_rows,
+                right_align=[False, True, False],
+            )
+        )
 
     hints = payload.get("hints")
     if isinstance(hints, list) and hints:
         lines.append("")
         lines.append("Hints:")
         for hint in hints:
-            lines.append(f"  - {hint}")
+            lines.extend(ui.wrap_prefixed("  - ", str(hint)))
 
     if compare is not None:
         lines.append("")
@@ -171,9 +241,20 @@ def render_text(
         ):
             items = [x for x in (compare.get(key) or []) if isinstance(x, dict)]
             lines.append(f"  {label} ({len(items)}):")
-            for item in items:
-                prev = item.get("prev_status")
-                trans = f"{prev} -> {item.get('status')}" if prev else str(item.get("status"))
-                lines.append(f"    - {item.get('job_id')}: {trans} ({item.get('reason', '')})")
+            if items:
+                cmp_rows = [
+                    [
+                        str(item.get("job_id", "")),
+                        (
+                            f"{item['prev_status']} -> {item.get('status')}"
+                            if item.get("prev_status")
+                            else str(item.get("status"))
+                        ),
+                        str(item.get("reason") or "-"),
+                    ]
+                    for item in items
+                ]
+                tbl = ui.format_table(["JOB", "CHANGE", "REASON"], cmp_rows, max_width=96)
+                lines.extend(f"    {ln}" for ln in tbl.splitlines())
 
     return "\n".join(lines) + "\n"

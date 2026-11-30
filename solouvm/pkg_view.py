@@ -70,7 +70,8 @@ def _export(
 def _source_label(row: dict) -> str:
     label = f"{row['source_kind']}:{row['source']}"
     if row["source_kind"] == "git":
-        return f"{label} @ {row['ref'] or '-'} ({row['commit'] or '-'})"
+        commit = str(row["commit"])[:7] if row.get("commit") else "-"
+        return f"{label} @ {row['ref'] or '-'} ({commit})"
     return label
 
 

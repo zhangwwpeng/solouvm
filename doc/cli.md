@@ -79,7 +79,7 @@ solouvm [全局参数] <命令> [命令参数]
 - `truncated`：输出被截断时给出省略数量与继续查看的命令（N-19），例如 `{"omitted": 1840, "more": "solouvm log burst__4417 --lines 200-400"}`；
 - `next`：建议的下一步命令，人类输出模式下以 `next:` 行打印。
 
-默认的人类输出同样遵守输出上限：列表超过 50 行、日志超过 200 行时截断并提示，用全局参数 `--limit` 调整。
+默认的人类输出同样遵守输出上限：列表超过 50 行、日志超过 200 行时截断并提示，用全局参数 `--limit` 调整。多行同构列表统一按横向列对齐打印（数字列右对齐、空值用 `-`，超长文本按词折行控制在 100 列内）；单条详情记录使用竖向 `KEY : VALUE`。
 
 标准输出不是终端时（被 AI、管道、CI 读取），不输出颜色与控制字符；进度不做原地刷新，改为阶段跳转行、简洁状态行与每完成一个 job 打印一行（N-22）。在交互终端（TTY）下运行 `gen` / `build` / `run` / `regress` / `rerun` / `judge` 时，默认按阶段在底部状态栏上方展开固定高度的可折叠实时视口（滚动展示 hook 中的 `ctx.log()`/`print()` 与最新编译/仿真日志），阶段成功后自动收起并列对齐为单行 `✓ [i/5] stage  ...`，若阶段失败则保留尾部日志便于排查；传 `-v` 可全程保留展开的完整日志（非终端加 `-v` 亦可流式输出完整纯文本日志）。如需在收起后仍永久保留某条重要信息，可显式调用 `ctx.echo(...)` 或 `solouvm.echo(...)`（`--json` 与 `--quiet` 下自动静默）。
 
@@ -169,9 +169,9 @@ solouvm.conf.py:12: error: unknown key 'regres' in CFG; did you mean 'regress'?
 列出将要执行的 job，不生成、不执行（T-11）。接受全部选择参数。
 
 ```text
-JOB             CASE    SEED  BUILD    TAGS          STAGE
-burst__4417     burst   4417  default  nightly,axi   wip
-smoke__1        smoke   1     default                ready
+JOB          CASE   SEED  BUILD    TAGS         STAGE
+burst__4417  burst  4417  default  nightly,axi  wip
+smoke__1     smoke     1  default  -            ready
 
 2 jobs from 2 cases
 ```
@@ -389,9 +389,9 @@ solouvm wave burst__4417 --signals tb_top.dut.araddr,tb_top.dut.arvalid --from 1
 跨所有 case 查询记录（M-06、M-07）。不带参数时列出全部未解决的 bug（`open` + `fixed`）与未完成的 todo。
 
 ```text
-ID          TYPE  STATUS  OWNER    SEED  TITLE
-burst#1     bug   open    hw-zhao  4417  WRAP 跨 4K 边界地址回绕错误
-burst       todo  -       wp       -     补 narrow transfer 场景（due 2026-11-20）
+ID       TYPE  STATUS  OWNER    SEED  TITLE
+burst#1  bug   open    hw-zhao  4417  WRAP 跨 4K 边界地址回绕错误
+burst    todo  -       wp          -  补 narrow transfer 场景（due 2026-11-20）
 
 1 open bug, 0 fixed awaiting verification, 1 todo
 ```
@@ -450,12 +450,12 @@ triage 角色只能修改自己登记、且尚未被审查的 bug。
 按 `CFG["triage"]` 为某一轮生成分诊任务（AI-05）。只能由 main 角色执行。
 
 ```text
-TASK                         KIND   JOBS  CASE        SIGNATURE / REASON
-20261103-101500-a1b2/1       fail   3     burst       3fa9c2e1 UVM_ERROR ... [AXI_SCB] mismatch: expect <HEX> ...
-20261103-101500-a1b2/2       pass   1     axi_wrap    stage=wip
-20261103-101500-a1b2/3       pass   1     smoke       weak signal: sim time 0ns
+TASK                    KIND  CASES     REASON
+20261103-101500-a1b2/1  fail  burst     3fa9c2e1 UVM_ERROR ... [AXI_SCB] mismatch
+20261103-101500-a1b2/2  pass  axi_wrap  stage=wip
+20261103-101500-a1b2/3  pass  smoke     weak signal: sim time 0ns
 
-3 tasks
+3 triage task(s) for run 20261103-101500-a1b2
 next: solouvm triage packet 20261103-101500-a1b2/1
 ```
 
@@ -543,7 +543,7 @@ EOF
 | 用法 | 说明 |
 |------|------|
 | `solouvm cov merge [--run RUN_ID]` | 在 B 上合并该轮通过 job 的覆盖率库（V-03） |
-| `solouvm cov report [--run RUN_ID]` | 在 B 上生成报告，A 只取回汇总数字（V-04） |
+| `solouvm cov report [--run RUN_ID]` | 在 B 上生成报告，A 只取回汇总数字并按 `METRIC / COVERAGE` 对齐展示（V-04） |
 
 ### `solouvm bisect CASE`（待定）
 

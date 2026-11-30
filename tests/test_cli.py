@@ -314,7 +314,7 @@ def test_cli_report_text_html_output_and_compare(
     cmp_out = capsys.readouterr().out
     assert "Compare vs r_base:" in cmp_out
     assert "New failures (1):" in cmp_out
-    assert "smoke__1: pass -> false_pass" in cmp_out
+    assert "smoke__1" in cmp_out and "pass -> false_pass" in cmp_out
 
     # Judged mode ignores triage false_pass
     assert (

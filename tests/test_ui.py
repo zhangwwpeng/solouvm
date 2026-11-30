@@ -127,10 +127,7 @@ def test_non_tty_has_no_ansi_escapes(capsys):
     assert "[info] hello [red]world[/red]" in captured.out
     assert "[info] 1/2 done" in captured.out
     assert "[info] 2 jobs from 2 cases" in captured.out
-    assert "JOB  : burst__1" in captured.out
-    assert "CASE : burst" in captured.out
-    assert "JOB  : smoke__2" in captured.out
-    assert "CASE : smoke" in captured.out
+    assert "JOB       CASE\nburst__1  burst\nsmoke__2  smoke" in captured.out
 
 
 def test_tty_uses_rich_when_not_json(monkeypatch):
@@ -149,8 +146,7 @@ def test_tty_uses_rich_when_not_json(monkeypatch):
     assert "[info] UVM_ERROR [AXI_SCB] [b]literal" in plain
     assert "burst__1" in out
     assert "┏" not in plain
-    assert "JOB   : burst__1" in plain
-    assert "STAGE : wip" in plain
+    assert "JOB       STAGE\nburst__1  wip" in plain
     assert "\x1b[" in out
 
 
@@ -414,20 +410,18 @@ def test_print_run_summary_rich_tables_and_non_tty_fallback(monkeypatch, capsys)
     assert "┏" not in plain
     assert "FALLBACK_TEXT" not in plain
     assert "Run r_tbl" in plain
-    assert "JOB    : burst__2" in plain
-    assert "STATUS : fail" in plain
-    assert "CAT    : design" in plain
-    assert "DETAIL : UVM_ERROR=1" in plain
-    assert "LOG    : .solouvm/runs/r_tbl/burst__2/try1/sim.log" in plain
-    assert "JOB    : smoke__1" in plain
-    assert "DETAIL : weak: no UVM messages" in plain
-    assert "Total (1/2)" in plain
-    assert "50.0%" in plain
-    assert "2.500s" in plain
+    assert "JOB       STATUS    TIME  CAT     DETAIL" in plain
+    assert re.search(r"burst__2\s+fail\s+1\.250s\s+design\s+UVM_ERROR=1", plain)
+    assert re.search(r"smoke__1\s+pass\s+1\.250s\s+-\s+weak: no UVM messages", plain)
+    assert "Logs:" in plain
+    assert re.search(r"burst__2\s+\.solouvm/runs/r_tbl/burst__2/try1/sim\.log", plain)
+    assert "Total (1/2) : 50.0%  |  2.500s" in plain
     assert "pass=1" in plain and "fail=1" in plain
     assert "xfail=0" not in plain
-    assert "sig1" in plain
+    assert "ID    COUNT  CASES  TEXT" in plain
+    assert re.search(r"sig1\s+1\s+burst\s+scoreboard mismatch", plain)
     assert "Compare vs r_base" in plain
+    assert re.search(r"new failure\s+burst__2\s+pass -> fail\s+UVM_ERROR=1", plain)
 
     # Empty jobs payload still renders cleanly without box tables
     buf_empty = _TtyBuffer()
@@ -627,7 +621,7 @@ def test_format_table_and_table_truncation(capsys):
     assert ui.format_table([], []) == ""
     assert ui.format_table(["JOB", "CASE"], []) == "JOB  CASE"
     rendered = ui.format_table(["JOB", "DETAIL"], [["j1", "first line\nsecond line"]])
-    assert rendered == "JOB    : j1\nDETAIL : first line\n         second line"
+    assert rendered == "JOB  DETAIL\nj1   first line\n     second line"
 
     rows = [[f"job_{i}", f"case_{i}"] for i in range(10)]
     ui.setup(limit=5)
@@ -635,7 +629,7 @@ def test_format_table_and_table_truncation(capsys):
     assert len(shown) == 5
     assert omitted == 5
     out = capsys.readouterr().out
-    assert "JOB  : job_0\nCASE : case_0" in out
+    assert "JOB    CASE\njob_0  case_0" in out
     assert "job_4" in out
     assert "job_5" not in out
 
@@ -837,3 +831,219 @@ def test_dunder_main_imports_without_cli_and_delegates(monkeypatch):
     monkeypatch.setitem(sys.modules, "solouvm.cli", fake_cli)
     assert entry.main(["--version"]) == 7
     assert seen == [["--version"]]
+
+
+# ---------- task-17: horizontal alignment, <=100 cols, '-' empty, JSON unchanged ----------
+
+
+def test_format_table_right_align_empty_dash_and_wrap_width():
+    rendered = ui.format_table(
+        ["ID", "SEED", "RATE", "NOTE"],
+        [
+            ["1", "4417", "100.0%", ""],
+            ["20", "7", "5.5%", None],  # type: ignore[list-item]
+            [
+                "300",
+                "12",
+                "-",
+                "this is a very long descriptive note that should wrap cleanly across lines "
+                "without ever exceeding one hundred terminal columns",
+            ],
+        ],
+    )
+    lines = rendered.splitlines()
+    assert lines[0] == "ID   SEED    RATE  NOTE"
+    assert lines[1] == "1    4417  100.0%  -"
+    assert lines[2] == "20      7    5.5%  -"
+    assert all(len(ln) <= 100 for ln in lines)
+    assert "exceeding" in rendered and "columns" in rendered
+
+
+def test_format_kv_vertical_empty_and_wrap():
+    rendered = ui.format_kv([
+        ("RUN", "20261130-000000-abcd"),
+        ("SIMULATOR", ""),
+        ("DETAIL", "word " * 25),
+    ])
+    lines = rendered.splitlines()
+    assert lines[0].startswith("RUN       : 20261130-000000-abcd")
+    assert lines[1] == "SIMULATOR : -"
+    assert all(len(ln) <= 100 for ln in lines)
+
+
+def test_cli_aligned_outputs_and_json_unchanged(tmp_path, monkeypatch, capsys):
+    import json
+    import subprocess
+    from datetime import datetime, timezone
+    from solouvm.cli import main
+    from solouvm.init import init_project
+    from solouvm.model import Job, Plan, Result
+    from solouvm.plan import write_plan
+    from solouvm.report import results_to_payload, write_reports
+
+    repo = tmp_path / "vip_repo"
+    (repo / "filelist.py").parent.mkdir(parents=True, exist_ok=True)
+    (repo / "filelist.py").write_text('FILES = ["vip.sv"]\n', encoding="utf-8")
+    (repo / "vip.sv").write_text("package vip; endpackage\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@e.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+    proj = tmp_path / "proj"
+    init_project(root=proj, simulator="fake")
+    (proj / "solouvm.conf.py").write_text(
+        f'''CFG = {{
+    "top": "tb_top",
+    "simulators": [{{"name": "fake", "builtin": "fake"}}],
+    "pkgs": {{"project": {{"path": "."}}, "vip": {{"git": {str(repo)!r}, "ref": "main"}}}},
+    "use": [use("vip"), use("project")],
+}}
+''',
+        encoding="utf-8",
+    )
+    (proj / "case.py").write_text(
+        'from solouvm import Case\n'
+        'CASES = [\n'
+        '    Case(name="smoke", uvm_test="axi_smoke_test", seeds=[1, 4417]),\n'
+        '    Case(name="burst", uvm_test="axi_burst_test", tags=["nightly"], seeds=[2]),\n'
+        ']\n',
+        encoding="utf-8",
+    )
+
+    # pkg sync + pkg list + files + list
+    assert main(["-c", str(proj), "pkg", "sync"]) == 0
+    sync_out = capsys.readouterr().out
+    assert "ORDER" in sync_out and "NAME" in sync_out and "STATUS" in sync_out
+    assert all(len(ln) <= 100 for ln in sync_out.splitlines())
+
+    assert main(["-c", str(proj), "pkg", "list"]) == 0
+    pkg_out = capsys.readouterr().out
+    assert "NAME" in pkg_out and "SIMULATORS" in pkg_out
+    assert all(len(ln) <= 100 for ln in pkg_out.splitlines())
+
+    assert main(["-c", str(proj), "files"]) == 0
+    files_out = capsys.readouterr().out
+    assert "PKG" in files_out and "GROUP" in files_out
+
+    assert main(["-c", str(proj), "list"]) == 0
+    list_out = capsys.readouterr().out
+    list_lines = list_out.splitlines()
+    assert list_lines[0].startswith("JOB") and "SEED" in list_lines[0]
+    assert "smoke__1" in list_out and "-" in list_out
+    assert all(len(ln) <= 100 for ln in list_lines)
+
+    # Create a run + results to test status, status --run, history, report
+    run_id = "20261130-120000-test"
+    rdir = proj / ".solouvm" / "runs" / run_id
+    rdir.mkdir(parents=True, exist_ok=True)
+    plan = Plan(
+        run_id=run_id,
+        created_at=datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc),
+        parent_run=None,
+        provider="local",
+        selection={},
+        builds={"default": "b1"},
+        jobs=[
+            Job(
+                job_id="smoke__1", case="smoke", seed=1, build="default",
+                uvm_test="axi_smoke_test", params={}, opts=[], env={},
+                timeout_s=60.0, hang_s=None, retry=0, expect_fail=False,
+                tags=(), dir=f".solouvm/runs/{run_id}/smoke__1",
+            )
+        ],
+        simulator="fake",
+        sim_builtin="fake",
+    )
+    write_plan(rdir / "plan.json", plan)
+    payload = results_to_payload(
+        [
+            Result(
+                job_id="smoke__1", case="smoke", seed=1, status="pass",
+                judged_status="pass", raw_status="pass", category=None, reason="clean",
+                attempts=[{"try": 1, "status": "pass", "duration_s": 0.5, "wave": False}],
+            )
+        ],
+        run_id=run_id,
+        simulator="fake",
+        partial=False,
+        judged_at=datetime(2026, 11, 30, 12, 1, tzinfo=timezone.utc),
+    )
+    write_reports(rdir, payload, formats=("json", "text"))
+
+    assert main(["-c", str(proj), "status"]) == 0
+    st_list = capsys.readouterr().out
+    assert "RUN" in st_list and "SIMULATOR" in st_list and run_id in st_list
+    assert all(len(ln) <= 100 for ln in st_list.splitlines())
+
+    assert main(["-c", str(proj), "status", "--run", run_id]) == 0
+    st_one = capsys.readouterr().out
+    assert "RUN       : " + run_id in st_one
+    assert "SIMULATOR : fake" in st_one
+    assert all(len(ln) <= 100 for ln in st_one.splitlines())
+
+    assert main(["-c", str(proj), "history"]) == 0
+    hist_out = capsys.readouterr().out
+    assert "RUN_ID" in hist_out and "PASSED" in hist_out and "1/1" in hist_out
+    assert all(len(ln) <= 100 for ln in hist_out.splitlines())
+
+    assert main(["-c", str(proj), "history", "smoke"]) == 0
+    chist_out = capsys.readouterr().out
+    assert "RUN_ID" in chist_out and "0.500s" in chist_out
+    assert all(len(ln) <= 100 for ln in chist_out.splitlines())
+
+    assert main(["-c", str(proj), "report", "--run", run_id]) == 0
+    rep_out = capsys.readouterr().out
+    assert "JOB" in rep_out and "Slowest jobs" in rep_out
+    assert all(len(ln) <= 100 for ln in rep_out.splitlines())
+
+    # cov report aligned table + JSON unchanged
+    monkeypatch.setattr(
+        "solouvm.cli.cov_report",
+        lambda **kw: {
+            "run_id": run_id,
+            "simulator": "fake",
+            "merged_dir": ".solouvm/runs/cov",
+            "report_dir": ".solouvm/runs/cov/report",
+            "tool": "fake",
+            "metrics": {"total": 87.5, "line": 92.3},
+            "output": "Total: 87.50%\nLine: 92.30%\n",
+        },
+    )
+    assert main(["-c", str(proj), "cov", "report", "--run", run_id]) == 0
+    cov_out = capsys.readouterr().out
+    assert "METRIC  COVERAGE" in cov_out
+    assert "total     87.50%" in cov_out
+    assert "line      92.30%" in cov_out
+    assert all(len(ln) <= 100 for ln in cov_out.splitlines())
+
+    assert main(["-c", str(proj), "--json", "cov", "report", "--run", run_id]) == 0
+    cov_json = json.loads(capsys.readouterr().out)
+    assert cov_json["ok"] is True
+    assert cov_json["data"]["metrics"] == {"total": 87.5, "line": 92.3}
+
+    assert main(["-c", str(proj), "--json", "list"]) == 0
+    list_json = json.loads(capsys.readouterr().out)
+    assert list_json["data"]["total_jobs"] == 3
+    assert set(list_json["data"]["jobs"][0].keys()) == {
+        "job_id", "case", "seed", "build", "tags", "stage"
+    }
+
+    for json_cmd in (
+        ["pkg", "list"],
+        ["pkg", "sync"],
+        ["files"],
+        ["status"],
+        ["history"],
+        ["report", "--run", run_id],
+    ):
+        assert main(["-c", str(proj), "--json", *json_cmd]) == 0
+        env = json.loads(capsys.readouterr().out)
+        assert list(env.keys()) == ["schema", "command", "ok", "data", "truncated", "next"]
+        assert env["ok"] is True
+
+    assert main(["help"]) == 0
+    help_out = capsys.readouterr().out
+    assert "TOPIC" in help_out
+    assert all(len(ln) <= 100 for ln in help_out.splitlines())

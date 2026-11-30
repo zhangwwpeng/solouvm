@@ -372,7 +372,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
         output.emit_json("list", data, truncated=trunc, next_=["solouvm gen", "solouvm regress"])
         return 0
     rows = [
-        [j.job_id, j.case, str(j.seed), j.build, ",".join(j.tags), cmap[j.case].stage]
+        [j.job_id, j.case, str(j.seed), j.build, ",".join(j.tags) or "-", cmap[j.case].stage]
         for j in shown
     ]
     ui.table(["JOB", "CASE", "SEED", "BUILD", "TAGS", "STAGE"], rows, limit=0)
@@ -686,9 +686,11 @@ def _cmd_status(args: argparse.Namespace) -> int:
         else:
             ui.table(["RUN", "SIMULATOR", "STATUS"], [
                 [str(entry["run_id"]),
-                 f"{entry['simulator'] or '-'} (legacy)" if entry["legacy"] else str(entry["simulator"]),
+                 f"{entry['simulator'] or '-'} (legacy)" if entry["legacy"] else str(entry["simulator"] or "-"),
                  str(entry["status"])] for entry in shown
             ], limit=0)
+            if truncated:
+                ui.info(f"... omitted {truncated['omitted']}; use {truncated['more']}")
         return 0
     if args.run_id is None and args.sim:
         args.run_id = _latest_sim_run(config, args.sim)
@@ -704,10 +706,16 @@ def _cmd_status(args: argparse.Namespace) -> int:
         output.emit_json("status", snap)
         return 0
     s = snap["summary"]
-    ui.summary(
-        f"run {snap['run_id']}: {s['done']}/{s['total']} done  "
-        f"running {s['running']}  queued {s['queued']}  active={snap['active']}"
-        f"  simulator={snap['simulator'] or '-'}{' (legacy)' if snap['legacy'] else ''}"
+    sim_val = f"{snap['simulator'] or '-'}{' (legacy)' if snap['legacy'] else ''}"
+    ui.raw(
+        ui.format_kv([
+            ("RUN", snap["run_id"]),
+            ("SIMULATOR", sim_val),
+            ("DONE", f"{s['done']}/{s['total']}"),
+            ("RUNNING", s["running"]),
+            ("QUEUED", s["queued"]),
+            ("ACTIVE", snap["active"]),
+        ])
     )
     return 0
 
@@ -974,8 +982,17 @@ def _cmd_history(args: argparse.Namespace) -> int:
         if ui.is_json_mode():
             output.emit_json("history", {"case": args.case, "entries": shown}, truncated=trunc)
             return 0
-        rows = [[str(e["run_id"]), str(e["status"]), str(e["duration_s"])] for e in shown]
+        rows = [
+            [
+                str(e["run_id"]),
+                str(e["status"]),
+                f"{float(e['duration_s']):.3f}s" if e.get("duration_s") is not None else "-",
+            ]
+            for e in shown
+        ]
         ui.table(["RUN_ID", "STATUS", "DURATION"], rows, limit=0)
+        if trunc:
+            ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
         return 0
     entries = list_history(config.root)
     shown, trunc = output.truncate_items(entries, _limit(args), more="solouvm history --limit 0")
@@ -992,6 +1009,8 @@ def _cmd_history(args: argparse.Namespace) -> int:
         for e in shown
     ]
     ui.table(["RUN_ID", "CREATED", "PASSED", "COMMIT"], rows, limit=0)
+    if trunc:
+        ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
     return 0
 
 
@@ -1148,8 +1167,8 @@ def _cmd_triage_plan(args: argparse.Namespace) -> int:
             [
                 str(t["id"]),
                 str(t["kind"]),
-                ",".join(str(c) for c in (t.get("cases") or [])),
-                str(t.get("reason") or ""),
+                ",".join(str(c) for c in (t.get("cases") or [])) or "-",
+                str(t.get("reason") or "-"),
             ]
             for t in shown
         ]
@@ -1313,7 +1332,12 @@ def _cmd_cov_merge(args: argparse.Namespace) -> int:
     if ui.is_json_mode():
         output.emit_json("cov merge", res)
         return 0
-    ui.summary(f"merged {res['simulator']} coverage from {res['job_count']} job(s) to {res['merged_dir']}")
+    msg = f"merged {res['simulator']} coverage from {res['job_count']} job(s)"
+    if len(msg) + len(" to ") + len(str(res["merged_dir"])) + 7 <= 100:
+        ui.summary(f"{msg} to {res['merged_dir']}")
+    else:
+        ui.summary(msg)
+        ui.info(f"merged_dir: {res['merged_dir']}")
     return 0
 
 
@@ -1325,8 +1349,21 @@ def _cmd_cov_report(args: argparse.Namespace) -> int:
     if ui.is_json_mode():
         output.emit_json("cov report", res)
         return 0
-    ui.summary(f"{res['simulator']} coverage report in {res['report_dir']}")
-    if res.get("output"):
+    metrics = res.get("metrics")
+    if isinstance(metrics, dict) and metrics:
+        ordered_keys = [
+            k for k in ("total", "line", "branch", "cond", "toggle", "fsm") if k in metrics
+        ]
+        extra_keys = sorted(k for k in metrics if k not in ordered_keys)
+        cov_rows = [[k, f"{float(metrics[k]):.2f}%"] for k in (*ordered_keys, *extra_keys)]
+        ui.compact_table(["METRIC", "COVERAGE"], cov_rows, right_align=[False, True])
+    summary_msg = f"{res['simulator']} coverage report in {res['report_dir']}"
+    if len(summary_msg) + 7 <= 100:
+        ui.summary(summary_msg)
+    else:
+        ui.summary(f"{res['simulator']} coverage report generated")
+        ui.info(f"report_dir: {res['report_dir']}")
+    if res.get("output") and (not (isinstance(metrics, dict) and metrics) or ui.verbosity() >= 1):
         ui.raw(str(res["output"]))
     return 0
 
@@ -1372,7 +1409,7 @@ def _cmd_help(args: argparse.Namespace) -> int:
         return 0
     topics = data.get("topics") or []
     assert isinstance(topics, list)
-    ui.info("Available topics: " + ", ".join(str(t) for t in topics))
+    ui.compact_table(["TOPIC"], [[str(t)] for t in topics])
     ui.info(str(data.get("usage", "solouvm help <topic>")))
     return 0
 
@@ -1397,7 +1434,12 @@ def _cmd_update(args: argparse.Namespace) -> int:
     out_text = str(res.get("output") or "").strip()
     if out_text and not ui.is_quiet():
         print(out_text)
-    ui.summary(f"updated solouvm to {res['version']} ({res['commit']}) at {res['bin_path']}")
+    summary_msg = f"updated solouvm to {res['version']} ({res['commit']}) at {res['bin_path']}"
+    if len(summary_msg) + 7 <= 100:
+        ui.summary(summary_msg)
+    else:
+        ui.summary(f"updated solouvm to {res['version']} ({res['commit']})")
+        ui.info(f"bin_path: {res['bin_path']}")
     return 0
 
 

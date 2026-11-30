@@ -247,9 +247,10 @@ def test_write_results_json_determinism_key_order_and_junit(tmp_path: Path) -> N
     assert "Summary: 3/7 passed" in txt
     assert "Failures (4):" in txt
     assert "d_fail1__4" in txt
-    assert "aaaa1111 (x2" in txt
+    assert "aaaa1111" in txt and "2" in txt and "d_fail1, e_fail2" in txt
     assert "Slowest jobs" in txt
-    assert "f_timeout__6: 1800.000s" in txt
+    assert "f_timeout__6" in txt and "1800.000s" in txt
+    assert all(len(ln) <= 100 for ln in txt.splitlines() if " " in ln.strip())
 
 
 def test_atomic_write_preserves_old_file_on_failure(
@@ -320,7 +321,7 @@ def test_compare_text_and_self_contained_html_and_read_validation(tmp_path: Path
     txt = render_report(cur_payload, fmt="text", compare=comp)
     assert "Compare vs R1:" in txt
     assert "Newly fixed (1):" in txt
-    assert "a_pass__1: fail -> pass" in txt
+    assert "a_pass__1" in txt and "fail -> pass" in txt
 
     # HTML report: self-contained (zero external URLs) and escapes HTML special chars
     xss_payload = results_to_payload(

@@ -27,6 +27,7 @@ from solouvm.config.load import expand_env, load_config
 from solouvm.errors import ERROR_CODES, ConfigError, SolouvmError
 from solouvm.gen.shell import sh_quote
 from solouvm.model import validate_records
+from solouvm.ui import wrap_prefixed
 from solouvm.uvmgen.pkgfiles import find_svh_inconsistencies
 
 if TYPE_CHECKING:
@@ -79,8 +80,15 @@ class ValidationIssue:
         prefix = ""
         if self.file:
             prefix = f"{self.file}:{self.line}: " if self.line is not None else f"{self.file}: "
-        hint = f" ({self.hint})" if self.hint else ""
-        return f"{prefix}{self.severity}: {self.message}{hint}"
+        base = f"{prefix}{self.severity}: {self.message}"
+        if not self.hint:
+            return base
+        single = f"{base} ({self.hint})"
+        if len(single) <= 100:
+            return single
+        lines = wrap_prefixed("", base)
+        lines.extend(wrap_prefixed("  hint: ", self.hint))
+        return "\n".join(lines)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -516,10 +524,10 @@ def format_show_config(entries: Sequence[dict[str, object]]) -> str:
     key_w = max(len(str(e["key"])) for e in entries)
     labels = [f"[{e['source']}]" for e in entries]
     src_w = max(len(lbl) for lbl in labels)
-    lines = [
-        f"{e['key']!s:<{key_w}}  {lbl:<{src_w}}  {e['value']!r}"
-        for e, lbl in zip(entries, labels, strict=True)
-    ]
+    lines: list[str] = []
+    for e, lbl in zip(entries, labels, strict=True):
+        prefix = f"{e['key']!s:<{key_w}}  {lbl:<{src_w}}  "
+        lines.extend(wrap_prefixed(prefix, repr(e["value"])))
     return "\n".join(lines)
 
 
@@ -1171,9 +1179,10 @@ def format_doctor(checks: Sequence[DoctorCheck]) -> str:
     lines: list[str] = []
     for chk in checks:
         mark = "info" if chk.ok else ("error" if chk.required else "warn")
-        lines.append(f"[{mark}] ({chk.location}) {chk.name}: {chk.detail}")
+        prefix = f"[{mark}] ({chk.location}) {chk.name}: "
+        lines.extend(wrap_prefixed(prefix, chk.detail))
         if not chk.ok and chk.hint:
-            lines.append(f"[info] hint: {chk.hint}")
+            lines.extend(wrap_prefixed("[info] hint: ", chk.hint))
     passed = sum(1 for c in checks if c.ok)
     lines.append("")
     lines.append(f"[info] {passed}/{len(checks)} checks passed")

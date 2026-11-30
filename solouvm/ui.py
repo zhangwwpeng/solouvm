@@ -9,6 +9,7 @@ import shlex
 import sys
 import threading
 import time
+import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -91,8 +92,10 @@ __all__ = [
     "LiveRunner",
     "Table",
     "command_log",
+    "compact_table",
     "echo",
     "error",
+    "format_kv",
     "format_table",
     "get_limit",
     "get_log_file",
@@ -118,6 +121,7 @@ __all__ = [
     "verbosity",
     "warn",
     "warning",
+    "wrap_prefixed",
 ]
 
 
@@ -1092,102 +1096,336 @@ def command_log(cmd: str | Sequence[str]) -> None:
             fh.write(f"{timestamp} {cmd_str}\n")
 
 
-def _kv_keys(headers: Sequence[str], ncols: int) -> list[str]:
-    return [
-        str(headers[i]) if i < len(headers) and str(headers[i]) else f"COL{i + 1}"
-        for i in range(ncols)
-    ]
+_MAX_LINE_WIDTH = 100
+_NUMERIC_CELL_RE = re.compile(
+    r"^(?:[+-]?\d+(?:\.\d+)?(?:%|s|ms|us|ns|ps|fs)?|\d+/\d+)$"
+)
+_NON_NUMERIC_HEADERS: frozenset[str] = frozenset({
+    "ID", "RUN", "RUN_ID", "JOB", "CASE", "TASK", "NAME", "PKG", "COMMIT",
+    "REF/COMMIT", "PATH", "SOURCE", "HOST", "OWNER", "AUTHOR", "BUG",
+    "SIGNALS", "TAGS", "KIND", "TYPE", "STATUS", "STAGE", "BUILD", "GROUP",
+    "NOTE", "TITLE", "REASON", "DETAIL", "VERDICT", "TEXT", "CASES",
+    "SIMULATOR", "SIMULATORS", "DEPENDS", "CREATED", "CHANGE", "TRANSITION",
+    "LOG", "TOPIC", "METRIC",
+})
 
 
-def format_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
-    """Format rows as vertically stacked ``KEY : VALUE`` records without ANSI escapes."""
+def _display_width(text: str) -> int:
+    """Return terminal display width of ``text`` (CJK wide chars count as 2)."""
+    width = 0
+    for ch in text:
+        if unicodedata.combining(ch):
+            continue
+        width += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return width
+
+
+def _pad_cell(text: str, width: int, *, right: bool = False) -> str:
+    pad = max(0, width - _display_width(text))
+    return (" " * pad + text) if right else (text + " " * pad)
+
+
+def _normalize_cell(value: object) -> str:
+    """Normalize empty or ``None`` table/KV values to ``'-'``."""
+    if value is None:
+        return "-"
+    text = str(value)
+    return text if text.strip() else "-"
+
+
+def _is_numeric_cell(text: str) -> bool:
+    return bool(_NUMERIC_CELL_RE.match(text.strip()))
+
+
+def _infer_right_align(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> list[bool]:
+    ncols = len(headers)
+    if not rows:
+        return [False] * ncols
+    result: list[bool] = []
+    for col in range(ncols):
+        hdr = str(headers[col]).strip().upper()
+        if hdr in _NON_NUMERIC_HEADERS:
+            result.append(False)
+            continue
+        non_empty = [
+            row[col].strip() for row in rows
+            if col < len(row) and row[col].strip() not in ("", "-")
+        ]
+        result.append(bool(non_empty) and all(_is_numeric_cell(v) for v in non_empty))
+    return result
+
+
+def _wrap_line_words(line: str, width: int) -> list[str]:
+    """Wrap ``line`` at whitespace without breaking unsplittable tokens."""
+    if width <= 0 or _display_width(line) <= width:
+        return [line]
+    words = line.split()
+    if len(words) <= 1:
+        return [line]
+    out: list[str] = []
+    cur = words[0]
+    cur_w = _display_width(cur)
+    for word in words[1:]:
+        w_len = _display_width(word)
+        if cur_w + 1 + w_len <= width:
+            cur = f"{cur} {word}"
+            cur_w += 1 + w_len
+        else:
+            out.append(cur)
+            cur = word
+            cur_w = w_len
+    out.append(cur)
+    return out
+
+
+def _wrap_cell_lines(text: str, width: int) -> list[str]:
+    raw_lines = text.splitlines() or ["-"]
+    out: list[str] = []
+    for raw_line in raw_lines:
+        out.extend(_wrap_line_words(raw_line, width))
+    return out or ["-"]
+
+
+def wrap_prefixed(
+    prefix: str,
+    text: str,
+    *,
+    max_width: int = _MAX_LINE_WIDTH,
+    cont_indent: str | None = None,
+) -> list[str]:
+    """Wrap ``prefix + text`` onto lines within ``max_width`` without breaking paths."""
+    indent = (" " * _display_width(prefix)) if cont_indent is None else cont_indent
+    avail_first = max(16, max_width - _display_width(prefix))
+    avail_cont = max(16, max_width - _display_width(indent))
+    words = text.split()
+    if len(words) <= 1 or _display_width(prefix) + _display_width(text) <= max_width:
+        return [f"{prefix}{text}".rstrip()]
+    lines: list[str] = []
+    cur = words[0]
+    cur_w = _display_width(cur)
+    limit = avail_first
+    cur_prefix = prefix
+    for word in words[1:]:
+        w_len = _display_width(word)
+        if cur_w + 1 + w_len <= limit:
+            cur = f"{cur} {word}"
+            cur_w += 1 + w_len
+        else:
+            lines.append(f"{cur_prefix}{cur}".rstrip())
+            cur_prefix = indent
+            limit = avail_cont
+            cur = word
+            cur_w = w_len
+    lines.append(f"{cur_prefix}{cur}".rstrip())
+    return lines
+
+
+def format_kv(
+    pairs: Sequence[tuple[str, object]],
+    *,
+    indent: str = "",
+    max_width: int = _MAX_LINE_WIDTH,
+) -> str:
+    """Format a single record as vertically aligned ``KEY : VALUE`` lines."""
+    if not pairs:
+        return ""
+    keys = [str(k) for k, _ in pairs]
+    key_w = max(_display_width(k) for k in keys)
+    out: list[str] = []
+    for key, raw_val in pairs:
+        val = _normalize_cell(raw_val)
+        prefix = f"{indent}{_pad_cell(str(key), key_w)} : "
+        cont = " " * _display_width(prefix)
+        val_lines = val.splitlines() or ["-"]
+        out.extend(wrap_prefixed(prefix, val_lines[0], max_width=max_width, cont_indent=cont))
+        for extra in val_lines[1:]:
+            out.extend(wrap_prefixed(cont, extra, max_width=max_width, cont_indent=cont))
+    return "\n".join(out)
+
+
+def _layout_table(
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    *,
+    right_align: Sequence[bool] | None = None,
+    max_width: int = _MAX_LINE_WIDTH,
+) -> tuple[list[str], list[list[list[str]]], list[int], list[bool]]:
+    """Compute column widths, alignments, and wrapped cell lines for a horizontal table."""
     ncols = max([len(headers), *(len(row) for row in rows)], default=0)
     if ncols == 0:
-        return ""
+        return [], [], [], []
     header_cells = [str(headers[i]) if i < len(headers) else "" for i in range(ncols)]
-    body_rows = [[str(row[i]) if i < len(row) else "" for i in range(ncols)] for row in rows]
-    if not body_rows:
-        return "  ".join(header_cells).rstrip()
-    if not any(header_cells):
-        return "\n".join("  ".join(row).rstrip() for row in body_rows)
+    body_rows = [
+        [_normalize_cell(row[i]) if i < len(row) else "-" for i in range(ncols)]
+        for row in rows
+    ]
+    if right_align is not None:
+        right_cols = [bool(right_align[i]) if i < len(right_align) else False for i in range(ncols)]
+    else:
+        right_cols = _infer_right_align(header_cells, body_rows)
 
-    keys = _kv_keys(header_cells, ncols)
-    key_w = max(len(k) for k in keys)
-    cont_indent = " " * (key_w + 3)
-    records: list[str] = []
+    widths = [_display_width(h) for h in header_cells]
+    min_widths = list(widths)
+    for col in range(ncols):
+        for row in body_rows:
+            for line in row[col].splitlines() or ["-"]:
+                widths[col] = max(widths[col], _display_width(line))
+                words = line.split()
+                if col < ncols - 1:
+                    token_w = max((_display_width(w) for w in words), default=1)
+                    min_widths[col] = max(min_widths[col], token_w)
+                elif len(words) <= 1:
+                    min_widths[col] = max(min_widths[col], min(widths[col], max(16, _display_width(header_cells[col]))))
+                else:
+                    min_widths[col] = max(min_widths[col], 16)
+        if right_cols[col]:
+            min_widths[col] = widths[col]
+
+    wrap_widths = list(widths)
+    if max_width > 0 and body_rows:
+        gap_total = 2 * max(0, ncols - 1)
+        excess = sum(wrap_widths) + gap_total - max_width
+        while excess > 0:
+            shrinkable = [c for c in range(ncols) if not right_cols[c] and wrap_widths[c] > min_widths[c]]
+            if not shrinkable:
+                break
+            widest = max(shrinkable, key=lambda c: wrap_widths[c])
+            wrap_widths[widest] -= 1
+            excess -= 1
+
+    wrapped_rows: list[list[list[str]]] = []
     for row in body_rows:
-        rec_lines: list[str] = []
-        for key, val in zip(keys, row, strict=True):
-            val_lines = val.splitlines() or [""]
-            rec_lines.append(f"{key:<{key_w}} : {val_lines[0]}".rstrip())
-            for extra in val_lines[1:]:
-                rec_lines.append(f"{cont_indent}{extra}".rstrip())
-        records.append("\n".join(rec_lines))
-    return "\n\n".join(records)
+        wrapped_rows.append([_wrap_cell_lines(row[c], wrap_widths[c]) for c in range(ncols)])
+
+    final_widths = [_display_width(h) for h in header_cells]
+    for wrow in wrapped_rows:
+        for col in range(ncols):
+            for line in wrow[col]:
+                if col < ncols - 1 or right_cols[col] or _display_width(line) <= wrap_widths[col]:
+                    final_widths[col] = max(final_widths[col], _display_width(line))
+    return header_cells, wrapped_rows, final_widths, right_cols
 
 
-def compact_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> None:
+def _render_table_lines(
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    *,
+    right_align: Sequence[bool] | None = None,
+    max_width: int = _MAX_LINE_WIDTH,
+) -> list[str]:
+    header_cells, wrapped_rows, widths, right_cols = _layout_table(
+        headers, rows, right_align=right_align, max_width=max_width
+    )
+    if not widths:
+        return []
+    if not wrapped_rows:
+        return ["  ".join(header_cells).rstrip()] if any(header_cells) else []
+
+    lines: list[str] = []
+    if any(header_cells):
+        lines.append(
+            "  ".join(
+                _pad_cell(header_cells[c], widths[c], right=right_cols[c])
+                for c in range(len(widths))
+            ).rstrip()
+        )
+    for wrow in wrapped_rows:
+        height = max(len(col_lines) for col_lines in wrow)
+        for line_idx in range(height):
+            parts = [
+                _pad_cell(
+                    wrow[c][line_idx] if line_idx < len(wrow[c]) else "",
+                    widths[c],
+                    right=right_cols[c],
+                )
+                for c in range(len(widths))
+            ]
+            lines.append("  ".join(parts).rstrip())
+    return lines
+
+
+def format_table(
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    *,
+    right_align: Sequence[bool] | None = None,
+    max_width: int = _MAX_LINE_WIDTH,
+) -> str:
+    """Format rows as a horizontal, column-aligned plain-text table."""
+    return "\n".join(
+        _render_table_lines(headers, rows, right_align=right_align, max_width=max_width)
+    )
+
+
+def compact_table(
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    *,
+    right_align: Sequence[bool] | None = None,
+    max_width: int = _MAX_LINE_WIDTH,
+) -> None:
     """Render one aligned line per row, including when stdout is a terminal."""
     if _state.json_mode or _state.quiet:
         return
-    cells = [headers, *rows]
-    widths = [max(map(len, column)) for column in zip(*cells, strict=True)]
-    for row in cells:
-        print(
-            "  ".join(
-                f"{cell:<{width}}" for cell, width in zip(row, widths, strict=True)
-            ).rstrip()
-        )
+    rendered = format_table(headers, rows, right_align=right_align, max_width=max_width)
+    if rendered:
+        print(rendered)
     print()
 
 
-def _print_rich_kv_table(
+def _print_rich_horizontal_table(
     con: Any,
     headers: Sequence[str],
-    shown: list[list[str]],
+    shown: Sequence[Sequence[str]],
     *,
-    ncols: int,
+    right_align: Sequence[bool] | None = None,
+    max_width: int = _MAX_LINE_WIDTH,
 ) -> None:
-    header_cells = [str(headers[i]) if i < len(headers) else "" for i in range(ncols)]
-    if not shown:
+    header_cells, wrapped_rows, widths, right_cols = _layout_table(
+        headers, shown, right_align=right_align, max_width=max_width
+    )
+    if not widths:
+        return
+    if not wrapped_rows:
         if any(header_cells):
             con.print(_Text("  ".join(header_cells).rstrip(), style="dim"))
         return
-    if not any(header_cells):
-        for row in shown:
-            padded = [row[col] if col < len(row) else "" for col in range(ncols)]
-            con.print(_Text("  ".join(padded).rstrip()))
-        return
 
-    keys = _kv_keys(header_cells, ncols)
-    key_w = max(len(k) for k in keys)
-    cont_indent = " " * (key_w + 5)
-    if _Rule is not None:
-        con.print(_Rule(style="dim"))
-    for idx, row in enumerate(shown):
-        if idx > 0:
-            con.print("")
-        padded = [row[col] if col < len(row) else "" for col in range(ncols)]
-        for col_idx, (key, val) in enumerate(zip(keys, padded, strict=True)):
-            val_lines = val.splitlines() or [""]
-            val_style = ""
-            if key.upper() == "STATUS" and val.lower() in _STATUS_ORDER:
-                val_style = _status_style(val.lower())
-            elif col_idx == 0:
-                val_style = "bold"
-            line = _Text("  ")
-            line.append(f"{key:<{key_w}}", style="cyan")
-            line.append(" : ", style="dim")
-            if val_lines[0]:
-                line.append(val_lines[0], style=val_style)
+    if any(header_cells):
+        hdr = "  ".join(
+            _pad_cell(header_cells[c], widths[c], right=right_cols[c])
+            for c in range(len(widths))
+        ).rstrip()
+        con.print(_Text(hdr, style="dim"))
+
+    upper_headers = [h.strip().upper() for h in header_cells]
+    for wrow in wrapped_rows:
+        height = max(len(col_lines) for col_lines in wrow)
+        for line_idx in range(height):
+            line = _Text()
+            for col in range(len(widths)):
+                if col > 0:
+                    line.append("  ")
+                val = wrow[col][line_idx] if line_idx < len(wrow[col]) else ""
+                padded = _pad_cell(val, widths[col], right=right_cols[col])
+                if col == len(widths) - 1:
+                    padded = padded.rstrip()
+                style = ""
+                if val == "-":
+                    style = "dim"
+                elif upper_headers[col] == "STATUS" and val.lower() in _STATUS_ORDER:
+                    style = _status_style(val.lower())
+                elif upper_headers[col] == "CHANGE" and val:
+                    if "new failure" in val:
+                        style = "bold red"
+                    elif "newly fixed" in val:
+                        style = "bold green"
+                    elif "still failing" in val:
+                        style = "yellow"
+                elif col == 0 and line_idx == 0 and val:
+                    style = "bold"
+                line.append(padded, style=style)
             con.print(line)
-            for extra in val_lines[1:]:
-                cline = _Text(cont_indent)
-                if extra:
-                    cline.append(extra, style=val_style)
-                con.print(cline)
-    if _Rule is not None:
-        con.print(_Rule(style="dim"))
 
 
 def table(
@@ -1195,8 +1433,10 @@ def table(
     rows: Sequence[Sequence[str]],
     *,
     limit: int | None = None,
+    right_align: Sequence[bool] | None = None,
+    max_width: int = _MAX_LINE_WIDTH,
 ) -> tuple[list[list[str]], int]:
-    """Render a vertical ``KEY : VALUE`` table with optional row truncation.
+    """Render a horizontal, column-aligned table with optional row truncation.
 
     Returns ``(shown_rows, omitted_count)``.
     """
@@ -1218,9 +1458,11 @@ def table(
         return shown, omitted
 
     if use_rich() and _Text is not None:
-        _print_rich_kv_table(_get_console(), headers, shown, ncols=ncols)
+        _print_rich_horizontal_table(
+            _get_console(), headers, shown, right_align=right_align, max_width=max_width
+        )
     else:
-        rendered = format_table(headers, shown)
+        rendered = format_table(headers, shown, right_align=right_align, max_width=max_width)
         if rendered:
             print(rendered)
 
@@ -1287,20 +1529,18 @@ def _job_last_log(job: dict[str, object]) -> str:
     return "-"
 
 
-def _format_job_detail(job: dict[str, object], status: str) -> Any:
+def _format_job_detail_text(job: dict[str, object], status: str) -> str:
     if status in _PASS_STATUSES:
         weak = job.get("weak_signals")
         if isinstance(weak, list) and weak:
-            return _Text("weak: " + "; ".join(str(s) for s in weak), style="yellow")
-        return _Text("-", style="dim")
+            return "weak: " + "; ".join(str(s) for s in weak)
+        return "-"
 
-    txt = _Text()
     reason = str(job.get("reason", "") or "")
     flaky_tag = " [flaky]" if job.get("flaky") else ""
     case = str(job.get("case", "") or "")
     seed = job.get("seed", "")
     head = f"{reason}{flaky_tag}".strip() or f"case={case}, seed={seed}"
-    txt.append(head)
 
     notes: list[str] = []
     first_err = job.get("first_error")
@@ -1317,52 +1557,49 @@ def _format_job_detail(job: dict[str, object], status: str) -> Any:
             f"[{triage.get('review')}]{stale_tag}"
         )
     if notes:
-        txt.append(" | " + " | ".join(notes), style="dim")
-    return txt
+        return head + " | " + " | ".join(notes)
+    return head
 
 
-def _build_status_breakdown(by_status: dict[object, object]) -> Any:
-    txt = _Text()
-    nonzero = [
-        (s, int(by_status.get(s, 0) or 0))
-        for s in _STATUS_ORDER
-        if int(by_status.get(s, 0) or 0) > 0
-    ]
-    if not nonzero:
-        txt.append("-", style="dim")
-        return txt
-    for i, (sname, cnt) in enumerate(nonzero):
-        if i > 0:
-            txt.append("  ")
-        txt.append(f"{sname}={cnt}", style=_status_style(sname))
-    return txt
-
-
-def _print_kv_field(
+def _print_wrapped_tokens(
     con: Any,
-    key: str,
-    value: Any,
+    label: str,
+    tokens: Sequence[tuple[str, str]],
     *,
-    key_w: int = 6,
-    val_style: str = "",
+    label_style: str = "cyan",
+    max_width: int = _MAX_LINE_WIDTH,
 ) -> None:
-    line = _Text("  ")
-    line.append(f"{key:<{key_w}}", style="cyan")
-    line.append(" : ", style="dim")
-    if isinstance(value, _Text):
-        line.append_text(value)
-    else:
-        sval = str(value)
-        if sval:
-            line.append(sval, style=val_style)
-    con.print(line)
+    prefix = f"  {label:<11} : "
+    cont = " " * len(prefix)
+    if not tokens:
+        line = _Text(prefix, style=label_style)
+        line.append("-", style="dim")
+        con.print(line)
+        return
+
+    cur_line = _Text(prefix, style=label_style)
+    cur_w = len(prefix)
+    first_on_line = True
+    for text, style in tokens:
+        tok_w = _display_width(text)
+        sep_w = 0 if first_on_line else 2
+        if not first_on_line and cur_w + sep_w + tok_w > max_width:
+            con.print(cur_line)
+            cur_line = _Text(cont)
+            cur_w = len(cont)
+            sep_w = 0
+            first_on_line = True
+        if sep_w:
+            cur_line.append("  ")
+            cur_w += 2
+        cur_line.append(text, style=style)
+        cur_w += tok_w
+        first_on_line = False
+    con.print(cur_line)
 
 
-def _print_run_summary_vertical(con: Any, payload: dict[str, object]) -> None:
+def _print_run_summary_horizontal(con: Any, payload: dict[str, object]) -> None:
     run_id = str(payload.get("run_id", ""))
-    if "simulator" in payload or payload.get("legacy"):
-        name = str(payload.get("simulator") or "-")
-        con.print(_Text(f"SIMULATOR : {name}" + (" (legacy)" if payload.get("legacy") else "")))
     partial = bool(payload.get("partial", False))
     summary_raw = payload.get("summary")
     sdict = summary_raw if isinstance(summary_raw, dict) else {}
@@ -1390,12 +1627,6 @@ def _print_run_summary_vertical(con: Any, payload: dict[str, object]) -> None:
         shown = ordered
         omitted = 0
 
-    cat_parts = [
-        f"{c}={int(by_category.get(c, 0) or 0)}"
-        for c in _CATEGORY_ORDER
-        if int(by_category.get(c, 0) or 0) > 0
-    ]
-
     if partial:
         pass_style = "bold yellow"
     elif total > 0 and passed == total:
@@ -1409,27 +1640,41 @@ def _print_run_summary_vertical(con: Any, payload: dict[str, object]) -> None:
     title.append(run_id, style="bold")
     if partial:
         title.append(" [PARTIAL]", style="bold yellow")
-
     con.print(title)
+    if "simulator" in payload or payload.get("legacy"):
+        name = str(payload.get("simulator") or "-")
+        sim_txt = f"Simulator : {name}" + (" (legacy)" if payload.get("legacy") else "")
+        con.print(_Text(sim_txt, style="dim"))
     if _Rule is not None:
         con.print(_Rule(style="dim"))
 
     if not shown:
         con.print(_Text("  (no jobs)", style="dim"))
     else:
-        for idx, job in enumerate(shown):
-            if idx > 0:
-                con.print("")
-            status = str(job.get("status", ""))
-            _print_kv_field(con, "JOB", str(job.get("job_id", "")), val_style="bold")
-            _print_kv_field(con, "STATUS", status, val_style=_status_style(status))
-            _print_kv_field(con, "TIME", f"{_job_duration(job):.3f}s")
-            cat = job.get("category")
-            if cat:
-                _print_kv_field(con, "CAT", str(cat))
-            _print_kv_field(con, "DETAIL", _format_job_detail(job, status))
-            if status not in _PASS_STATUSES:
-                _print_kv_field(con, "LOG", _job_last_log(job), val_style="dim")
+        job_rows = [
+            [
+                str(job.get("job_id", "")),
+                str(job.get("status", "")),
+                f"{_job_duration(job):.3f}s",
+                _normalize_cell(job.get("category")),
+                _format_job_detail_text(job, str(job.get("status", ""))),
+            ]
+            for job in shown
+        ]
+        _print_rich_horizontal_table(
+            con,
+            ["JOB", "STATUS", "TIME", "CAT", "DETAIL"],
+            job_rows,
+            right_align=[False, False, True, False, False],
+        )
+        log_rows = [
+            [str(job.get("job_id", "")), _job_last_log(job)]
+            for job in shown
+            if str(job.get("status", "")) not in _PASS_STATUSES and _job_last_log(job) != "-"
+        ]
+        if log_rows:
+            con.print(_Text("Logs:", style="bold"))
+            _print_rich_horizontal_table(con, ["JOB", "LOG"], log_rows)
 
     if omitted:
         con.print(
@@ -1447,26 +1692,43 @@ def _print_run_summary_vertical(con: Any, payload: dict[str, object]) -> None:
     total_line.append(rate_str, style=pass_style)
     total_line.append("  |  ", style="dim")
     total_line.append(f"{duration_s:.3f}s", style="bold")
-    if cat_parts:
-        total_line.append("  |  ", style="dim")
-        total_line.append("  ".join(cat_parts), style="dim")
-    total_line.append("  |  ", style="dim")
-    total_line.append_text(_build_status_breakdown(by_status))
     con.print(total_line)
+
+    status_tokens = [
+        (f"{s}={int(by_status.get(s, 0) or 0)}", _status_style(s))
+        for s in _STATUS_ORDER
+        if int(by_status.get(s, 0) or 0) > 0
+    ]
+    _print_wrapped_tokens(con, "Status", status_tokens)
+
+    cat_tokens = [
+        (f"{c}={int(by_category.get(c, 0) or 0)}", "dim")
+        for c in _CATEGORY_ORDER
+        if int(by_category.get(c, 0) or 0) > 0
+    ]
+    if cat_tokens:
+        _print_wrapped_tokens(con, "Categories", cat_tokens)
 
 
 def _print_signatures(con: Any, signatures: list[dict[str, object]]) -> None:
     hdr = _Text()
     hdr.append(f"Signatures ({len(signatures)}):", style="bold")
     con.print(hdr)
-    for sig in signatures:
-        cases = ", ".join(str(c) for c in (sig.get("cases") or []))
-        cases_part = f", {cases}" if cases else ""
-        line = _Text("  ")
-        line.append(str(sig.get("id", "")), style="bold red")
-        line.append(f" (x{sig.get('count', 0)}{cases_part})", style="dim")
-        line.append(f": {sig.get('text', '')}")
-        con.print(line)
+    rows = [
+        [
+            str(sig.get("id", "")),
+            str(sig.get("count", 0)),
+            ", ".join(str(c) for c in (sig.get("cases") or [])) or "-",
+            str(sig.get("text", "")),
+        ]
+        for sig in signatures
+    ]
+    _print_rich_horizontal_table(
+        con,
+        ["ID", "COUNT", "CASES", "TEXT"],
+        rows,
+        right_align=[False, True, False, False],
+    )
 
 
 def _print_waivers_and_hints(con: Any, payload: dict[str, object]) -> None:
@@ -1476,31 +1738,49 @@ def _print_waivers_and_hints(con: Any, payload: dict[str, object]) -> None:
         unused = waivers.get("unused") or []
         expired = waivers.get("expired") or []
         if used or unused or expired:
-            hdr = _Text("Waivers:", style="bold")
-            con.print(hdr)
+            con.print(_Text("Waivers:", style="bold"))
             if used:
                 used_str = ", ".join(
                     f"{w.get('id')} ({w.get('lines')} lines)" for w in used if isinstance(w, dict)
                 )
-                line = _Text("  used: ", style="green")
-                line.append(used_str)
-                con.print(line)
+                for idx, ln in enumerate(wrap_prefixed("  used   : ", used_str)):
+                    line = _Text()
+                    if idx == 0:
+                        line.append("  used   : ", style="green")
+                        line.append(ln[len("  used   : ") :])
+                    else:
+                        line.append(ln)
+                    con.print(line)
             if unused:
-                line = _Text("  unused: ", style="dim")
-                line.append(", ".join(str(u) for u in unused))
-                con.print(line)
+                for idx, ln in enumerate(wrap_prefixed("  unused : ", ", ".join(str(u) for u in unused))):
+                    line = _Text()
+                    if idx == 0:
+                        line.append("  unused : ", style="dim")
+                        line.append(ln[len("  unused : ") :])
+                    else:
+                        line.append(ln)
+                    con.print(line)
             if expired:
-                line = _Text("  expired: ", style="yellow")
-                line.append(", ".join(str(e) for e in expired))
-                con.print(line)
+                for idx, ln in enumerate(wrap_prefixed("  expired: ", ", ".join(str(e) for e in expired))):
+                    line = _Text()
+                    if idx == 0:
+                        line.append("  expired: ", style="yellow")
+                        line.append(ln[len("  expired: ") :])
+                    else:
+                        line.append(ln)
+                    con.print(line)
 
     hints = payload.get("hints")
     if isinstance(hints, list) and hints:
         for hint in hints:
-            htxt = _Text()
-            htxt.append("[info] hint: ", style="bold cyan")
-            htxt.append(str(hint))
-            con.print(htxt)
+            for idx, ln in enumerate(wrap_prefixed("[info] hint: ", str(hint))):
+                htxt = _Text()
+                if idx == 0:
+                    htxt.append("[info] hint: ", style="bold cyan")
+                    htxt.append(ln[len("[info] hint: ") :])
+                else:
+                    htxt.append(ln)
+                con.print(htxt)
 
 
 def _print_compare(con: Any, compare: dict[str, object]) -> None:
@@ -1508,28 +1788,27 @@ def _print_compare(con: Any, compare: dict[str, object]) -> None:
     hdr = _Text()
     hdr.append(f"Compare vs {baseline}:", style="bold")
     con.print(hdr)
-    emitted = False
-    for key, label, style in (
-        ("new_failures", "new failure", "bold red"),
-        ("newly_fixed", "newly fixed", "bold green"),
-        ("still_failing", "still failing", "yellow"),
+    rows: list[list[str]] = []
+    for key, label in (
+        ("new_failures", "new failure"),
+        ("newly_fixed", "newly fixed"),
+        ("still_failing", "still failing"),
     ):
         for item in compare.get(key) or []:
             if not isinstance(item, dict):
                 continue
-            emitted = True
             prev = item.get("prev_status")
             cur = item.get("status")
             trans = f"{prev} -> {cur}" if prev else str(cur)
-            reason = str(item.get("reason", "") or "")
-            line = _Text("  ")
-            line.append(f"{label:<13} ", style=style)
-            line.append(str(item.get("job_id", "")))
-            line.append(f"  {trans}", style="dim")
-            if reason:
-                line.append(f"  ({reason})")
-            con.print(line)
-    if not emitted:
+            rows.append([
+                label,
+                str(item.get("job_id", "")),
+                trans,
+                _normalize_cell(item.get("reason")),
+            ])
+    if rows:
+        _print_rich_horizontal_table(con, ["CHANGE", "JOB", "TRANSITION", "REASON"], rows)
+    else:
         con.print(_Text("  (no status changes)", style="dim"))
 
 
@@ -1539,7 +1818,7 @@ def print_run_summary(
     compare: dict[str, object] | None = None,
     fallback_text: str = "",
 ) -> None:
-    """Render regression results vertically as Rich ``KEY : VALUE`` records on TTY."""
+    """Render regression results horizontally as column-aligned tables on TTY."""
     if _state.json_mode:
         return
     if not (use_rich() and _Text is not None):
@@ -1548,7 +1827,7 @@ def print_run_summary(
         return
 
     con = _get_console()
-    _print_run_summary_vertical(con, payload)
+    _print_run_summary_horizontal(con, payload)
 
     sigs = [s for s in (payload.get("signatures") or []) if isinstance(s, dict)]
     if sigs:
