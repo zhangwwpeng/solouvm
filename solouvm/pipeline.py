@@ -91,6 +91,28 @@ def _execution_files(config: Config, files: FileList | None, *, dry_run: bool) -
     return package_files(config, files)
 
 
+_B_ROOT_SCRIPT = (
+    'path=$1; '
+    'case "$path" in '
+    '/*) ;; '
+    "'~') path=\"$HOME\" ;; "
+    "'~/'*) path=\"$HOME/${path#\\~/}\" ;; "
+    '*) path="$HOME/$path" ;; '
+    'esac; '
+    'tail=; '
+    'while [ ! -d "$path" ]; do '
+    '[ ! -e "$path" ] && [ ! -L "$path" ] || exit 1; '
+    'tail="/${path##*/}$tail"; '
+    'path=${path%/*}; '
+    'path=${path:-/}; '
+    'done; '
+    'cd "$path" || exit 1; '
+    'root=$(pwd -P) || exit 1; '
+    'path="${root%/}$tail"; '
+    "printf '%s\\n' \"${path:-/}\""
+)
+
+
 def _b_root(config: Config, provider: Provider) -> str:
     transport = provider.transport
     if isinstance(transport, LocalTransport):
@@ -98,27 +120,9 @@ def _b_root(config: Config, provider: Provider) -> str:
     workdir = getattr(transport, "workdir", None)
     if workdir:
         rc, text = transport.exec_output(
-            ["sh", "-c", '''
-path=$1
-case "$path" in
-    /*) ;;
-    '~') path="$HOME" ;;
-    '~/'*) path="$HOME/${path#\\~/}" ;;
-    *) path="$HOME/$path" ;;
-esac
-tail=
-while [ ! -d "$path" ]; do
-    [ ! -e "$path" ] && [ ! -L "$path" ] || exit 1
-    tail="/${path##*/}$tail"
-    path=${path%/*}
-    path=${path:-/}
-done
-cd "$path" || exit 1
-root=$(pwd -P) || exit 1
-path="${root%/}$tail"
-printf '%s\\n' "${path:-/}"
-''', "solouvm", workdir],
-            cwd="/", check=False,
+            ["sh", "-c", _B_ROOT_SCRIPT, "solouvm", workdir],
+            cwd="/",
+            check=False,
         )
         text = text.rstrip("\n")
     else:
