@@ -119,7 +119,7 @@ solouvm [全局参数] <命令> [命令参数]
 | 参数 | 说明 |
 |------|------|
 | `--simulator NAME` | 示例配置使用的后端，默认 `fake` |
-| `--agents FRAMEWORK` | 同时生成子 agent 定义模板，如 `claude`（AI-12） |
+| `--agents FRAMEWORK` | 同时生成子 agent 定义模板，支持逗号分隔多值，可选 `claude`、`codex`、`cursor`、`gemini`、`generic`（`claude` 生成 `.claude/agents/solouvm-triage.md`，其余生成 `doc/ai/<framework>/solouvm-triage.md`）（AI-12） |
 | `--bare` | 只生成配置文件，不生成示例环境 |
 
 ### `solouvm config`（M2）

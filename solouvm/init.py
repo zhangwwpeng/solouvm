@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import textwrap
+from collections.abc import Iterable
 from pathlib import Path
 
 from solouvm.backends import get_backend
@@ -16,7 +17,7 @@ from solouvm.uvmgen.render import render_component
 from solouvm.uvmgen.sample import inject_sample
 from solouvm.uvmgen.spec import Agent, Env, Field, Interface, Signal, Tbspec, load_tbspec
 
-SUPPORTED_AGENTS_FRAMEWORKS = ("claude",)
+SUPPORTED_AGENTS_FRAMEWORKS = ("claude", "codex", "cursor", "gemini", "generic")
 
 GITIGNORE_ENTRIES = (
     ".solouvm/",
@@ -281,6 +282,61 @@ def _render_claude_triage_agent() -> str:
     )
 
 
+def _render_generic_triage_agent(framework: str) -> str:
+    """Render a framework-agnostic triage reviewer prompt template."""
+    return textwrap.dedent(
+        f"""\
+        # solouvm-triage ({framework})
+
+        Copy or adapt this template into your {framework} agent configuration.
+
+        ## Role
+
+        You are an independent triage reviewer for `solouvm` verification results.
+
+        ## Recommended Tool Allowlist
+
+        - Read-only source/log inspection and search tools (read, grep, glob)
+        - `solouvm --role triage ...` CLI commands
+        - Do NOT edit source files directly.
+
+        ## Standard Workflow
+
+        1. Fetch the task context packet:
+           `solouvm --role triage triage packet <task>`
+        2. Read the context packet carefully and follow its instructions strictly.
+        3. Record all findings and triage output via `solouvm --role triage`:
+           - `solouvm --role triage bug add ...`
+           - `solouvm --role triage note add ...`
+           - `solouvm --role triage triage write <task> ... --doc -`
+
+        ## Final Response Requirement
+
+        When finished, summarize your verdict, confidence, and key evidence in one short paragraph.
+        """
+    )
+
+
+def _parse_agents_frameworks(agents: str | None) -> tuple[str, ...]:
+    """Parse and validate a comma-separated ``--agents`` framework list."""
+    if agents is None:
+        return ()
+    supported = ", ".join(SUPPORTED_AGENTS_FRAMEWORKS)
+    raw_items = [part.strip() for part in agents.split(",")]
+    if not raw_items or any(not item for item in raw_items):
+        raise ConfigError(
+            f"unsupported agents framework {agents!r}; supported: {supported}",
+            code="CFG_INVALID",
+        )
+    for item in raw_items:
+        if item not in SUPPORTED_AGENTS_FRAMEWORKS:
+            raise ConfigError(
+                f"unsupported agents framework {item!r}; supported: {supported}",
+                code="CFG_INVALID",
+            )
+    return tuple(dict.fromkeys(raw_items))
+
+
 def _update_gitignore(root: Path) -> bool:
     path = root / ".gitignore"
     if path.exists():
@@ -294,6 +350,27 @@ def _update_gitignore(root: Path) -> bool:
         return True
     path.write_text("\n".join(GITIGNORE_ENTRIES) + "\n", encoding="utf-8")
     return True
+
+
+def _find_target_conflicts(root_path: Path, targets: Iterable[Path]) -> list[str]:
+    """Return sorted relative paths of existing targets, dangling symlinks, or non-directory ancestors."""
+    conflicts: set[str] = set()
+    for rel in targets:
+        cur = Path()
+        ancestor_blocked = False
+        for part in rel.parts[:-1]:
+            cur = cur / part
+            cand = root_path / cur
+            if (cand.is_symlink() or cand.exists()) and not cand.is_dir():
+                conflicts.add(cur.as_posix())
+                ancestor_blocked = True
+                break
+        if ancestor_blocked:
+            continue
+        dest = root_path / rel
+        if dest.is_symlink() or dest.exists():
+            conflicts.add(rel.as_posix())
+    return sorted(conflicts)
 
 
 def _check_svh(root_path: Path) -> None:
@@ -326,12 +403,7 @@ def init_project(
     agents: str | None = None,
 ) -> list[str]:
     """Initialize a starter solouvm project under ``root`` and self-validate it."""
-    if agents is not None and agents not in SUPPORTED_AGENTS_FRAMEWORKS:
-        supported = ", ".join(SUPPORTED_AGENTS_FRAMEWORKS)
-        raise ConfigError(
-            f"unsupported agents framework {agents!r}; supported: {supported}",
-            code="CFG_INVALID",
-        )
+    frameworks = _parse_agents_frameworks(agents)
     get_backend(simulator)
 
     root_path = Path(root)
@@ -342,8 +414,11 @@ def init_project(
         Path("case.py"): _render_case(simulator),
     }
 
-    if agents == "claude":
-        targets[Path(".claude") / "agents" / "solouvm-triage.md"] = _render_claude_triage_agent()
+    for framework in frameworks:
+        if framework == "claude":
+            targets[Path(".claude") / "agents" / "solouvm-triage.md"] = _render_claude_triage_agent()
+        else:
+            targets[Path("doc") / "ai" / framework / "solouvm-triage.md"] = _render_generic_triage_agent(framework)
 
     if not bare:
         spec = _sample_spec()
@@ -357,7 +432,7 @@ def init_project(
         if not (root_path / "Makefile").exists():
             targets[Path("Makefile")] = render_root_makefile()
 
-    conflicts = sorted(rel.as_posix() for rel in targets if (root_path / rel).exists())
+    conflicts = _find_target_conflicts(root_path, targets)
     if conflicts:
         raise ConfigError(
             "refusing to overwrite existing file(s): " + ", ".join(conflicts),
@@ -367,8 +442,15 @@ def init_project(
     created: list[str] = []
     for rel, content in sorted(targets.items(), key=lambda kv: kv[0].as_posix()):
         dest = root_path / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content, encoding="utf-8")
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("x", encoding="utf-8") as fh:
+                fh.write(content)
+        except OSError as exc:
+            raise ConfigError(
+                f"refusing to overwrite existing file(s): {rel.as_posix()} ({exc})",
+                code="CFG_INVALID",
+            ) from exc
         created.append(rel.as_posix())
 
     if not bare:

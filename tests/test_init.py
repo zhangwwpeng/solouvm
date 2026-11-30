@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import subprocess
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
 
 from solouvm.backends import fake_sim_source, get_backend
+from solouvm.cli_parser import build_parser
 from solouvm.collect.cases import collect_cases
 from solouvm.collect.files import collect_files, load_filelist
 from solouvm.config.load import load_config
@@ -15,7 +17,7 @@ from solouvm.errors import ConfigError
 from solouvm.gen.filelist import write_filelists
 from solouvm.gen.makefile import render_entry_makefile, render_run_mk
 from solouvm.gen.scripts import render_run_job
-from solouvm.init import GITIGNORE_ENTRIES, init_project
+from solouvm.init import GITIGNORE_ENTRIES, SUPPORTED_AGENTS_FRAMEWORKS, init_project
 from solouvm.judge.facts import read_facts
 from solouvm.judge.rules import decide
 from solouvm.judge.scan import scan
@@ -185,6 +187,112 @@ def test_init_simulator_option_and_agents(tmp_path: Path) -> None:
         init_project(root=tmp_path / "bad_agents", agents="bogus")
     assert exc_info.value.code == "CFG_INVALID"
     assert not (tmp_path / "bad_agents").exists()
+
+
+@pytest.mark.parametrize("framework", ["codex", "cursor", "gemini", "generic"])
+def test_init_agents_non_claude_frameworks(tmp_path: Path, framework: str) -> None:
+    created = init_project(root=tmp_path, agents=framework)
+    expected_rel = f"doc/ai/{framework}/solouvm-triage.md"
+    assert expected_rel in created
+    assert ".claude/agents/solouvm-triage.md" not in created
+    assert not (tmp_path / ".claude/agents/solouvm-triage.md").exists()
+
+    doc_text = (tmp_path / expected_rel).read_text(encoding="utf-8")
+    for required in (
+        "independent triage reviewer",
+        "Read-only",
+        "Do NOT edit source files directly",
+        "solouvm --role triage",
+        "triage packet",
+        "bug add",
+        "note add",
+        "triage write",
+        "--doc -",
+        "verdict",
+        "confidence",
+        "evidence",
+    ):
+        assert required in doc_text
+
+
+def test_init_agents_comma_separated_preserves_claude(tmp_path: Path) -> None:
+    single_claude = tmp_path / "single_claude"
+    init_project(root=single_claude, agents="claude")
+    expected_claude_bytes = (single_claude / ".claude/agents/solouvm-triage.md").read_bytes()
+
+    multi_proj = tmp_path / "multi_proj"
+    created = init_project(root=multi_proj, agents="claude, codex, generic")
+    assert ".claude/agents/solouvm-triage.md" in created
+    assert "doc/ai/codex/solouvm-triage.md" in created
+    assert "doc/ai/generic/solouvm-triage.md" in created
+    claude_text = (multi_proj / ".claude/agents/solouvm-triage.md").read_text(encoding="utf-8")
+    assert (multi_proj / ".claude/agents/solouvm-triage.md").read_bytes() == expected_claude_bytes
+    for required in (
+        "tools: Read, Grep, Glob, Bash(solouvm --role triage :*)",
+        "triage packet",
+        "bug add",
+        "note add",
+        "triage write",
+        "--doc -",
+        "Do NOT edit source files directly",
+    ):
+        assert required in claude_text
+    assert (multi_proj / "doc/ai/codex/solouvm-triage.md").is_file()
+    assert (multi_proj / "doc/ai/generic/solouvm-triage.md").is_file()
+
+
+def test_init_ancestor_file_conflict_writes_nothing(tmp_path: Path) -> None:
+    blocker = tmp_path / "doc" / "ai" / "codex"
+    blocker.parent.mkdir(parents=True)
+    blocker.write_text("existing file blocking directory creation\n", encoding="utf-8")
+    before = _snapshot_tree(tmp_path)
+    before_entries = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+
+    with pytest.raises(ConfigError) as exc_info:
+        init_project(root=tmp_path, agents="claude,codex")
+    assert exc_info.value.code == "CFG_INVALID"
+    assert "doc/ai/codex" in str(exc_info.value)
+    assert _snapshot_tree(tmp_path) == before
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == before_entries
+
+
+def test_init_dangling_symlink_target_refused(tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    outside = tmp_path / "outside_target.md"
+    link = proj / "doc" / "ai" / "codex" / "solouvm-triage.md"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside)
+
+    with pytest.raises(ConfigError) as exc_info:
+        init_project(root=proj, agents="codex")
+    assert exc_info.value.code == "CFG_INVALID"
+    assert "doc/ai/codex/solouvm-triage.md" in str(exc_info.value)
+    assert link.is_symlink()
+    assert not outside.exists()
+    assert not (proj / "solouvm.conf.py").exists()
+    assert not (proj / ".gitignore").exists()
+
+
+@pytest.mark.parametrize("bad_agents", ["bogus", "claude,bogus", "", "claude,"])
+def test_init_agents_invalid_lists_all_supported(tmp_path: Path, bad_agents: str) -> None:
+    target = tmp_path / "bad"
+    with pytest.raises(ConfigError) as exc_info:
+        init_project(root=target, agents=bad_agents)
+    assert exc_info.value.code == "CFG_INVALID"
+    msg = str(exc_info.value)
+    for fw in SUPPORTED_AGENTS_FRAMEWORKS:
+        assert fw in msg
+    assert not target.exists()
+
+
+def test_init_help_lists_supported_agents() -> None:
+    parser = build_parser(defaultdict(lambda: (lambda _args: 0)))
+    subparsers_action = next(
+        action for action in parser._actions if getattr(action, "choices", None) and "init" in action.choices
+    )
+    init_help = subparsers_action.choices["init"].format_help()
+    for fw in SUPPORTED_AGENTS_FRAMEWORKS:
+        assert fw in init_help
 
 
 def test_init_gitignore_append_and_existing_makefile(tmp_path: Path) -> None:

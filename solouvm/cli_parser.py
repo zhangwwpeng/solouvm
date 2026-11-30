@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Callable
 from typing import Any
 
+from solouvm.init import SUPPORTED_AGENTS_FRAMEWORKS
 from solouvm.update import DEFAULT_UPDATE_REPO
 
 Handler = Callable[[argparse.Namespace], int]
@@ -150,7 +151,11 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p = _add_sub(sub, "init", "init", handlers, common, "Initialize a starter project")
     p.add_argument("dir", nargs="?", default=None, help="Target project directory (default: cwd)")
     p.add_argument("--simulator", default="fake", help="Simulator backend (default: fake)")
-    p.add_argument("--agents", default=None, help="Generate subagent templates (e.g. claude)")
+    p.add_argument(
+        "--agents",
+        default=None,
+        help="Generate subagent templates (comma-separated; supported: " + ", ".join(SUPPORTED_AGENTS_FRAMEWORKS) + ")",
+    )
     p.add_argument("--bare", action="store_true", help="Only create config files")
 
     p = _add_sub(sub, "config", "config", handlers, common, "Show merged config and sources")
