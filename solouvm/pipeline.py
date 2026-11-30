@@ -113,33 +113,53 @@ _B_ROOT_SCRIPT = (
 )
 
 
+def _probe_stdout(
+    transport: Transport,
+    argv: Sequence[str],
+    *,
+    cwd: str | None = None,
+) -> tuple[int, str]:
+    """Run a remote probe preferring separate-stream ``exec_capture`` over ``exec_output``."""
+    kwargs: dict[str, object] = {"check": False}
+    if cwd is not None:
+        kwargs["cwd"] = cwd
+    exec_capture = getattr(transport, "exec_capture", None)
+    if callable(exec_capture):
+        rc, stdout, _stderr = exec_capture(argv, **kwargs)
+        return int(rc), str(stdout)
+    rc, text = transport.exec_output(argv, **kwargs)
+    return int(rc), str(text)
+
+
 def _b_root(config: Config, provider: Provider) -> str:
     transport = provider.transport
     if isinstance(transport, LocalTransport):
         return str(Path(transport.root or config.root).resolve())
     workdir = getattr(transport, "workdir", None)
     if workdir:
-        rc, text = transport.exec_output(
+        rc, text = _probe_stdout(
+            transport,
             ["sh", "-c", _B_ROOT_SCRIPT, "solouvm", workdir],
             cwd="/",
-            check=False,
         )
-        text = text.rstrip("\n")
     else:
-        rc, text = transport.exec_output(["pwd", "-P"], check=False)
-        text = text.rstrip("\n")
-    if rc or not text.startswith("/") or "\n" in text:
+        rc, text = _probe_stdout(transport, ["pwd", "-P"])
+    lines = [line for line in text.splitlines() if line.strip()]
+    resolved = lines[-1] if lines else ""
+    if rc or not resolved.startswith("/") or "\n" in resolved or "\r" in resolved:
         raise InfraError("could not determine the B project root", code="PROVIDER_FAILED")
-    return text
+    return resolved
 
 
 def _tool_abi(provider: Provider, files: FileList) -> str | None:
     if not isinstance(files, PkgFileList):
         return None
-    rc, text = provider.transport.exec_output(["uname", "-sm"], cwd="/", check=False)
-    if rc or not text.strip():
+    rc, text = _probe_stdout(provider.transport, ["uname", "-sm"], cwd="/")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    abi = lines[-1] if lines else ""
+    if rc or not abi:
         raise InfraError("could not determine the B tool ABI", code="PROVIDER_FAILED")
-    return text.strip()
+    return abi
 
 
 def _build_ready(config: Config, provider: Provider, rel_dir: str) -> bool:

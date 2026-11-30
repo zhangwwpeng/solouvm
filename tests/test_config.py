@@ -456,13 +456,18 @@ def test_top_level_config_cannot_read_simulator(project: Path) -> None:
 
 
 def test_provider_precedence_is_recorded(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def probe_b(transport, argv, *, cwd, check):
+    def probe_b(transport, argv, *, cwd=".", check=False):
         if argv == ["uname", "-sm"]:
             return 0, "Linux x86_64\n"
         assert argv[-1] == transport.workdir
         return 0, f"{transport.workdir}\n"
 
+    def probe_b_capture(transport, argv, *, cwd=".", check=False):
+        rc, out = probe_b(transport, argv, cwd=cwd, check=check)
+        return rc, out, ""
+
     monkeypatch.setattr("solouvm.providers.transport_ssh.SshTransport.exec_output", probe_b)
+    monkeypatch.setattr("solouvm.providers.transport_ssh.SshTransport.exec_capture", probe_b_capture)
     monkeypatch.setattr("solouvm.providers.transport_ssh.SshTransport.exists", lambda *_: False)
     providers = {
         name: {"transport": {"kind": "ssh", "host": f"{name}-host", "workdir": "/tmp/work"}}

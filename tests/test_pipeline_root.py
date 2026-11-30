@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from solouvm.errors import InfraError
-from solouvm.pipeline import _b_root
+from solouvm.gen.pkg import PkgFileList
+from solouvm.pipeline import _b_root, _tool_abi
 from solouvm.providers.transport_ssh import SshTransport
 
 
@@ -91,3 +92,110 @@ def test_b_root_non_directory_component_fails(tmp_path: Path, suffix: str) -> No
     with pytest.raises(InfraError) as exc_info:
         _b_root(config, provider)
     assert exc_info.value.code == "PROVIDER_FAILED"
+
+
+def test_b_root_exec_capture_ignores_stderr_noise(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    class CaptureTransport:
+        kind = "ssh"
+        workdir = "/w/proj"
+
+        def exec_capture(
+            self, argv: list[str], *, cwd: str = ".", check: bool = False,
+        ) -> tuple[int, str, str]:
+            calls.append("exec_capture")
+            return (
+                0,
+                "/r/real\n",
+                "** WARNING: connection is not using a post-quantum key exchange algorithm.\n",
+            )
+
+        def exec_output(self, argv: list[str], *, cwd: str = ".", check: bool = False) -> tuple[int, str]:
+            calls.append("exec_output")
+            raise AssertionError("exec_output should not be used when exec_capture is present")
+
+    config = SimpleNamespace(root=tmp_path)
+    provider = SimpleNamespace(transport=CaptureTransport())
+    assert _b_root(config, provider) == "/r/real"
+    assert calls == ["exec_capture"]
+
+
+def test_b_root_stdout_multiline_noise_takes_last_path(tmp_path: Path) -> None:
+    class MultilineCaptureTransport:
+        kind = "ssh"
+        workdir = "/w/proj"
+
+        def exec_capture(
+            self, argv: list[str], *, cwd: str = ".", check: bool = False,
+        ) -> tuple[int, str, str]:
+            return 0, "motd banner\n\n/r/real\n\n", ""
+
+    config = SimpleNamespace(root=tmp_path)
+    provider = SimpleNamespace(transport=MultilineCaptureTransport())
+    assert _b_root(config, provider) == "/r/real"
+
+
+@pytest.mark.parametrize("stdout", ["warning\nrelative/path\n", "\n   \n", ""])
+def test_b_root_stdout_without_absolute_path_raises(tmp_path: Path, stdout: str) -> None:
+    class BadStdoutTransport:
+        kind = "ssh"
+        workdir = "/w/proj"
+
+        def exec_capture(
+            self, argv: list[str], *, cwd: str = ".", check: bool = False,
+        ) -> tuple[int, str, str]:
+            return 0, stdout, ""
+
+    config = SimpleNamespace(root=tmp_path)
+    provider = SimpleNamespace(transport=BadStdoutTransport())
+    with pytest.raises(InfraError) as exc_info:
+        _b_root(config, provider)
+    assert exc_info.value.code == "PROVIDER_FAILED"
+
+
+def test_b_root_fallback_exec_output_without_exec_capture(tmp_path: Path) -> None:
+    class FallbackTransport:
+        kind = "ssh"
+        workdir = "/w/proj"
+
+        def __init__(self, out: str) -> None:
+            self.out = out
+
+        def exec_output(self, argv: list[str], *, cwd: str = ".", check: bool = False) -> tuple[int, str]:
+            return 0, self.out
+
+    config = SimpleNamespace(root=tmp_path)
+    ok_provider = SimpleNamespace(
+        transport=FallbackTransport("** WARNING: banner\n/r/fallback\n"),
+    )
+    assert _b_root(config, ok_provider) == "/r/fallback"
+
+    bad_provider = SimpleNamespace(
+        transport=FallbackTransport("** WARNING: no path here\n"),
+    )
+    with pytest.raises(InfraError) as exc_info:
+        _b_root(config, bad_provider)
+    assert exc_info.value.code == "PROVIDER_FAILED"
+
+
+def test_tool_abi_ignores_stderr_noise() -> None:
+    files = PkgFileList(groups={}, incdirs={}, defines={}, entries=[])
+
+    class CaptureAbiTransport:
+        def exec_capture(
+            self, argv: list[str], *, cwd: str = ".", check: bool = False,
+        ) -> tuple[int, str, str]:
+            assert argv == ["uname", "-sm"]
+            return 0, "Linux x86_64\n", "** WARNING: post-quantum\n"
+
+    provider = SimpleNamespace(transport=CaptureAbiTransport())
+    assert _tool_abi(provider, files) == "Linux x86_64"
+
+    class FallbackAbiTransport:
+        def exec_output(self, argv: list[str], *, cwd: str = ".", check: bool = False) -> tuple[int, str]:
+            assert argv == ["uname", "-sm"]
+            return 0, "** WARNING: post-quantum\nLinux x86_64\n"
+
+    fallback_provider = SimpleNamespace(transport=FallbackAbiTransport())
+    assert _tool_abi(fallback_provider, files) == "Linux x86_64"
