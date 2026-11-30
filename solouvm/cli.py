@@ -1442,7 +1442,10 @@ def _cmd_pkg_list(args: argparse.Namespace) -> int:
         ]
         for item in shown
     ]
-    ui.table(["NAME", "KIND", "STATUS", "PRIORITY", "REF/COMMIT", "DEPENDS", "SIMULATORS"], rows, limit=0)
+    ui.compact_table(
+        ["NAME", "KIND", "STATUS", "PRIORITY", "REF/COMMIT", "DEPENDS", "SIMULATORS"],
+        rows,
+    )
     if trunc:
         ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
     ui.summary(f"{len(items)} package(s)")
@@ -1458,16 +1461,20 @@ def _run_pkg_action(args: argparse.Namespace, *, command: str, fn) -> int:
         return 0
     pkgs = data.get("packages") or []
     assert isinstance(pkgs, list)
-    for item in pkgs:
-        status = item.get("status", "")
-        commit = item.get("commit")
-        suffix = f" ({commit})" if commit else ""
-        ui.info(f"  {item['name']}: {status}{suffix}")
-    order = data.get("resolved_order") or []
-    ui.summary(
-        f"{command}: {len(pkgs)} package(s)"
-        + (f"; load order: {', '.join(str(x) for x in order)}" if order else "")
-    )
+    if not pkgs:
+        ui.summary(f"{command}: 0 package(s)")
+        return 0
+    rows = [
+        [
+            str(idx),
+            str(item["name"]),
+            str(item.get("status", "")),
+            str(item.get("commit") or "-"),
+        ]
+        for idx, item in enumerate(pkgs, start=1)
+    ]
+    ui.compact_table(["ORDER", "NAME", "STATUS", "COMMIT"], rows)
+    ui.summary(f"{command}: {len(pkgs)} package(s)")
     return 0
 
 
