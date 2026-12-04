@@ -32,11 +32,14 @@ __all__ = [
     "instantiate_plugin",
     "known_kinds",
     "load_plugins",
+    "log_child_output",
     "log_command",
     "register_launcher",
     "register_sync",
     "register_transport",
 ]
+
+_MAX_FAILURE_OUTPUT_CHARS = 4000
 
 BUILTIN_TRANSPORT_KINDS: frozenset[str] = frozenset({"local", "ssh"})
 BUILTIN_LAUNCHER_KINDS: frozenset[str] = frozenset({"make", "lsf"})
@@ -62,7 +65,12 @@ class Process(Protocol):
 
 
 class Transport(Protocol):
-    """Execute commands and read/write files on execution host B."""
+    """Execute commands and read/write files on execution host B.
+
+    Built-in transports capture ``exec`` output and route it through ``solouvm.ui``.
+    Third-party transports are not required to do so; an implementation that still
+    inherits the terminal remains interface-compatible.
+    """
 
     def exec(self, argv: list[str], *, cwd: str, check: bool = True) -> int: ...
 
@@ -121,6 +129,40 @@ def log_command(cmd: Sequence[str] | str) -> None:
     fn = getattr(ui_mod, "command_log", None)
     if callable(fn):
         fn(cmd)
+
+
+def log_child_output(text: str, *, source: str = "exec") -> None:
+    """Route captured child-process output through ``solouvm.ui`` when available."""
+    ui_mod = sys.modules.get("solouvm.ui")
+    if ui_mod is None:
+        return
+    fn = getattr(ui_mod, "log_child_output", None)
+    if callable(fn):
+        fn(text, source=source)
+
+
+def _captured_text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
+def captured_output_text(
+    stdout: str | bytes | None, stderr: str | bytes | None
+) -> str:
+    """Combine captured stdout/stderr, preserving both streams as non-empty blocks."""
+    decoded = [_captured_text(stdout), _captured_text(stderr)]
+    parts = [text.strip() for text in decoded if text.strip()]
+    return "\n".join(parts)
+
+
+def failure_output_tail(text: str, *, limit: int = _MAX_FAILURE_OUTPUT_CHARS) -> str:
+    """Return a bounded tail of captured output for an error message."""
+    if len(text) <= limit:
+        return text
+    return "...\n" + text[-limit:]
 
 
 def _check_kind_name(kind: object, role: str) -> str:

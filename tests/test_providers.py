@@ -173,6 +173,43 @@ def test_local_exec_output_and_capture(tmp_path: Path) -> None:
     assert stderr.strip() == "bad"
 
 
+def test_local_exec_captures_routes_and_reports_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    t = LocalTransport(root=tmp_path)
+    ui.reset()
+    try:
+        ui.setup()
+        assert t.exec(["sh", "-c", "echo out_line; echo err_line >&2"], cwd=".") == 0
+        shown = capsys.readouterr()
+        assert "out_line" in shown.out
+        assert "err_line" in shown.out
+        assert shown.err == ""
+
+        progress = "printf 'progress 10%%\\rprogress 20%%\\r\\nkeep\\n'"
+        assert t.exec(["sh", "-c", progress], cwd=".") == 0
+        routed = capsys.readouterr().out
+        assert "progress 10%" not in routed
+        assert routed.count("progress 20%") == 1
+        assert "keep" in routed
+
+        failing = "printf 'before\\n'; printf 'fatal_tail\\n' >&2; exit 9"
+        with pytest.raises(InfraError) as exc_info:
+            t.exec(["sh", "-c", failing], cwd=".")
+        assert "exit code 9" in exc_info.value.message
+        assert "fatal_tail" in exc_info.value.message
+        capsys.readouterr()
+
+        for mode in ({"json_mode": True}, {"quiet": True}):
+            ui.setup(**mode)
+            assert t.exec(["sh", "-c", "echo hidden; echo hidden_err >&2"], cwd=".") == 0
+            silent = capsys.readouterr()
+            assert silent.out == ""
+            assert silent.err == ""
+    finally:
+        ui.reset()
+
+
 def test_local_spawn_terminate(tmp_path: Path) -> None:
     t = LocalTransport()
     proc = t.spawn(["sleep", "10"], cwd=str(tmp_path))
@@ -698,6 +735,62 @@ def test_git_sync_rejects_branch_head_mismatch(tmp_path: Path) -> None:
     assert exc.value.code == "PROVIDER_FAILED"
     assert "does not match" in str(exc.value)
     assert "feat" not in (repo_b / "rtl" / "dut.sv").read_text(encoding="utf-8")
+
+
+def test_git_sync_remote_exec_output_is_routed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    remote_bare = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(remote_bare)], check=True, capture_output=True)
+
+    repo_a = tmp_path / "repo_a"
+    subprocess.run(["git", "init", str(repo_a)], check=True, capture_output=True)
+    _git(repo_a, "config", "user.email", "ci@example.com")
+    _git(repo_a, "config", "user.name", "CI")
+    _git(repo_a, "remote", "add", "origin", str(remote_bare))
+    _write(repo_a / "rtl" / "dut.sv", "module dut; endmodule\n")
+    _git(repo_a, "add", "rtl/dut.sv")
+    _git(repo_a, "commit", "-m", "initial")
+    branch = _git(repo_a, "symbolic-ref", "--short", "HEAD").strip()
+    _git(repo_a, "push", "-u", "origin", branch)
+
+    repo_b = tmp_path / "repo_b"
+    subprocess.run(["git", "clone", str(remote_bare), str(repo_b)], check=True, capture_output=True)
+
+    real_git = shutil.which("git")
+    assert real_git is not None
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_git = bin_dir / "git"
+    fake_git.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" fetch "*|*" checkout "*) echo SYNC_GIT_EXEC_PROGRESS >&2 ;;\n'
+        "esac\n"
+        f'exec {shlex.quote(real_git)} "$@"\n',
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+    ui.reset()
+    try:
+        ui.setup()
+        GitSync(remote="origin", branch=branch).push(
+            LocalTransport(root=repo_b),
+            str(repo_a),
+            [],
+        )
+        shown = capsys.readouterr().out
+        progress_lines = [
+            line for line in shown.splitlines() if "SYNC_GIT_EXEC_PROGRESS" in line
+        ]
+        assert progress_lines
+        assert all(line.startswith("[info]  ") for line in progress_lines)
+    finally:
+        ui.reset()
 
 
 # ---------------------------------------------------------------- Plugins (H-15)

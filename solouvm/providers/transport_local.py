@@ -13,7 +13,13 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from solouvm.errors import InfraError
-from solouvm.providers.base import Process, log_command
+from solouvm.providers.base import (
+    Process,
+    captured_output_text,
+    failure_output_tail,
+    log_child_output,
+    log_command,
+)
 
 __all__ = ["LocalTransport"]
 
@@ -40,15 +46,27 @@ class LocalTransport:
         work_dir = str(self._resolve(cwd))
         log_command(cmd)
         try:
-            proc = subprocess.run(cmd, cwd=work_dir, stdin=subprocess.DEVNULL, check=False)
+            proc = subprocess.run(
+                cmd,
+                cwd=work_dir,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=False,
+            )
         except OSError as exc:
             raise InfraError(
                 f"failed to execute {cmd[0]!r}: {exc}",
                 code="PROVIDER_FAILED",
             ) from exc
+        captured = captured_output_text(proc.stdout, proc.stderr)
+        log_child_output(captured, source="exec")
         if check and proc.returncode != 0:
+            detail = failure_output_tail(captured)
+            msg = f"command {shlex.join(cmd)!r} failed with exit code {proc.returncode}"
+            if detail:
+                msg += f": {detail}"
             raise InfraError(
-                f"command {shlex.join(cmd)!r} failed with exit code {proc.returncode}",
+                msg,
                 code="PROVIDER_FAILED",
             )
         return proc.returncode

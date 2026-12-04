@@ -16,7 +16,13 @@ from typing import Any
 
 from solouvm.errors import ConfigError, InfraError
 from solouvm.gen.shell import check_no_newlines, sh_quote
-from solouvm.providers.base import Process, log_command
+from solouvm.providers.base import (
+    Process,
+    captured_output_text,
+    failure_output_tail,
+    log_child_output,
+    log_command,
+)
 
 __all__ = ["SshTransport"]
 
@@ -179,11 +185,24 @@ class SshTransport:
         """Execute ``argv`` inside remote ``cwd`` via ``ssh``."""
         eff_timeout = _validate_timeout(timeout, field="timeout")
         full_argv = [*self._ssh_base(), self._remote_cd_cmd(argv, cwd=cwd)]
-        proc = self._run(full_argv, op="exec", timeout=eff_timeout)
+        proc = self._run(
+            full_argv,
+            op="exec",
+            timeout=eff_timeout,
+            capture_output=True,
+        )
+        captured = captured_output_text(proc.stdout, proc.stderr)
+        log_child_output(captured, source="exec")
         if check and proc.returncode != 0:
-            raise InfraError(
+            detail = failure_output_tail(captured)
+            msg = (
                 f"remote command {shlex.join([str(a) for a in argv])!r} on {self.host!r} "
-                f"failed with exit code {proc.returncode}",
+                f"failed with exit code {proc.returncode}"
+            )
+            if detail:
+                msg += f": {detail}"
+            raise InfraError(
+                msg,
                 code="PROVIDER_FAILED",
             )
         return proc.returncode

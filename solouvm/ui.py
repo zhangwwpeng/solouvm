@@ -107,6 +107,7 @@ __all__ = [
     "is_quiet",
     "is_tty",
     "live_runner",
+    "log_child_output",
     "print_run_summary",
     "raw",
     "reload_vendor",
@@ -263,12 +264,12 @@ class LiveRunner:
         # before printing permanent failure tail lines and the collapsed summary above it.
         with contextlib.suppress(OSError):
             live.refresh()
+        permanent: list[Any] = []
         if not ok and (header is not None or tail):
             if header is not None and _Text is not None:
                 h_idx, h_col, h_detail = header
                 lines = _stage_lines("error", h_idx, h_col, h_detail)
-                with contextlib.suppress(OSError):
-                    live.console.print(_render_stage_lines("error", h_idx, h_col, lines))
+                permanent.append(_render_stage_lines("error", h_idx, h_col, lines))
             for p_style, prefix, text in tail:
                 if _Text is not None:
                     margin = "  │ "
@@ -277,13 +278,12 @@ class LiveRunner:
                     ltxt.stylize("dim", 0, len(margin))
                     if prefix:
                         ltxt.stylize(p_style, len(margin), len(margin) + len(prefix.rstrip()))
-                    with contextlib.suppress(OSError):
-                        live.console.print(ltxt)
+                    permanent.append(ltxt)
                 else:
-                    with contextlib.suppress(OSError):
-                        live.console.print(f"  | {prefix}{text}", markup=False, highlight=False)
+                    permanent.append(f"  | {prefix}{text}")
+        permanent.append(summary_renderable)
         with contextlib.suppress(OSError):
-            live.console.print(summary_renderable)
+            self._print_locked(*permanent)
         return True
 
     def _render_footer(self) -> Any:
@@ -433,14 +433,25 @@ class LiveRunner:
         if self.is_collapsible_stage:
             self.add_stage_entries([("", "", line) for line in lines])
             return
+        if self._print_locked(*lines):
+            return
+        for line in lines:
+            print(line)
+
+    def _print_locked(self, *renderables: Any) -> bool:
+        """Print one or more renderables under the Rich Live lock.
+
+        The lock order is ``live._lock -> console._lock``. Do not acquire
+        ``LiveRunner._lock`` here: the refresh thread already holds ``live._lock``
+        before calling back into the runner.
+        """
         live = self._live
-        if live is not None:
-            with live._lock:
-                for line in lines:
-                    live.console.print(line, markup=False, highlight=False)
-        else:
-            for line in lines:
-                print(line)
+        if live is None:
+            return False
+        with live._lock:
+            for renderable in renderables:
+                live.console.print(renderable, markup=False, highlight=False)
+        return True
 
     def log(self, line: str) -> None:
         """Print one log line above the footer (or to plain stdout outside Rich TTY)."""
@@ -509,9 +520,9 @@ def _fmt_dur(duration_s: float | None) -> str:
 
 def _print_rich_or_plain(plain_text: str, rich_builder: Callable[[], Any]) -> None:
     active = _state.active_live
-    if active is not None and active._live is not None and _Text is not None:
-        active._live.console.print(rich_builder())
-    elif use_rich() and _Text is not None:
+    if active is not None and _Text is not None and active._print_locked(rich_builder()):
+        return
+    if use_rich() and _Text is not None:
         _get_console().print(rich_builder())
     else:
         stream = _state.echo_stream
@@ -597,6 +608,34 @@ def echo(message: str, *, source: str | None = None) -> None:
         stream = _state.echo_stream
         out = stream if stream is not None else sys.stdout
         _print_echo_lines(None, lines, source=eff_source, stream=out)
+
+
+def _child_output_lines(text: str) -> list[str]:
+    """Normalize ``\\r`` progress refreshes and drop empty child-output lines."""
+    lines: list[str] = []
+    for raw_line in str(text).replace("\r\n", "\n").split("\n"):
+        line = raw_line.split("\r")[-1]
+        if line.strip():
+            lines.append(line)
+    return lines
+
+
+def log_child_output(text: str, *, source: str = "exec") -> None:
+    """Show captured child-process output through the active UI channel."""
+    if _state.json_mode or _state.quiet:
+        return
+    lines = _child_output_lines(text)
+    if not lines:
+        return
+    active = _state.active_live
+    if active is not None and active.is_collapsible_stage:
+        active.log_batch(lines)
+        return
+    if active is not None and active.is_live:
+        echo("\n".join(lines), source=source)
+        return
+    for line in lines:
+        info(line)
 
 
 def stage_start(
@@ -867,8 +906,8 @@ def _emit_stdout(message: str) -> None:
     active = _state.active_live
     if active is not None and active.is_collapsible_stage:
         active.log(message)
-    elif active is not None and active._live is not None:
-        active._live.console.print(message, markup=False, highlight=False)
+    elif active is not None and active._print_locked(message):
+        return
     elif use_rich():
         _get_console().print(message, markup=False, highlight=False)
     else:
@@ -926,10 +965,13 @@ def _emit_tagged(
         active.add_stage_entries([(eff_style, prefix, body)])
         return
     plain = _wrap_tagged(prefix, body)
-    if active is not None and active._live is not None:
-        con = active._live.console
-    else:
-        con = _get_console() if use_rich() else None
+    if active is not None and active.is_live:
+        renderable = (
+            _render_tagged(plain, prefix, eff_style) if _Text is not None else plain
+        )
+        if active._print_locked(renderable):
+            return
+    con = _get_console() if use_rich() else None
     if con is not None and _Text is not None:
         con.print(_render_tagged(plain, prefix, eff_style))
     elif con is not None:

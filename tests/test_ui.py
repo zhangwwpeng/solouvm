@@ -271,6 +271,86 @@ def test_live_runner_collapsible_stages_and_verbose_mode(monkeypatch):
     assert f"[info]  Generate  {'planned 1 job (run.mk, filelist)':<34}    0.02s" in plain_v
 
 
+def test_live_direct_writes_route_through_locked_printer(monkeypatch):
+    buf = _TtyBuffer()
+    monkeypatch.setattr(sys, "stdout", buf)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    ui.setup(json_mode=False, quiet=False, verbose=1)
+
+    with ui.live_runner("run r-direct") as live:
+        seen: list[object] = []
+        original = live._print_locked
+
+        def spy(*renderables):
+            seen.extend(renderables)
+            return original(*renderables)
+
+        monkeypatch.setattr(live, "_print_locked", spy)
+        live.log_batch(["batch_line"])
+        ui.info("info_line")
+        ui.raw("raw_line")
+        ui.stage_start("run", "working", index=1, total=2)
+        ui.stage_done("run", "done", index=1, total=2)
+
+    assert len(seen) >= 5
+    plain = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", buf.getvalue())
+    assert "batch_line" in plain
+    assert "info_line" in plain
+    assert "raw_line" in plain
+
+
+def test_live_end_stage_failure_and_summary_use_locked_printer(monkeypatch):
+    buf = _TtyBuffer()
+    monkeypatch.setattr(sys, "stdout", buf)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    ui.setup(json_mode=False, quiet=False, verbose=0)
+
+    with ui.live_runner("run r-fail") as live:
+        ui.stage_start("run", "working", index=1, total=1)
+        live.log_batch(["failure_tail"])
+        seen: list[object] = []
+        original = live._print_locked
+
+        def spy(*renderables):
+            seen.append(renderables)
+            return original(*renderables)
+
+        monkeypatch.setattr(live, "_print_locked", spy)
+        ui.stage_done("run", "failed", index=1, total=1, ok=False, duration_s=0.1)
+
+    assert len(seen) == 1
+    assert len(seen[0]) >= 3
+    plain = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", buf.getvalue())
+    assert "failure_tail" in plain
+    assert "failed" in plain
+
+
+def test_live_print_locked_holds_live_lock():
+    class _Lock:
+        held = False
+
+        def __enter__(self):
+            self.held = True
+            return self
+
+        def __exit__(self, *_exc):
+            self.held = False
+
+    class _Console:
+        def __init__(self, lock):
+            self.lock = lock
+
+        def print(self, renderable, **_kwargs):
+            assert self.lock.held
+            assert renderable == "locked_line"
+
+    lock = _Lock()
+    live = ui.LiveRunner()
+    live._live = types.SimpleNamespace(_lock=lock, console=_Console(lock))
+    assert live._print_locked("locked_line") is True
+    assert lock.held is False
+
+
 def test_warning_on_shared_terminal_uses_live_frame_and_stays_on_stderr(monkeypatch):
     stdout = _TtyBuffer()
     stderr = _TtyBuffer()
