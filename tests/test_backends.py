@@ -172,13 +172,13 @@ def test_builtin_values():
     assert "-ntb_opts uvm-1.2" in vcs.build
     assert xrun.seed == "-svseed {seed}"
     assert "-uvm" in xrun.build
-    assert xezim.build == "xezim --compile -F {filelist} -s {top}"
-    assert xezim.run == "xezim -F {filelist} -s {top}"
-    assert xezim.seed == "-svseed {seed}"
+    assert xezim.build == "xezim --compile -uvm -s {top} -f {filelist}"
+    assert xezim.run == "cd {build_dir} && xezim -uvm -s {top} -f filelist.f"
+    assert xezim.seed == ""
     assert xezim.wave == "--fst wave.fst"
     assert xezim.cov_build == "--code-coverage"
     assert xezim.cov_run == "--code-coverage"
-    assert xezim.compile_only == "xezim --compile -F {filelist_tb} {fake_top} -s solouvm_fake_top"
+    assert xezim.compile_only == "xezim --compile -uvm -f {filelist_tb} {fake_top} -s solouvm_fake_top"
     assert xezim.version == "xezim -V"
     assert fake.build == "bash {root}/.solouvm/gen/bin/fake_sim.sh"
     assert fake.version.endswith("+SOLOUVM_FAKE_MODE=version")
@@ -356,9 +356,9 @@ args = sys.argv[1:]
 with open({str(invocations_log)!r}, "a", encoding="utf-8") as fh:
     fh.write(f"cwd={{os.getcwd()}} args={{' '.join(args)}}\\n")
 
-if "-F" in args:
-    f_path = Path(args[args.index("-F") + 1])
-    assert f_path.is_file(), f"missing -F file: {{f_path}}"
+if "-f" in args:
+    f_path = Path(args[args.index("-f") + 1])
+    assert f_path.is_file(), f"missing -f file: {{f_path}}"
     entries = [line.strip() for line in f_path.read_text(encoding="utf-8").splitlines()
                if line.strip() and not line.startswith("+")]
     for entry in entries:
@@ -420,11 +420,19 @@ print("UVM_FATAL :    0")
     assert payload is not None
     assert results[0].status == "pass"
 
+    run_mk = (proj / ".solouvm" / "runs" / "r-xezim" / "run.mk").read_text(encoding="utf-8")
+    assert "xezim --compile -uvm -s tb_top -f filelist.f" in run_mk
+    assert re.search(
+        r"cd \.\./\.\./\.\./\.\./build/default/xezim/[^/]+ && xezim -uvm -s tb_top -f filelist\.f",
+        run_mk,
+    )
+    assert "-svseed" not in run_mk
+
     calls = invocations_log.read_text(encoding="utf-8").splitlines()
-    assert any("--compile -F filelist.f -s tb_top" in line for line in calls)
+    assert any("--compile -uvm -s tb_top -f filelist.f" in line for line in calls)
     assert any(
-        re.search(r"-F \.\./\.\./\.\./\.\./build/default/xezim/[^/]+/filelist\.f -s tb_top", line)
-        and "-svseed 1" in line
+        re.search(r"cwd=.*\.solouvm/build/default/xezim/[^/]+ args=-uvm -s tb_top -f filelist\.f", line)
+        and "-svseed" not in line
         and "+UVM_TESTNAME=smoke_test" in line
         for line in calls
     )
