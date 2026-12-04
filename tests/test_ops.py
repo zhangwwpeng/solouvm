@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import textwrap
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -366,6 +367,157 @@ def test_run_doctor_fails_when_simulator_missing(
     sim = next(c for c in checks if c.name == "simulator")
     assert not sim.ok
     assert sim.hint
+
+
+def test_doctor_b_exec_separates_stdout_and_stderr(tmp_path: Path) -> None:
+    ssh_warn = (
+        "** WARNING: connection is not using a post-quantum key exchange algorithm.\n"
+        "** This session may be vulnerable to \"store now, decrypt later\" attacks.\n"
+    )
+    root = _minimal_project(tmp_path / "proj")
+    ext_mirror = tmp_path / "ext_mirror"
+    _write(ext_mirror / "filelist.py", 'FILES = ["ip.sv"]\n')
+    _write(ext_mirror / "ip.sv", "module ip; endmodule\n")
+    _write(
+        root / "solouvm.conf.py",
+        f"""
+        CFG = {{
+            "top": "tb_top",
+            "pkgs": {{
+                "project": {{"path": "."}},
+                "ext": {{"path": {str(ext_mirror)!r}, "b_path": "/farm/ext"}},
+            }},
+            "use": [use("project"), use("ext")],
+            "simulators": [{{"name": "vcs", "builtin": "vcs"}}],
+            "provider": "remote",
+            "providers": {{
+                "remote": {{
+                    "transport": {{"kind": "ssh", "host": "icdesigner", "workdir": "/home/u/proj"}},
+                    "sync": {{"kind": "none"}},
+                    "launcher": {{"kind": "make"}},
+                    "setup": "source ~/eda_env.sh",
+                }}
+            }},
+        }}
+        """,
+    )
+    cfg = load_config(root)
+
+    class CaptureTransport:
+        kind = "ssh"
+
+        def __init__(self, *, fail_checks: bool = False) -> None:
+            self.fail_checks = fail_checks
+            self.capture_calls = 0
+
+        def exec_output(self, argv, *, cwd=".", check=True):
+            raise AssertionError("exec_capture should be preferred over exec_output")
+
+        def exec_capture(self, argv, *, cwd=".", check=True):
+            self.capture_calls += 1
+            script = argv[-1]
+            if "hostname && pwd" in script:
+                return 0, "icdesigner\n/home/u/proj\n", ssh_warn
+            if "test -d /farm/ext" in script:
+                if self.fail_checks:
+                    return 1, "", "test: /farm/ext: Permission denied\n"
+                return 0, "", ssh_warn
+            if "command -v bash && command -v make" in script:
+                if self.fail_checks:
+                    return 1, "", "make not found in PATH\n"
+                return 0, "/bin/bash\n/usr/bin/make\n", ssh_warn
+            if "command -v timeout" in script:
+                return 0, "timeout\n", ssh_warn
+            if script == "source ~/eda_env.sh":
+                if self.fail_checks:
+                    return 1, "", "bash: ~/eda_env.sh: No such file or directory\n"
+                return 0, "env loaded\n", ssh_warn
+            if "command -v vcs" in script:
+                return 0, "/opt/vcs/bin/vcs\n", ssh_warn
+            if "command -v slang" in script:
+                return 1, "", ssh_warn
+            return 0, "", ssh_warn
+
+    ok_transport = CaptureTransport(fail_checks=False)
+    checks, ok = run_doctor(cfg, replace(get_provider(cfg), transport=ok_transport))
+    assert ok
+    assert ok_transport.capture_calls > 0
+    by_name = {c.name: c for c in checks}
+    assert by_name["transport"].detail == "icdesigner /home/u/proj"
+    assert by_name["external_pkg:ext"].detail == "b_path /farm/ext is readable"
+    assert by_name["b_tools_and_workdir"].detail == "bash, make and writable workdir verified"
+    assert by_name["timeout_impl"].detail == "timeout"
+    assert by_name["setup"].detail == "setup succeeded"
+    assert by_name["simulator"].detail == "/opt/vcs/bin/vcs"
+    for chk in checks:
+        if chk.ok:
+            assert "post-quantum" not in chk.detail
+            assert "WARNING" not in chk.detail
+    assert set(by_name["timeout_impl"].to_dict().keys()) == {
+        "name", "location", "ok", "detail", "hint", "required",
+    }
+
+    # On failure (rc != 0), stderr is preserved in detail
+    fail_transport = CaptureTransport(fail_checks=True)
+    fail_checks, fail_ok = run_doctor(cfg, replace(get_provider(cfg), transport=fail_transport))
+    assert not fail_ok
+    fail_by_name = {c.name: c for c in fail_checks}
+    assert not fail_by_name["external_pkg:ext"].ok
+    assert "Permission denied" in fail_by_name["external_pkg:ext"].detail
+    assert not fail_by_name["b_tools_and_workdir"].ok
+    assert "make not found in PATH" in fail_by_name["b_tools_and_workdir"].detail
+    assert not fail_by_name["setup"].ok
+    assert "No such file or directory" in fail_by_name["setup"].detail
+
+
+def test_doctor_b_exec_falls_back_to_exec_output_for_legacy_transport(tmp_path: Path) -> None:
+    root = _minimal_project(tmp_path / "proj")
+    _write(
+        root / "solouvm.conf.py",
+        """
+        CFG = {
+            "top": "tb_top",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
+            "provider": "remote",
+            "providers": {
+                "remote": {
+                    "transport": {"kind": "ssh", "host": "legacy-host", "workdir": "/work"},
+                    "sync": {"kind": "none"},
+                    "launcher": {"kind": "make"},
+                }
+            },
+        }
+        """,
+    )
+    cfg = load_config(root)
+
+    class LegacyTransport:
+        kind = "ssh"
+
+        def __init__(self) -> None:
+            self.output_calls = 0
+
+        def exec_output(self, argv, *, cwd=".", check=True):
+            self.output_calls += 1
+            script = argv[-1]
+            if "hostname && pwd" in script:
+                return 0, "legacy-host\n/work\n"
+            if "command -v bash && command -v make" in script:
+                return 0, "/bin/bash\n/usr/bin/make\n"
+            if "command -v timeout" in script:
+                return 0, "gtimeout\n"
+            if "command -v bash" in script:
+                return 0, "/bin/bash\n"
+            return 1, ""
+
+    legacy = LegacyTransport()
+    assert not hasattr(legacy, "exec_capture")
+    checks, ok = run_doctor(cfg, replace(get_provider(cfg), transport=legacy))
+    assert ok
+    assert legacy.output_calls > 0
+    by_name = {c.name: c for c in checks}
+    assert by_name["transport"].detail == "legacy-host /work"
+    assert by_name["timeout_impl"].detail == "gtimeout"
 
 
 # ---------------------------------------------------------------- help (Z-12)

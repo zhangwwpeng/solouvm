@@ -1034,21 +1034,39 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     )
 
     # B-side checks via provider transport
-    def _b_exec(script: str, *, cwd: str = ".") -> tuple[int, str]:
+    def _b_exec(script: str, *, cwd: str = ".") -> tuple[int, str, str]:
+        exec_capture = getattr(provider.transport, "exec_capture", None)
         try:
+            if callable(exec_capture):
+                rc, out, err = exec_capture(["bash", "-c", script], cwd=cwd, check=False)
+                return int(rc), str(out).strip(), str(err).strip()
             rc, out = provider.transport.exec_output(["bash", "-c", script], cwd=cwd, check=False)
+            return int(rc), str(out).strip(), ""
         except Exception as exc:
-            return 255, str(exc)
-        return rc, out.strip()
+            return 255, "", str(exc)
+
+    def _err_detail(out: str, err: str) -> str:
+        if out and err:
+            return f"{out}; {err}"
+        return err or out
 
     if pcfg.transport.kind == "ssh":
-        rc, out = _b_exec("hostname && pwd")
+        rc, out, err = _b_exec("hostname && pwd")
+        err_msg = _err_detail(out, err)
         checks.append(
             DoctorCheck(
                 name="transport",
                 location="B",
                 ok=rc == 0,
-                detail=out.replace("\n", " ") if rc == 0 else f"ssh check failed (rc={rc}): {out}",
+                detail=(
+                    out.replace("\n", " ")
+                    if rc == 0
+                    else (
+                        f"ssh check failed (rc={rc}): {err_msg}"
+                        if err_msg
+                        else f"ssh check failed (rc={rc})"
+                    )
+                ),
                 hint=None if rc == 0 else "check ssh host, keys, workdir and ~/.ssh/config",
             )
         )
@@ -1060,38 +1078,45 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
         if not pkg.external:
             continue
         path = sh_quote(str(pkg.b_path), field=f"pkgs.{pkg.name}.b_path")
-        rc, out = _b_exec(f"test -d {path} && test -r {path} && test -x {path}", cwd="/")
+        rc, out, err = _b_exec(f"test -d {path} && test -r {path} && test -x {path}", cwd="/")
+        err_msg = _err_detail(out, err)
         detail = f"b_path {pkg.b_path} is readable" if rc == 0 else f"b_path {pkg.b_path} is unreadable"
         checks.append(DoctorCheck(
             name=f"external_pkg:{pkg.name}",
             location="B",
             ok=rc == 0,
-            detail=f"{detail}: {out}" if out and rc else detail,
+            detail=f"{detail}: {err_msg}" if err_msg and rc else detail,
             hint=None if rc == 0 else "mount the pkg on B or configure a readable b_path",
         ))
 
-    rc, out = _b_exec("test -w . && command -v bash && command -v make")
+    rc, out, err = _b_exec("test -w . && command -v bash && command -v make")
+    err_msg = _err_detail(out, err)
     checks.append(
         DoctorCheck(
             name="b_tools_and_workdir",
             location="B",
             ok=rc == 0,
-            detail="bash, make and writable workdir verified" if rc == 0 else (out or f"rc={rc}"),
+            detail="bash, make and writable workdir verified" if rc == 0 else (err_msg or f"rc={rc}"),
             hint=None if rc == 0 else "ensure bash, make exist on B and workdir is writable",
         )
     )
 
-    rc_to, out_to = _b_exec(
+    rc_to, out_to, err_to = _b_exec(
         "if command -v timeout >/dev/null 2>&1; then echo timeout; "
         "elif command -v gtimeout >/dev/null 2>&1; then echo gtimeout; "
         "else echo builtin; fi"
     )
+    if rc_to == 0:
+        to_lines = [line.strip() for line in out_to.splitlines() if line.strip()]
+        to_detail = to_lines[-1] if to_lines else "builtin"
+    else:
+        to_detail = _err_detail(out_to, err_to) or f"rc={rc_to}"
     checks.append(
         DoctorCheck(
             name="timeout_impl",
             location="B",
             ok=rc_to == 0,
-            detail=out_to or "builtin",
+            detail=to_detail,
             hint=None,
             required=False,
         )
@@ -1100,13 +1125,14 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     backend = _backend_for(config)
     effective_setup = combine_setup(provider.setup, backend.setup)
     if effective_setup:
-        rc_setup, out_setup = _b_exec(effective_setup)
+        rc_setup, out_setup, err_setup = _b_exec(effective_setup)
+        setup_err = _err_detail(out_setup, err_setup)
         checks.append(
             DoctorCheck(
                 name="setup",
                 location="B",
                 ok=rc_setup == 0,
-                detail="setup succeeded" if rc_setup == 0 else f"setup failed: {out_setup}",
+                detail="setup succeeded" if rc_setup == 0 else f"setup failed: {setup_err}",
                 hint=None if rc_setup == 0 else "fix provider 'setup' script in config",
             )
         )
@@ -1115,37 +1141,57 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     if backend.family == "fake":
         sim_detail = "built-in fake_sim.sh (bash)"
         prefix = f"{effective_setup} && " if effective_setup else ""
-        rc_bash, _ = _b_exec(f"{prefix}command -v bash")
+        rc_bash, _, _ = _b_exec(f"{prefix}command -v bash")
         sim_ok = rc_bash == 0
         checks.append(DoctorCheck(name="simulator", location="B", ok=sim_ok, detail=sim_detail))
     elif sim_tool and not sim_tool.startswith("{"):
         setup_prefix = f"{effective_setup} && " if effective_setup else ""
-        rc_sim, out_sim = _b_exec(f"{setup_prefix}command -v {sh_quote(sim_tool)}")
+        rc_sim, out_sim, err_sim = _b_exec(f"{setup_prefix}command -v {sh_quote(sim_tool)}")
+        sim_err = _err_detail(out_sim, err_sim)
+        if rc_sim == 0:
+            sim_lines = [line.strip() for line in out_sim.splitlines() if line.strip()]
+            sim_detail = sim_lines[-1] if sim_lines else out_sim
+        else:
+            sim_detail = (
+                f"{sim_tool!r} not found in B PATH ({sim_err})"
+                if sim_err
+                else f"{sim_tool!r} not found in B PATH"
+            )
         checks.append(
             DoctorCheck(
                 name="simulator",
                 location="B",
                 ok=rc_sim == 0,
-                detail=out_sim if rc_sim == 0 else f"{sim_tool!r} not found in B PATH",
+                detail=sim_detail,
                 hint=None if rc_sim == 0 else f"add {sim_tool!r} to PATH or provider.setup",
             )
         )
 
     if config.check.where in ("remote", "auto") and not a_slang:
-        rc_sl, out_sl = _b_exec(f"command -v {sh_quote(slang_bin)}")
+        rc_sl, out_sl, err_sl = _b_exec(f"command -v {sh_quote(slang_bin)}")
+        sl_err = _err_detail(out_sl, err_sl)
         checks.append(
             DoctorCheck(
                 name="slang",
                 location="B",
                 ok=rc_sl == 0,
-                detail=out_sl if rc_sl == 0 else f"{slang_bin!r} not found on B",
+                detail=(
+                    out_sl
+                    if rc_sl == 0
+                    else (
+                        f"{slang_bin!r} not found on B ({sl_err})"
+                        if sl_err
+                        else f"{slang_bin!r} not found on B"
+                    )
+                ),
                 hint="install slang on A or B",
                 required=(config.check.where == "remote"),
             )
         )
 
     if pcfg.launcher.kind == "lsf":
-        rc_lsf, out_lsf = _b_exec("command -v bsub && command -v bjobs && command -v bkill")
+        rc_lsf, out_lsf, err_lsf = _b_exec("command -v bsub && command -v bjobs && command -v bkill")
+        lsf_err = _err_detail(out_lsf, err_lsf)
         checks.append(
             DoctorCheck(
                 name="lsf",
@@ -1153,18 +1199,19 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
                 ok=rc_lsf == 0,
                 detail="bsub/bjobs/bkill available"
                 if rc_lsf == 0
-                else f"missing LSF tools: {out_lsf}",
+                else f"missing LSF tools: {lsf_err}",
                 hint=None if rc_lsf == 0 else "ensure LSF tools (bsub/bjobs/bkill) are in PATH",
             )
         )
         if rc_lsf == 0 and pcfg.launcher.queue:
-            rc_q, out_q = _b_exec(f"bqueues {sh_quote(pcfg.launcher.queue)}")
+            rc_q, out_q, err_q = _b_exec(f"bqueues {sh_quote(pcfg.launcher.queue)}")
+            q_err = _err_detail(out_q, err_q)
             checks.append(
                 DoctorCheck(
                     name="lsf_queue",
                     location="B",
                     ok=rc_q == 0,
-                    detail=f"queue {pcfg.launcher.queue!r} found" if rc_q == 0 else out_q,
+                    detail=f"queue {pcfg.launcher.queue!r} found" if rc_q == 0 else q_err,
                     hint=None if rc_q == 0 else f"verify LSF queue {pcfg.launcher.queue!r}",
                     required=False,
                 )
