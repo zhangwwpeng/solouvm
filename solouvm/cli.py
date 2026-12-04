@@ -51,7 +51,9 @@ from solouvm.notes import (
     todo_done,
 )
 from solouvm.ops import (
-    format_doctor,
+    DoctorCheck,
+    format_doctor_check,
+    format_doctor_summary,
     format_show_config,
     get_schema,
     run_doctor,
@@ -476,20 +478,43 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     config = args.project_config
-    checks = []
+    json_mode = ui.is_json_mode()
+    checks: list[DoctorCheck] = []
     for name in ([args.sim] if args.sim else config.simulators):
         variant = config if name == config.active_simulator else config.for_simulator(name)
         required = args.sim is not None or name == config.default_simulator
-        with runtime.use_simulator(variant.profile):
-            probe, _ = run_doctor(variant, get_provider(variant))
-        checks.extend(replace(check, name=f"[sim={name}] {check.name}",
-                              required=required and check.required) for check in probe)
+
+        def _decorate(
+            check: DoctorCheck,
+            *,
+            _name: str = name,
+            _required: bool = required,
+        ) -> DoctorCheck:
+            return replace(
+                check,
+                name=f"[sim={_name}] {check.name}",
+                required=_required and check.required,
+            )
+
+        if json_mode:
+            with runtime.use_simulator(variant.profile):
+                probe, _ = run_doctor(variant, get_provider(variant))
+            checks.extend(_decorate(check) for check in probe)
+        else:
+            def _on_check(check: DoctorCheck, *, _dec=_decorate) -> None:
+                decorated = _dec(check)
+                checks.append(decorated)
+                ui.summary("\n".join(format_doctor_check(decorated)))
+                sys.stdout.flush()
+
+            with runtime.use_simulator(variant.profile):
+                run_doctor(variant, get_provider(variant), on_check=_on_check)
     ok = all(check.ok for check in checks if check.required)
     code = 0 if ok else 2
-    if ui.is_json_mode():
+    if json_mode:
         output.emit_json("doctor", {"ok": ok, "checks": [c.to_dict() for c in checks]})
         return code
-    ui.summary(format_doctor(checks))
+    ui.summary(f"\n{format_doctor_summary(checks)}")
     return code
 
 

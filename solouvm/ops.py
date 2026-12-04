@@ -9,7 +9,7 @@ import shlex
 import shutil
 import sys
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, is_dataclass
 from difflib import get_close_matches
 from pathlib import Path
@@ -42,6 +42,8 @@ __all__ = [
     "ValidationIssue",
     "ValidationReport",
     "format_doctor",
+    "format_doctor_check",
+    "format_doctor_summary",
     "format_show_config",
     "get_schema",
     "run_doctor",
@@ -926,16 +928,26 @@ def _extract_tool_cmd(template: str) -> str | None:
     return tokens[0]
 
 
-def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], bool]:
+def run_doctor(
+    config: Config,
+    provider: Provider,
+    on_check: Callable[[DoctorCheck], None] | None = None,
+) -> tuple[list[DoctorCheck], bool]:
     """Run A-side and B-side environment checks for the active provider (Z-02)."""
     checks: list[DoctorCheck] = []
+
+    def _record(check: DoctorCheck) -> None:
+        checks.append(check)
+        if on_check is not None:
+            on_check(check)
+
     root = Path(config.root)
     pcfg = config.providers[provider.name]
 
     # A-side checks
     py_ver = platform.python_version()
     py_ok = sys.version_info >= (3, 10)
-    checks.append(
+    _record(
         DoctorCheck(
             name="python",
             location="A",
@@ -952,7 +964,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
         issue = vr.errors[0]
         config_detail = f"{config_detail}: {issue.message}"
         config_hint = issue.hint or config_hint
-    checks.append(
+    _record(
         DoctorCheck(
             name="config",
             location="A",
@@ -971,7 +983,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
             f"run 'solouvm pkg sync --sim {config.active_simulator}'"
             if any(pkg.git for pkg in missing_pkgs) else "prepare the selected pkg directories on A"
         )
-    checks.append(
+    _record(
         DoctorCheck(
             name="package_dirs",
             location="A",
@@ -982,7 +994,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     )
 
     make_path = shutil.which("make")
-    checks.append(
+    _record(
         DoctorCheck(
             name="make",
             location="A",
@@ -994,7 +1006,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
 
     if pcfg.sync.kind == "rsync":
         rsync_path = shutil.which("rsync")
-        checks.append(
+        _record(
             DoctorCheck(
                 name="rsync",
                 location="A",
@@ -1005,7 +1017,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
         )
     elif pcfg.sync.kind == "git":
         git_path = shutil.which("git")
-        checks.append(
+        _record(
             DoctorCheck(
                 name="git",
                 location="A",
@@ -1022,7 +1034,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     except ConfigError:
         expanded_slang = slang_bin
     a_slang = shutil.which(expanded_slang)
-    checks.append(
+    _record(
         DoctorCheck(
             name="slang",
             location="A",
@@ -1053,7 +1065,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     if pcfg.transport.kind == "ssh":
         rc, out, err = _b_exec("hostname && pwd")
         err_msg = _err_detail(out, err)
-        checks.append(
+        _record(
             DoctorCheck(
                 name="transport",
                 location="B",
@@ -1081,7 +1093,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
         rc, out, err = _b_exec(f"test -d {path} && test -r {path} && test -x {path}", cwd="/")
         err_msg = _err_detail(out, err)
         detail = f"b_path {pkg.b_path} is readable" if rc == 0 else f"b_path {pkg.b_path} is unreadable"
-        checks.append(DoctorCheck(
+        _record(DoctorCheck(
             name=f"external_pkg:{pkg.name}",
             location="B",
             ok=rc == 0,
@@ -1091,7 +1103,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
 
     rc, out, err = _b_exec("test -w . && command -v bash && command -v make")
     err_msg = _err_detail(out, err)
-    checks.append(
+    _record(
         DoctorCheck(
             name="b_tools_and_workdir",
             location="B",
@@ -1111,7 +1123,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
         to_detail = to_lines[-1] if to_lines else "builtin"
     else:
         to_detail = _err_detail(out_to, err_to) or f"rc={rc_to}"
-    checks.append(
+    _record(
         DoctorCheck(
             name="timeout_impl",
             location="B",
@@ -1127,7 +1139,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     if effective_setup:
         rc_setup, out_setup, err_setup = _b_exec(effective_setup)
         setup_err = _err_detail(out_setup, err_setup)
-        checks.append(
+        _record(
             DoctorCheck(
                 name="setup",
                 location="B",
@@ -1143,7 +1155,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
         prefix = f"{effective_setup} && " if effective_setup else ""
         rc_bash, _, _ = _b_exec(f"{prefix}command -v bash")
         sim_ok = rc_bash == 0
-        checks.append(DoctorCheck(name="simulator", location="B", ok=sim_ok, detail=sim_detail))
+        _record(DoctorCheck(name="simulator", location="B", ok=sim_ok, detail=sim_detail))
     elif sim_tool and not sim_tool.startswith("{"):
         setup_prefix = f"{effective_setup} && " if effective_setup else ""
         rc_sim, out_sim, err_sim = _b_exec(f"{setup_prefix}command -v {sh_quote(sim_tool)}")
@@ -1157,7 +1169,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
                 if sim_err
                 else f"{sim_tool!r} not found in B PATH"
             )
-        checks.append(
+        _record(
             DoctorCheck(
                 name="simulator",
                 location="B",
@@ -1170,7 +1182,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     if config.check.where in ("remote", "auto") and not a_slang:
         rc_sl, out_sl, err_sl = _b_exec(f"command -v {sh_quote(slang_bin)}")
         sl_err = _err_detail(out_sl, err_sl)
-        checks.append(
+        _record(
             DoctorCheck(
                 name="slang",
                 location="B",
@@ -1192,7 +1204,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     if pcfg.launcher.kind == "lsf":
         rc_lsf, out_lsf, err_lsf = _b_exec("command -v bsub && command -v bjobs && command -v bkill")
         lsf_err = _err_detail(out_lsf, err_lsf)
-        checks.append(
+        _record(
             DoctorCheck(
                 name="lsf",
                 location="B",
@@ -1206,7 +1218,7 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
         if rc_lsf == 0 and pcfg.launcher.queue:
             rc_q, out_q, err_q = _b_exec(f"bqueues {sh_quote(pcfg.launcher.queue)}")
             q_err = _err_detail(out_q, err_q)
-            checks.append(
+            _record(
                 DoctorCheck(
                     name="lsf_queue",
                     location="B",
@@ -1221,19 +1233,30 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
     return checks, all_ok
 
 
+def format_doctor_check(chk: DoctorCheck) -> list[str]:
+    """Format a single doctor check (and optional hint) for human terminal output."""
+    lines: list[str] = []
+    mark = "info" if chk.ok else ("error" if chk.required else "warn")
+    prefix = f"{_tag_prefix(mark)}({chk.location}) {chk.name}: "
+    lines.extend(wrap_prefixed(prefix, chk.detail))
+    if not chk.ok and chk.hint:
+        lines.extend(wrap_prefixed(f"{_tag_prefix('info')}hint: ", chk.hint))
+    return lines
+
+
+def format_doctor_summary(checks: Sequence[DoctorCheck]) -> str:
+    """Format the trailing doctor pass-count summary line."""
+    passed = sum(1 for c in checks if c.ok)
+    return f"{_tag_prefix('info')}{passed}/{len(checks)} checks passed"
+
+
 def format_doctor(checks: Sequence[DoctorCheck]) -> str:
     """Format doctor check table for human terminal output."""
     lines: list[str] = []
-    info_prefix = _tag_prefix("info")
     for chk in checks:
-        mark = "info" if chk.ok else ("error" if chk.required else "warn")
-        prefix = f"{_tag_prefix(mark)}({chk.location}) {chk.name}: "
-        lines.extend(wrap_prefixed(prefix, chk.detail))
-        if not chk.ok and chk.hint:
-            lines.extend(wrap_prefixed(f"{info_prefix}hint: ", chk.hint))
-    passed = sum(1 for c in checks if c.ok)
+        lines.extend(format_doctor_check(chk))
     lines.append("")
-    lines.append(f"{info_prefix}{passed}/{len(checks)} checks passed")
+    lines.append(format_doctor_summary(checks))
     return "\n".join(lines)
 
 

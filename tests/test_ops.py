@@ -18,6 +18,8 @@ from solouvm.ops import (
     SCHEMAS,
     DoctorCheck,
     format_doctor,
+    format_doctor_check,
+    format_doctor_summary,
     format_show_config,
     get_schema,
     run_doctor,
@@ -341,7 +343,12 @@ def test_doctor_wraps_detail_and_hint_under_their_text_columns(
         detail=f"{detail_head} detail continued",
         hint=f"{hint_head} hint continued",
     )
-    monkeypatch.setattr("solouvm.cli.run_doctor", lambda *_args: ([check], True))
+    def _fake_run_doctor(*_args, on_check=None):
+        if on_check is not None:
+            on_check(check)
+        return [check], True
+
+    monkeypatch.setattr("solouvm.cli.run_doctor", _fake_run_doctor)
 
     assert main(["-c", str(root), "doctor"]) == 0
     assert capsys.readouterr().out.splitlines() == [
@@ -518,6 +525,63 @@ def test_doctor_b_exec_falls_back_to_exec_output_for_legacy_transport(tmp_path: 
     by_name = {c.name: c for c in checks}
     assert by_name["transport"].detail == "legacy-host /work"
     assert by_name["timeout_impl"].detail == "gtimeout"
+
+
+def test_run_doctor_on_check_order_and_early_return(tmp_path: Path) -> None:
+    root = _minimal_project(tmp_path / "proj")
+    cfg = load_config(root)
+    provider = get_provider(cfg)
+
+    seen: list[DoctorCheck] = []
+    checks, ok = run_doctor(cfg, provider, on_check=seen.append)
+    assert ok
+    assert seen == checks
+    assert len(seen) >= 5
+
+    # Helper consistency with format_doctor
+    expected_lines: list[str] = []
+    for chk in checks:
+        expected_lines.extend(format_doctor_check(chk))
+    expected_lines.extend(["", format_doctor_summary(checks)])
+    assert "\n".join(expected_lines) == format_doctor(checks)
+
+    # B-side first SSH check fails and returns early: completed checks still emit in order
+    _write(
+        root / "solouvm.conf.py",
+        """
+        CFG = {
+            "top": "tb_top",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
+            "provider": "remote",
+            "providers": {
+                "remote": {
+                    "transport": {"kind": "ssh", "host": "bad-host", "workdir": "/work"},
+                    "sync": {"kind": "none"},
+                    "launcher": {"kind": "make"},
+                }
+            },
+        }
+        """,
+    )
+    ssh_cfg = load_config(root)
+
+    class FailingTransport:
+        kind = "ssh"
+
+        def exec_capture(self, argv, *, cwd=".", check=True):
+            return 255, "", "ssh: Could not resolve hostname bad-host"
+
+    seen_fail: list[DoctorCheck] = []
+    fail_checks, fail_ok = run_doctor(
+        ssh_cfg,
+        replace(get_provider(ssh_cfg), transport=FailingTransport()),
+        on_check=seen_fail.append,
+    )
+    assert not fail_ok
+    assert seen_fail == fail_checks
+    assert fail_checks[-1].name == "transport"
+    assert fail_checks[-1].ok is False
+    assert [c.name for c in fail_checks[:4]] == ["python", "config", "package_dirs", "make"]
 
 
 # ---------------------------------------------------------------- help (Z-12)

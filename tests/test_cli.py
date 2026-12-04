@@ -779,3 +779,101 @@ def test_cli_post_run_commands_follow_plan_provider(
     assert json.loads(capsys.readouterr().out)["data"]["removed"] == [log.relative_to(alt_root).as_posix()]
     assert not log.exists()
     assert (try_dir / "job.facts").is_file()
+
+
+def test_doctor_streams_human_checks_before_summary_and_json_single_envelope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    proj = _make_project(tmp_path)
+
+    # Human mode: each check is emitted immediately before the next check runs
+    emitted_at_step: list[str] = []
+    real_run_doctor = __import__("solouvm.ops", fromlist=["run_doctor"]).run_doctor
+
+    def _recording_run_doctor(cfg, prov, on_check=None):
+        def _wrapped(chk):
+            if on_check is not None:
+                on_check(chk)
+            emitted_at_step.append(capsys.readouterr().out)
+
+        return real_run_doctor(cfg, prov, on_check=_wrapped)
+
+    monkeypatch.setattr("solouvm.cli.run_doctor", _recording_run_doctor)
+    assert main(["-c", str(proj), "doctor"]) == 0
+    trailing = capsys.readouterr().out
+
+    assert len(emitted_at_step) >= 5
+    assert all(chunk.strip() for chunk in emitted_at_step)
+    assert "(A) [sim=fake] python:" in emitted_at_step[0]
+    assert all("checks passed" not in chunk for chunk in emitted_at_step)
+
+    full_human = "".join(emitted_at_step) + trailing
+    lines = full_human.splitlines()
+    summary_indices = [i for i, ln in enumerate(lines) if "checks passed" in ln]
+    assert summary_indices == [len(lines) - 1]
+    assert lines[summary_indices[0] - 1] == ""
+    assert f"{len(emitted_at_step)}/{len(emitted_at_step)} checks passed" in lines[-1] or (
+        f"/{len(emitted_at_step)} checks passed" in lines[-1]
+    )
+
+    # JSON mode: single envelope, unchanged fields, no human check lines
+    monkeypatch.setattr("solouvm.cli.run_doctor", real_run_doctor)
+    assert main(["-c", str(proj), "doctor", "--json"]) == 0
+    raw_json = capsys.readouterr().out.strip()
+    payload, end = json.JSONDecoder().raw_decode(raw_json)
+    assert end == len(raw_json)
+    assert payload["command"] == "doctor"
+    assert payload["ok"] is True
+    assert payload["data"]["ok"] is True
+    checks = payload["data"]["checks"]
+    assert len(checks) == len(emitted_at_step)
+    assert checks[0]["name"] == "[sim=fake] python"
+    assert set(checks[0].keys()) == {"name", "location", "ok", "detail", "hint", "required"}
+
+
+def test_doctor_human_streams_completed_checks_on_ssh_early_return(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from dataclasses import replace
+
+    proj = _make_project(tmp_path)
+    (proj / "solouvm.conf.py").write_text(
+        'CFG = {\n'
+        '    "top": "tb_top",\n'
+        '    "simulators": [{"name": "fake", "builtin": "fake"}],\n'
+        '    "provider": "remote",\n'
+        '    "providers": {\n'
+        '        "remote": {\n'
+        '            "transport": {"kind": "ssh", "host": "dead-host", "workdir": "/work"},\n'
+        '            "sync": {"kind": "none"},\n'
+        '            "launcher": {"kind": "make"},\n'
+        '        }\n'
+        '    },\n'
+        '}\n',
+        encoding="utf-8",
+    )
+
+    class _FailSSH:
+        kind = "ssh"
+
+        def exec_capture(self, argv, *, cwd=".", check=True):
+            return 255, "", "ssh connect failed"
+
+    real_get_provider = __import__("solouvm.cli", fromlist=["get_provider"]).get_provider
+    monkeypatch.setattr(
+        "solouvm.cli.get_provider",
+        lambda cfg, *a, **kw: replace(real_get_provider(cfg, *a, **kw), transport=_FailSSH()),
+    )
+
+    assert main(["-c", str(proj), "doctor"]) == 2
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert any("(A) [sim=fake] python:" in ln for ln in lines)
+    assert any("[error] (B) [sim=fake] transport: ssh check failed" in ln for ln in lines)
+    assert not any("b_tools_and_workdir" in ln for ln in lines)
+    assert lines[-1].endswith("checks passed")
+    assert sum(1 for ln in lines if "checks passed" in ln) == 1
