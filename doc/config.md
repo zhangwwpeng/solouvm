@@ -1,6 +1,6 @@
 # 配置参考
 
-本文是 solouvm 全部用户配置的完整参考：项目配置 `solouvm.conf.py`、个人覆盖 `solouvm.local.py`、文件清单 `filelist.py`、case 定义 `case.py`。需求编号见 [requirements.md](requirements.md)。
+本文涵盖项目配置 `solouvm.conf.py`、本地覆盖、文件清单 `filelist.py` 和 case 定义 `case.py`。需求编号见 [requirements.md](requirements.md)。
 
 > 本文描述配置键、类型及默认值。
 
@@ -9,6 +9,7 @@
 | 文件 | 导出 | 是否入库 | 作用 |
 |------|------|----------|------|
 | `solouvm.conf.py` | `CFG = {...}` | 入库 | 项目配置；它所在的目录即项目根 |
+| `solouvm.local.<user>.py` | `LOCAL = {...}` | 可入库 | 按用户名加载的团队成员配置 |
 | `solouvm.local.py` | `LOCAL = {...}` | 不入库 | 个人覆盖：用哪个 provider、主机、远端目录、并行数 |
 | `filelist.py` | `FILES = {...}` 或 `files()` | 入库 | 编译文件，分组 |
 | `case.py` | `CASES = [...]` 或 `cases()` | 入库 | case 定义及其记录 |
@@ -343,9 +344,19 @@ push 按显式清单进行（H-08、H-09）：
 
 包声明的 `git`、`ref`、`path`、`dir` 和 `dotf` 在 A 端展开环境变量。`b_path` 写成 B 端的字面绝对路径。清单 `FILES`、清单 `INCDIRS` 和导入 `.f` 的路径均使用包内相对路径。
 
-## 3. `solouvm.local.py`
+## 3. 本地配置覆盖
 
-个人配置，必须加入 `.gitignore`。导出的 `LOCAL` 会深度合并到 `CFG` 上，优先级：命令行 > `LOCAL` > `CFG`（H-01a）。
+配置按优先级从低到高加载（H-01a）。
+
+1. 内置默认值
+2. 项目根目录的 `solouvm.conf.py`
+3. 匹配用户名的 `solouvm.local.<user>.py`（可入库）
+4. 项目根目录的 `solouvm.local.py`（应加入 `.gitignore`）
+5. 命令行覆盖
+
+默认通过 `getpass.getuser()` 获取用户名。设置 `SOLOUVM_USER=alice` 可改为加载 `solouvm.local.alice.py`，设置 `SOLOUVM_USER=""` 可跳过按用户加载。用户名只允许 ASCII 字母、数字、下划线、点和连字符，且不得包含 `..` 或路径分隔符。用户名不可用、非法或匹配文件不存在时，静默跳过该层。
+
+两个本地文件都导出 `LOCAL`，写法相同。
 
 ```python
 LOCAL = {
@@ -360,9 +371,9 @@ LOCAL = {
 }
 ```
 
-字典递归合并，普通列表和标量整体替换。`LOCAL["simulators"]` 按 `name` 覆盖字段或追加条目，`overrides` 逐键合并。`LOCAL` 可以覆盖 `default_simulator`。新执行的 provider 按 `--provider`、实例 `provider`、`LOCAL["provider"]`、`CFG["provider"]`、`local` 的顺序选择。工具相关命令用 `&&` 顺序执行 provider `setup` 和实例 `setup`；slang 静态检查只使用 provider `setup`。
+字典递归合并，普通列表和标量整体替换。`LOCAL["simulators"]` 按 `name` 覆盖字段或追加条目，`overrides` 逐键合并。`LOCAL` 可以覆盖 `default_simulator`。新执行的 provider 依次取 `--provider`、实例 `provider`、合并后的顶层 `provider`、内置的 `local`。工具相关命令用 `&&` 顺序执行 provider `setup` 和实例 `setup`；slang 静态检查只使用 provider `setup`。
 
-`solouvm config` 会打印合并后的结果及每个值的来源（C-08）。
+`solouvm config` 会打印合并后的结果及每个值的来源（C-08）。按用户文件的来源显示为 `local.<user>`，如 `local.alice`。
 
 在 `files()`、`cases()` 和 A 端 hook 中调用 `solouvm.current_simulator()` 可读到已选实例。`solouvm.current_backend()` 返回对应后端。`CFG`、`LOCAL` 顶层尚在构造选择所需的数据，调用访问口会报 `CFG_INVALID`。
 

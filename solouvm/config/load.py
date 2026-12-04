@@ -1,8 +1,9 @@
-"""Find, run, validate and merge ``solouvm.conf.py`` / ``solouvm.local.py`` (config.md §1-§3)."""
+"""Find, run, validate and merge project and local configuration (config.md §1-§3)."""
 
 from __future__ import annotations
 
 import contextlib
+import getpass
 import os
 import re
 import runpy
@@ -234,10 +235,22 @@ def _validate_providers_layer(
     return out
 
 
+def _resolve_local_user() -> str | None:
+    user = os.environ.get("SOLOUVM_USER")
+    if user is None:
+        try:
+            user = getpass.getuser()
+        except (OSError, KeyError):
+            return None
+    if ".." in user or not re.fullmatch(r"[A-Za-z0-9_.-]+", user):
+        return None
+    return user
+
+
 def load_config(
     path: Path, *, cli: dict[str, object] | None = None, materialize: bool = True
 ) -> Config:
-    """Load ``path`` (file or directory), merge LOCAL and ``cli``, return a validated Config."""
+    """Load ``path`` (file or directory), local layers and ``cli`` into a validated Config."""
     path = Path(path).expanduser().absolute()
     if path.is_dir():
         path = find_config(path, search_parents=False)
@@ -257,6 +270,10 @@ def load_config(
     layers: list[tuple[str, dict, Path | None]] = [
         ("conf", _execute(path, "CFG"), path),
     ]
+    if user := _resolve_local_user():
+        user_path = root / f"solouvm.local.{user}.py"
+        if user_path.is_file():
+            layers.append((f"local.{user}", _execute(user_path, "LOCAL"), user_path))
     local_path = root / LOCAL_NAME
     if local_path.is_file():
         layers.append(("local", _execute(local_path, "LOCAL"), local_path))

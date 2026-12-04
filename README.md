@@ -100,7 +100,7 @@ CFG = {
 }
 ```
 
-`solouvm.local.py`（个人配置，不入库，深度合并到 `CFG` 上）：
+团队成员可以在项目根目录提交各自的 `solouvm.local.<user>.py`。solouvm 默认按当前用户名选择文件，`SOLOUVM_USER=alice` 可指定用户，`SOLOUVM_USER=""` 可跳过这一层。`solouvm.local.py` 不入库，并覆盖按用户文件。两个文件都使用以下写法。
 
 ```python
 LOCAL = {
@@ -238,7 +238,7 @@ solouvm judge
 | [skills/solouvm/SKILL.md](skills/solouvm/SKILL.md) | 供 AI Agent 使用的 `solouvm` 工作流与角色权限技能说明 |
 | [doc/requirements.md](doc/requirements.md) | 全部功能需求、优先级、已决问题 |
 | [doc/architecture.md](doc/architecture.md) | 流水线、模块划分、目录布局、生成物、provider 接口 |
-| [doc/config.md](doc/config.md) | `solouvm.conf.py` / `solouvm.local.py` / `filelist.py` / `case.py` 完整参考 |
+| [doc/config.md](doc/config.md) | `solouvm.conf.py` / 本地覆盖 / `filelist.py` / `case.py` 完整参考 |
 | [doc/cli.md](doc/cli.md) | 全部命令、参数与退出码 |
 | [doc/verdict.md](doc/verdict.md) | 判定规则、waiver、expect_fail、retry、失败签名 |
 | [doc/fast-compile.md](doc/fast-compile.md) | slang 检查、fake_top、RTL 增量编译 |

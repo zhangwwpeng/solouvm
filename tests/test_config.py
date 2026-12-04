@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import json
 import shlex
 import textwrap
@@ -548,6 +549,137 @@ def test_local_overrides_cfg(project: Path) -> None:
     assert cfg.regress.retry == 0
     assert cfg.sources["regress.jobs"] == "local"
     assert cfg.sources["defines"] == "local"
+
+
+def test_user_local_precedence(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SOLOUVM_USER", raising=False)
+    monkeypatch.setattr(getpass, "getuser", lambda: "dev.one-2_team")
+    conf(project, MINIMAL + 'CFG["regress"] = {"jobs": 4}\n')
+    write(project / "solouvm.local.dev.one-2_team.py", 'LOCAL = {"regress": {"jobs": 16}}\n')
+
+    cfg = load_config(project)
+    assert cfg.regress.jobs == 16
+    assert cfg.sources["regress.jobs"] == "local.dev.one-2_team"
+
+    write(project / "solouvm.local.py", 'LOCAL = {"regress": {"jobs": 32}}\n')
+    cfg = load_config(project)
+    assert cfg.regress.jobs == 32
+    assert cfg.sources["regress.jobs"] == "local"
+
+    cfg = load_config(project, cli={"regress": {"jobs": 8}})
+    assert cfg.regress.jobs == 8
+    assert cfg.sources["regress.jobs"] == "cli"
+
+
+@pytest.mark.parametrize(
+    ("override", "expected_top", "source"),
+    [
+        ("alice", "alice_top", "local.alice"),
+        ("", "tb_top", "conf"),
+        ("../evil", "tb_top", "conf"),
+        ("a..lice", "tb_top", "conf"),
+        (r"team\alice", "tb_top", "conf"),
+        ("alice\n", "tb_top", "conf"),
+        ("missing", "tb_top", "conf"),
+        ("directory", "tb_top", "conf"),
+    ],
+)
+def test_user_local_override(
+    project: Path, monkeypatch: pytest.MonkeyPatch, override: str, expected_top: str, source: str
+) -> None:
+    def unexpected_getuser() -> str:
+        pytest.fail("SOLOUVM_USER should bypass getpass.getuser()")
+
+    monkeypatch.setattr(getpass, "getuser", unexpected_getuser)
+    monkeypatch.setenv("SOLOUVM_USER", override)
+    write(project / "solouvm.local.alice.py", 'LOCAL = {"top": "alice_top"}\n')
+    (project / "solouvm.local.directory.py").mkdir()
+    if override not in {"alice", "", "missing", "directory"}:
+        write(project / f"solouvm.local.{override}.py", 'LOCAL = {"top": "invalid_top"}\n')
+
+    cfg = load_config(project)
+    assert cfg.top == expected_top
+    assert cfg.sources["top"] == source
+
+
+@pytest.mark.parametrize("lookup_error", [OSError, KeyError])
+def test_user_local_skips_unavailable_username(
+    project: Path, monkeypatch: pytest.MonkeyPatch, lookup_error: type[Exception]
+) -> None:
+    def unavailable_user() -> str:
+        raise lookup_error("no username")
+
+    monkeypatch.delenv("SOLOUVM_USER", raising=False)
+    monkeypatch.setattr(getpass, "getuser", unavailable_user)
+    assert load_config(project).sources["top"] == "conf"
+
+
+def test_user_local_merges_named_entries(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SOLOUVM_USER", "alice")
+    conf(project, MINIMAL + """
+CFG["providers"] = {"farm": {"transport": {"kind": "ssh", "host": "base", "workdir": "/work"}}}
+CFG["simulators"] = [{"name": "fake", "builtin": "fake", "top": "sim_top"}]
+CFG["default_simulator"] = "fake"
+CFG["pkgs"] = {"rtl": {"path": "rtl", "kind": "rtl"}}
+CFG["use"] = [use("rtl")]
+""")
+    write(project / "solouvm.local.alice.py", """
+        LOCAL = {
+            "providers": {"farm": {"transport": {"host": "alice"}, "setup": "site_setup"}},
+            "simulators": [{"name": "fake", "provider": "farm"},
+                           {"name": "extra", "builtin": "fake"}],
+            "pkgs": {"rtl": {"path": "alice/rtl"}, "tb": {"path": "tb", "kind": "tb"}},
+        }
+    """)
+    write(project / "solouvm.local.py", """
+        LOCAL = {
+            "providers": {"farm": {"transport": {"host": "private"}}},
+            "simulators": [{"name": "fake", "setup": "private_setup"}],
+            "pkgs": {"tb": {"path": "private/tb"}},
+        }
+    """)
+
+    cfg = load_config(project, materialize=False)
+    farm = cfg.providers["farm"]
+    assert (farm.transport.kind, farm.transport.host, farm.transport.workdir) == (
+        "ssh", "private", "/work",
+    )
+    assert farm.setup == "site_setup"
+    assert list(cfg.simulators) == ["fake", "extra"]
+    assert cfg.simulators["fake"].provider == "farm"
+    assert cfg.simulators["fake"].setup == "private_setup"
+    assert cfg.for_simulator("fake").top == "sim_top"
+    assert cfg.pkgs["rtl"].root == (project / "alice/rtl").resolve()
+    assert cfg.pkgs["rtl"].kind == "rtl"
+    assert cfg.pkgs["tb"].root == (project / "private/tb").resolve()
+    assert cfg.pkgs["tb"].kind == "tb"
+
+
+@pytest.mark.parametrize(
+    ("body", "code", "message"),
+    [
+        ("LOCAL = {\n", "CFG_LOAD_FAILED", "SyntaxError"),
+        ("VALUE = {}\n", "CFG_LOAD_FAILED", "must define LOCAL"),
+        ('LOCAL = {"unknown_option": 1}\n', "CFG_UNKNOWN_KEY", "unknown_option"),
+    ],
+)
+def test_user_local_errors_point_at_user_file(
+    project: Path, monkeypatch: pytest.MonkeyPatch, body: str, code: str, message: str
+) -> None:
+    monkeypatch.setenv("SOLOUVM_USER", "alice")
+    path = write(project / "solouvm.local.alice.py", body)
+    error = raises(code, load_config, project)
+    assert error.file == str(path)
+    assert message in error.message
+
+
+def test_config_command_shows_user_local_source(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SOLOUVM_USER", "alice")
+    write(project / "solouvm.local.alice.py", 'LOCAL = {"regress": {"jobs": 16}}\n')
+    assert main(["-c", str(project), "config", "regress.jobs"]) == 0
+    assert capsys.readouterr().out.strip() == "regress.jobs  [local.alice]  16"
 
 
 def test_local_errors_point_at_local_file(project: Path) -> None:
