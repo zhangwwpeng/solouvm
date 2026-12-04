@@ -39,7 +39,12 @@ from solouvm.gen.pkg import (
     package_files,
     package_options,
 )
-from solouvm.gen.placeholders import build_placeholders, expand_options
+from solouvm.gen.placeholders import (
+    build_placeholders,
+    expand_options,
+    has_absolute_options,
+    probe_absolute_root,
+)
 from solouvm.gen.shell import check_no_newlines
 from solouvm.packages import package_sync_files
 from solouvm.paths import check_path
@@ -199,6 +204,8 @@ def compute_options_hash(
                           for source in files.resolution.sources if source.pkg.external],
             execution_root=execution_root,
         )
+    elif execution_root is not None:
+        payload["execution_root"] = execution_root
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
@@ -724,22 +731,30 @@ def run_incremental_rtl(
         )
 
     root = Path(os.path.normpath(Path(config.root).absolute()))
+    default_build = config.builds.get("default")
+    compile_opts = default_build.compile_opts if default_build else []
+    needs_absolute = has_absolute_options(compile_opts)
     execution_root = None
     b_root = None
     reuse_baseline = True
-    if isinstance(files, PkgFileList):
+    if needs_absolute or isinstance(files, PkgFileList):
         if where == "local":
-            execution_root = f"local:{root.resolve()}"
+            b_root = str(root.resolve())
+            execution_root = f"local:{b_root}"
         else:
             from solouvm.pipeline import _b_root
 
-            try:
-                b_root = _b_root(config, provider)
-            except InfraError:
-                if not has_external_pkg_root_option(files):
-                    raise
-                reuse_baseline = False
+            if needs_absolute:
+                b_root = probe_absolute_root(config, provider, where="incremental RTL check")
+            else:
+                try:
+                    b_root = _b_root(config, provider)
+                except InfraError:
+                    if not has_external_pkg_root_option(files):
+                        raise
+                    reuse_baseline = False
             execution_root = f"remote:{getattr(provider.transport, 'host', '')}:{b_root}"
+        if where != "local" and isinstance(files, PkgFileList):
             check_external_packages(files, provider)
     if not reuse_baseline:
         (root / check_path(config.active_simulator) / "fast_state.json").unlink(missing_ok=True)
@@ -766,22 +781,19 @@ def run_incremental_rtl(
         expand_local=(where == "local"),
     )
     script_files = ensure_check_scripts(root, backend)
-    default_build = config.builds.get("default")
     check_rel = dotf_path.parent.relative_to(root).as_posix()
     ctx = build_placeholders(
         rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
     )
     ctx.update(filelist=dotf_path.name, filelist_rtl=dotf_path.name)
+    b_build_dir = posixpath.join(b_root, check_rel) if b_root and where != "local" else None
     extra_opts = package_options(
-        execution_files,
-        build_dir=root.resolve() / check_rel,
-        b_build_dir=posixpath.join(b_root, check_rel) if b_root is not None else None,
+        execution_files, build_dir=root.resolve() / check_rel, b_build_dir=b_build_dir,
     )
-    if default_build:
-        extra_opts.extend(expand_options(
-            default_build.compile_opts, ctx,
-            where=f"simulator {backend.name!r}.builds.default.compile_opts",
-        ))
+    extra_opts.extend(expand_options(
+        compile_opts, ctx, where=f"simulator {backend.name!r}.builds.default.compile_opts",
+        b_root=b_root, run_dir=check_rel,
+    ))
     if backend.family == "vcs":
         cmd_tokens = ["vlogan", "-full64", "-sverilog", *extra_opts, "-f", "filelist.rtl.inc.f"]
     else:

@@ -291,10 +291,13 @@ CFG = {
 | `overrides.build`、`overrides.cov_build`、`builds.<mode>.compile_opts` | `{root}`、`{filelist}`、`{filelist_rtl}`、`{filelist_tb}`、`{filelist_top}`、`{top}`、`{build_dir}`、`{simv}`、`{simv_name}`、`{ntb_opts}` |
 | `overrides.run`、`overrides.seed`、`overrides.wave`、`overrides.cov_run`、`builds.<mode>.run_opts`、`run.opts`、`Case.opts` | 全部编译占位符，加上 `{seed}`、`{job_dir}`、`{job_id}`、`{case}`、`{uvm_test}` |
 | `overrides.compile_only` | 全部编译占位符，加上 `{fake_top}`、`{check_dir}` |
+| 以上字段和生成阶段的 `overrides.version` | 路径占位符可写成 `{abs:NAME}`，允许的 `NAME` 为 `root`、`filelist`、`filelist_rtl`、`filelist_tb`、`filelist_top`、`build_dir`、`simv`、`job_dir`、`check_dir`、`fake_top`，各字段沿用基础名的作用域。`overrides.version` 仅支持 `{abs:root}`。 |
 
 四个参数列表中的每个元素是一个 argv。生成 `run.mk` 时只替换元素里的占位符，元素内的空格和引号原样保留，无需为 shell 再包一层引号。例如 `compile_opts = ["-f", "{root}/cfg/build options.f"]`，或 `Case(name="smoke", opts=["+TRACE={job_dir}/trace log.txt", "+SEED={seed}"])`。`Suite.opts` 随用例参数一起展开。运行时以本次尝试目录为基准，`{job_dir}` 为 `.`。快速编译以 `.solouvm/check/<sim>/` 为基准，`{build_dir}` 为 `.`。增量 RTL 编译中的 `{filelist}` 和 `{filelist_rtl}` 指向 `filelist.rtl.inc.f`，其他分组清单由生成该分组的流程提供。
 
 参数列表用 `{{` 和 `}}` 输出字面的花括号。例如旧参数中的字面 `{root}` 或 Tcl 的 `{all}` 要改写为 `{{root}}` 或 `{{all}}`。未知名字和超出字段范围的占位符会报 `CFG_INVALID`。`{1,2}` 等非标识符内容以及 `${VAR}` 保持字面形式。`Case.params`、包的 `OPTIONS`、`run.env`、`Case.env` 和 `job.pre`、`job.post`、`setup` 沿用各自的规则。
+
+例如 `compile_opts = ["-f", "{abs:root}/cfg/build.f"]` 使用 B 端项目根。`{abs:job_dir}` 指向本次尝试的绝对目录，例如 `…/try2`，普通 `{job_dir}` 仍为 `.`。本地 provider 和本地检查使用本机项目根，SSH 使用探测到的 B 根。无法确定 B 根、使用非路径名或超出字段作用域时会报 `CFG_INVALID`。B 根变化后须重新运行 `solouvm gen`。参数列表可用 `{{abs:root}}` 输出字面的 `{abs:root}`。包的 `OPTIONS` 和内联 `options` 仅展开 `{pkg_root}`。
 
 编译键记录原始 `compile_opts`。通过 `{root}` 等占位符引用清单外文件时，该文件内容不会仅凭参数引用被追踪。应将文件纳入受跟踪的输入，或在修改后显式重编。若升级前已用相同的原始参数编译过，而其中的裸花括号在升级后开始展开，首次使用时显式重编，以免复用旧产物。
 

@@ -826,6 +826,24 @@ CFG["run"] = {"opts": ["+REV={pkg_commit:vip},+P={root}", "{{pkg_commit:literal}
     assert cfg.run.opts == ["+REV=absent,+P={root}", "{{pkg_commit:literal}}"]
 
 
+@pytest.mark.parametrize(
+    ("body", "name"),
+    [
+        ('CFG["run"] = {"opts": ["{abs:seed}"]}', "seed"),
+        ('CFG["run"] = {"opts": ["{abs:unknown}"]}', "unknown"),
+        ('CFG["builds"] = {"default": {"compile_opts": ["{abs:job_dir}"]}}', "job_dir"),
+        ('CFG["simulators"][0]["overrides"] = {"build": "vcs {abs:job_dir}"}', "job_dir"),
+        ('CFG["simulators"][0]["overrides"] = {"run": "sim {abs:top}"}', "top"),
+    ],
+)
+def test_load_rejects_bad_absolute_placeholders(project: Path, body: str, name: str) -> None:
+    conf(project, f"{MINIMAL}{body}\n")
+    error = raises("CFG_INVALID", load_config, project, materialize=False)
+    assert f"{{abs:{name}}}" in error.message
+    assert "{abs:root}" in error.hint
+    assert f"{{abs:{name}}}" not in error.hint
+
+
 def test_b_side_fields_not_expanded(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROJ_DATA", "/a/data")
     conf(

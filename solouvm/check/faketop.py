@@ -25,7 +25,7 @@ from solouvm.check.slang import (
 )
 from solouvm.errors import ConfigError, InfraError
 from solouvm.gen.filelist import write_filelist_readme, write_filelists
-from solouvm.gen.makefile import _ShellOperator, _expand_tokens
+from solouvm.gen.makefile import _expand_tokens, _ShellOperator, has_absolute_template
 from solouvm.gen.pkg import (
     PkgFileList,
     check_external_packages,
@@ -33,7 +33,12 @@ from solouvm.gen.pkg import (
     package_files,
     package_options,
 )
-from solouvm.gen.placeholders import build_placeholders, expand_options
+from solouvm.gen.placeholders import (
+    build_placeholders,
+    expand_options,
+    has_absolute_options,
+    probe_absolute_root,
+)
 from solouvm.gen.scripts import render_run_job
 from solouvm.gen.shell import check_no_newlines, sh_quote
 from solouvm.judge.facts import FactsError, parse_facts
@@ -237,6 +242,7 @@ def ensure_check_scripts(root: Path, backend: Backend) -> list[str]:
 
 def expand_compile_only_cmd(
     backend: Backend, config: Config, *, extra_opts: list[str] | None = None,
+    b_root: str | None = None,
 ) -> tuple[list[str], str]:
     """Expand ``backend.compile_only`` placeholders relative to ``.solouvm/check``."""
     template = backend.compile_only.strip()
@@ -250,7 +256,10 @@ def expand_compile_only_cmd(
         rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
     )
     ctx.update(check_dir=".", fake_top="fake_top.sv", filelist="check.f")
-    expanded = _expand_tokens(template, ctx, where=f"backend {backend.name!r} compile_only")
+    expanded = _expand_tokens(
+        template, ctx, where=f"backend {backend.name!r} compile_only",
+        b_root=b_root, run_dir=check_rel,
+    )
     for token in expanded:
         check_no_newlines(token, field="compile_only")
     if not expanded:
@@ -576,10 +585,20 @@ def run_faketop(
 
     root = Path(os.path.normpath(Path(config.root).absolute()))
     check_rel = check_path(config.active_simulator)
+    default_build = config.builds.get("default")
+    compile_opts = default_build.compile_opts if default_build else []
+    needs_absolute = has_absolute_template(backend.compile_only) or has_absolute_options(compile_opts)
+    b_root = None
+    if needs_absolute:
+        b_root = str(root.resolve()) if where == "local" else probe_absolute_root(
+            config, provider, where="fake-top check",
+        )
     local_files = package_files(config, files, local=True)
     packages = extract_tb_packages(root, local_files.groups.get("tb", []))
     generate_fake_top(root, packages, check_rel=check_rel)
-    group_files = write_filelists(root, None, files, {"default": check_rel}, config=config, write_shared=False)
+    group_files = write_filelists(
+        root, None, files, {"default": check_rel}, config=config, write_shared=False,
+    )
     if isinstance(files, PkgFileList):
         merged = root / check_rel / "filelist.f"
         (root / check_rel / "filelist.tb.f").write_bytes(merged.read_bytes())
@@ -588,25 +607,25 @@ def run_faketop(
     else:
         write_tb_filelist(config, files)
     script_files = ensure_check_scripts(root, backend)
-    default_build = config.builds.get("default")
     ctx = build_placeholders(
         rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
     )
-    b_build_dir = None
-    if where != "local" and has_external_pkg_root_option(files):
+    if b_root is None and where != "local" and has_external_pkg_root_option(files):
         from solouvm.pipeline import _b_root
 
         with contextlib.suppress(InfraError):
-            b_build_dir = posixpath.join(_b_root(config, provider), check_rel)
+            b_root = _b_root(config, provider)
+    b_build_dir = posixpath.join(b_root, check_rel) if b_root and where != "local" else None
     extra_opts = package_options(
         files, build_dir=root.resolve() / check_rel, b_build_dir=b_build_dir,
     )
-    if default_build:
-        extra_opts.extend(expand_options(
-            default_build.compile_opts, ctx,
-            where=f"simulator {backend.name!r}.builds.default.compile_opts",
-        ))
-    cmd_tokens, primary_bin = expand_compile_only_cmd(backend, config, extra_opts=extra_opts)
+    extra_opts.extend(expand_options(
+        compile_opts, ctx, where=f"simulator {backend.name!r}.builds.default.compile_opts",
+        b_root=b_root, run_dir=check_rel,
+    ))
+    cmd_tokens, primary_bin = expand_compile_only_cmd(
+        backend, config, extra_opts=extra_opts, b_root=b_root,
+    )
 
     push_files = sorted(
         {

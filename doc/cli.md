@@ -135,6 +135,8 @@ solouvm [全局参数] <命令> [命令参数]
 
 `solouvm config --placeholders --json` 在 `data.placeholders` 下返回 `command_templates`、`option_lists`、`package_options` 和 `special` 四组，每组将字段名映射到占位符字符串列表。清单始终完整。
 
+清单在支持绝对路径的字段中列出 `{abs:NAME}` 形式，例如 `{abs:root}`。
+
 ### `solouvm files`
 
 默认以两张不折行的表展示解析结果：第一张为包总表（`PKG | SOURCE | PRIORITY | FILES | INCDIR | STATUS`），按包拓扑顺序每包一行（空包也只占一行）；第二张为文件明细表（`PKG | GROUP | PATH`，存在 `outside-root` 或 `--show-excluded` 条目时追加 `NOTE` 列），按包拓扑顺序及包内 `rtl → tb → top` 顺序展示，只列有文件或有排除项的包。明细路径使用项目内相对路径（git 包显示 `<pkg>/<pkg_path>`，外部文件显示 B 端绝对路径并标记 `outside-root`）。

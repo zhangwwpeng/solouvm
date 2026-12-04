@@ -12,6 +12,8 @@ import pytest
 
 from solouvm.backends import get_backend, resolve_sim_profile
 from solouvm.backends.base import Backend
+from solouvm.check.faketop import run_faketop
+from solouvm.check.incremental import run_incremental_rtl
 from solouvm.collect.files import FileEntry, FileList
 from solouvm.config.schema import (
     BuildConfig,
@@ -1006,6 +1008,58 @@ def test_faketop_remote_and_untrackable_macro_include(tmp_path: Path) -> None:
     plan_untrack = plan_rtl_incremental(cfg2, files2, backend_vcs, prov2)
     assert plan_untrack.full_fallback is True
     assert "untrackable" in (plan_untrack.fallback_reason or "")
+
+
+@pytest.mark.parametrize("where", ["local", "remote", "missing"])
+def test_check_absolute_placeholders_across_layers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str,
+) -> None:
+    root = tmp_path / "local project"
+    files = _make_stub_project(root)
+    cfg = _make_config(root, sim={
+        "compile_only": "vcs -f {abs:filelist_tb} {abs:fake_top} -o {abs:check_dir}/simv",
+    })
+    cfg.builds["default"].compile_opts = ["+ROOT={abs:root}", "+DIR={abs:build_dir}"]
+    provider = _local_provider(root)
+    b_root = str(root.resolve()) if where == "local" else "/farm/project"
+    calls: dict[str, list[str]] = {}
+
+    def run_stub(*, cmd_tokens: list[str], log_name: str, **_kwargs) -> tuple[int, str, float]:
+        calls[log_name] = cmd_tokens
+        return 0, "", 0.0
+
+    def probe(*_args) -> str:
+        assert where != "local"
+        if where == "missing":
+            raise InfraError("probe failed")
+        return b_root
+
+    monkeypatch.setattr("solouvm.pipeline._b_root", probe)
+    monkeypatch.setattr("solouvm.check.faketop.run_check_job", run_stub)
+    monkeypatch.setattr("solouvm.check.incremental.run_check_job", run_stub)
+    args = {
+        "config": cfg, "files": files, "backend": cfg.profile.backend, "provider": provider,
+        "where": "local" if where == "local" else "remote",
+    }
+    for check in (run_faketop, run_incremental_rtl):
+        if where == "missing":
+            with pytest.raises(ConfigError, match="B project root"):
+                check(**args)
+        else:
+            assert check(**args).ok
+    if where == "missing":
+        assert calls == {}
+        return
+    check_dir = f"{b_root}/.solouvm/check/vcs"
+    faketop = calls["check_faketop.log"]
+    assert faketop[:6] == [
+        "vcs", "-f", f"{check_dir}/filelist.tb.f", f"{check_dir}/fake_top.sv",
+        "-o", f"{check_dir}/simv",
+    ]
+    assert len(calls) == 2
+    for argv in calls.values():
+        assert f"+ROOT={b_root}" in argv
+        assert f"+DIR={check_dir}" in argv
 
 
 def test_incremental_detects_same_size_and_mtime_change(tmp_path: Path) -> None:

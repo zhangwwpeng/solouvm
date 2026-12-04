@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import stat
@@ -26,6 +27,7 @@ from solouvm.config.schema import (
     ProviderConfig,
     RegressConfig,
     RunConfig,
+    TransportConfig,
     TriageConfig,
     UvmConfig,
 )
@@ -44,7 +46,9 @@ from solouvm.gen.makefile import _expand_tokens
 from solouvm.judge.facts import read_facts
 from solouvm.judge.scan import scan
 from solouvm.model import Case, Checks, Expect, Job, Plan, Suite
+from solouvm.pipeline import gen
 from solouvm.plan import build_plan, read_plan, write_plan
+from solouvm.providers import get_provider
 
 TZ = timezone(timedelta(hours=8))
 
@@ -579,6 +583,96 @@ def test_option_placeholders_survive_plan_and_make(tmp_path: Path, launcher: str
         '+TEXT=burst says "it\'s $5"',
         "$(printf surprise)", "&&", "+fake_wave",
     ]
+
+
+@pytest.mark.parametrize("launcher", ["make", "lsf"])
+def test_absolute_placeholders_execute_at_local_attempt(tmp_path: Path, launcher: str) -> None:
+    root = (tmp_path / "project with space").resolve()
+    root.mkdir()
+    (root / "record.sh").write_text('printf "%s\\n" "$@" > argv.txt\n', encoding="utf-8")
+    profile = resolve_sim_profile({
+        "name": "fake", "builtin": "fake",
+        "overrides": {
+            "build": "bash {abs:root}/record.sh {abs:filelist}",
+            "run": "true && bash {abs:root}/record.sh {abs:job_dir}",
+            "wave": "+WAVE={abs:job_dir}/trace",
+            "version": 'printf "%s" "{abs:root}"',
+        },
+    })
+    provider = ProviderConfig(name="local")
+    provider.launcher.kind = launcher
+    raw = ["{abs:build_dir}", "{job_dir}", "{{abs:root}}", "${VAR:-{abs:root}}", "$(TRY)"]
+    config = _make_config(
+        root, simulator="fake", simulators={"fake": profile}, providers={"local": provider},
+        builds={"default": BuildConfig(compile_opts=["{abs:build_dir}", "{root}"])},
+    )
+    plan = _make_plan(jobs=[_make_job(opts=raw)])
+    gen(config=config, plan=plan, files=_make_files())
+    run_dir = root / ".solouvm" / "runs" / plan.run_id
+    assert read_plan(run_dir / "plan.json").jobs[0].opts == raw
+    assert json.loads((run_dir / "env.json").read_text())["simulator"]["version"] == str(root)
+    submit = ["SUBMIT=bash -c"] if launcher == "lsf" else []
+    result = subprocess.run(
+        ["make", "-f", str(run_dir / "run.mk"), "regress", "TRY=2", "WAVE=1", *submit],
+        cwd=root, capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    build = root / ".solouvm/build/default/fake" / plan.builds["default"]
+    assert (build / "argv.txt").read_text().splitlines() == [
+        str(build / "filelist.f"), str(build), "../../../../..",
+    ]
+    assert (build / ".b-root").read_text().strip() == str(root)
+    attempt = root / plan.jobs[0].dir / "try2"
+    args = (attempt / "argv.txt").read_text().splitlines()
+    assert args[0] == str(attempt)
+    assert args[-8:-2] == [
+        str(build), ".", "{abs:root}", "${VAR:-{abs:root}}", "$(TRY)", f"+WAVE={attempt}/trace",
+    ]
+    if launcher == "make":
+        (build / ".b-root").write_text("/previous/root\n", encoding="utf-8")
+        stale = subprocess.run(
+            ["make", "-f", str(run_dir / "run.mk"), "build"],
+            cwd=root, capture_output=True, text=True, timeout=30, check=False,
+        )
+        assert stale.returncode != 0
+        assert "another B project root; run solouvm gen again" in stale.stdout + stale.stderr
+
+
+@pytest.mark.parametrize("b_root", ["/farm/resolved project", None])
+def test_gen_probes_remote_root_for_absolute_placeholders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, b_root: str | None,
+) -> None:
+    provider_cfg = ProviderConfig(
+        name="farm", transport=TransportConfig(kind="ssh", host="test", workdir="relative"),
+    )
+    config = _make_config(
+        tmp_path, simulator="fake", provider="farm", providers={"farm": provider_cfg},
+        builds={"default": BuildConfig(compile_opts=["+ROOT={abs:root}"])},
+    )
+    plan = _make_plan(provider="farm", jobs=[_make_job(opts=["+RUN={abs:build_dir}"])])
+    provider = get_provider(config)
+    probes = []
+
+    def probe(argv: list[str], *, cwd: str, check: bool) -> tuple[int, str, str]:
+        probes.append((argv[-1], cwd, check))
+        return (0, f"{b_root}\n", "") if b_root else (1, "", "unavailable")
+
+    monkeypatch.setattr(provider.transport, "exec_capture", probe)
+    monkeypatch.setattr(provider.transport, "exists", lambda _: False)
+    if b_root is None:
+        with pytest.raises(ConfigError, match="B project root") as caught:
+            gen(config=config, plan=plan, files=_make_files(), provider=provider)
+        assert caught.value.code == "CFG_INVALID"
+        assert "solouvm gen" in caught.value.hint
+    else:
+        gen(config=config, plan=plan, files=_make_files(), provider=provider)
+        run_dir = tmp_path / ".solouvm/runs" / plan.run_id
+        mk = (run_dir / "run.mk").read_text()
+        assert f"'+ROOT={b_root}'" in mk
+        assert f"'+RUN={b_root}/.solouvm/build/default/fake/{plan.builds['default']}'" in mk
+        assert "verify-b-root/default" in mk
+        assert read_plan(run_dir / "plan.json").jobs[0].opts == ["+RUN={abs:build_dir}"]
+    assert probes == [("relative", "/", False)]
 
 
 @pytest.mark.parametrize(

@@ -29,6 +29,7 @@ from solouvm.gen import (
     write_generated_project_files,
 )
 from solouvm.gen.filelist import FILELIST_ARTIFACTS
+from solouvm.gen.makefile import backend_for_version_probe, generation_absolute_root
 from solouvm.gen.pkg import PkgFileList, check_external_packages, package_files
 from solouvm.history import (
     capture_env,
@@ -237,15 +238,17 @@ def _preview_gen(
     check_plan_packages(config, plan)
     plan.packages = list(config.packages)
     plan.provider = provider.name
+    used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
+    b_root = generation_absolute_root(config, backend, plan, used_modes, provider)
+    probe_backend = backend_for_version_probe(backend, b_root)
     eff_sim_version: str | None = None
-    if backend.family == "fake":
+    if backend.family == "fake" and probe_backend is backend:
         eff_sim_version = "FAKE-SIM 1.0"
     elif type(provider.transport) is LocalTransport:
-        eff_sim_version = detect_sim_version(backend, provider, root)
+        eff_sim_version = detect_sim_version(probe_backend, provider, root)
     else:
         eff_sim_version = f"unverified:{plan.run_id}"
 
-    used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
     bk = compute_build_keys(
         config=config,
         files=files,
@@ -262,8 +265,10 @@ def _preview_gen(
     build_keys = dict(bk.keys)
     if rebuild:
         build_keys = _apply_rebuild_salt(build_keys, run_id=plan.run_id, modes=used_modes)
-    if isinstance(files, PkgFileList):
-        build_keys = _pkg_build_keys(config, provider, plan, build_keys, _b_root(config, provider))
+    if b_root is not None or isinstance(files, PkgFileList):
+        if b_root is None:
+            b_root = _b_root(config, provider)
+        build_keys = _pkg_build_keys(config, provider, plan, build_keys, b_root)
     plan.builds = build_keys
 
     manifest = [
@@ -436,17 +441,22 @@ def gen(
             plan.provider = eff_provider.name
         _stage_bin_scripts(root, solouvm_version)
 
+        used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
+        b_root = generation_absolute_root(config, backend, plan, used_modes, eff_provider)
+        probe_backend = backend_for_version_probe(backend, b_root)
         eff_sim_version = sim_version
-        if eff_sim_version is None and backend.family == "fake" and not backend.setup and not eff_provider.setup:
+        if (
+            eff_sim_version is None and probe_backend is backend and backend.family == "fake"
+            and not backend.setup and not eff_provider.setup
+        ):
             eff_sim_version = "FAKE-SIM 1.0"
         elif eff_sim_version is None:
-            eff_sim_version = detect_sim_version(backend, eff_provider, root)
+            eff_sim_version = detect_sim_version(probe_backend, eff_provider, root)
         key_sim_version = eff_sim_version
         if key_sim_version is None and type(eff_provider.transport) is not LocalTransport:
             key_sim_version = f"unverified:{plan.run_id}"
 
         packages = package_snapshot(config)
-        used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
         bk = compute_build_keys(
             config=config,
             files=files,
@@ -463,9 +473,9 @@ def gen(
         build_keys = dict(bk.keys)
         if rebuild:
             build_keys = _apply_rebuild_salt(build_keys, run_id=plan.run_id, modes=used_modes)
-        b_root = None
-        if isinstance(files, PkgFileList):
-            b_root = _b_root(config, eff_provider)
+        if b_root is not None or isinstance(files, PkgFileList):
+            if b_root is None:
+                b_root = _b_root(config, eff_provider)
             build_keys = _pkg_build_keys(config, eff_provider, plan, build_keys, b_root)
         plan.builds = build_keys
 

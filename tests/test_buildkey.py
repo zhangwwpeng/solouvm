@@ -109,17 +109,21 @@ def test_buildkey_format_and_determinism(tmp_path: Path) -> None:
 
 def test_buildkey_option_placeholders_are_independent_of_root_and_run(tmp_path: Path) -> None:
     backend = get_backend("vcs")
-    keys = []
+    keys = {"{root}": [], "{abs:root}": []}
     for dirname, run_id in (("project", "run-1"), ("project with space", "run-2")):
         root = tmp_path / dirname
-        cfg = _make_config(root, builds={"default": BuildConfig(
-            compile_opts=["-CFLAGS", '-I"{root}/my headers"'],
-            run_opts=[f"+DIR={{job_dir}}/{run_id}"],
-        )})
-        keys.append(compute_build_key(
-            config=cfg, files=_make_files(root), backend=backend, mode="default", run_id=run_id,
-        ))
-    assert keys[0] == keys[1]
+        files = _make_files(root)
+        for placeholder, use_keys in keys.items():
+            cfg = _make_config(root, builds={"default": BuildConfig(
+                compile_opts=["-CFLAGS", f'-I"{placeholder}/my headers"'],
+                run_opts=[f"+DIR={{job_dir}}/{run_id}"],
+            )})
+            use_keys.append(compute_build_key(
+                config=cfg, files=files, backend=backend, mode="default", run_id=run_id,
+            ))
+    assert keys["{root}"][0] == keys["{root}"][1]
+    assert keys["{abs:root}"][0] == keys["{abs:root}"][1]
+    assert keys["{root}"][0] != keys["{abs:root}"][0]
 
 
 def test_buildkey_changes_with_metadata_and_compile_inputs(tmp_path: Path) -> None:

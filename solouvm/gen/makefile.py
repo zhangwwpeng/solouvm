@@ -5,11 +5,22 @@ from __future__ import annotations
 import posixpath
 import re
 import shlex
+from collections.abc import Iterable
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from solouvm.backends import TEMPLATE_PLACEHOLDER_RE, with_absolute_fields
 from solouvm.errors import ConfigError
 from solouvm.gen.pkg import external_packages, package_files, package_options
-from solouvm.gen.placeholders import build_placeholders, expand_options
+from solouvm.gen.placeholders import (
+    RUN_FIELDS,
+    build_placeholders,
+    expand_absolute,
+    expand_options,
+    has_absolute_options,
+    probe_absolute_root,
+    require_absolute_root,
+)
 from solouvm.gen.shell import check_no_newlines, make_escape, sh_quote
 from solouvm.units import parse_duration
 
@@ -18,6 +29,7 @@ if TYPE_CHECKING:
     from solouvm.collect.files import FileList
     from solouvm.config.schema import Config
     from solouvm.model import Job, Plan
+    from solouvm.providers.base import Provider
 
 __all__ = [
     "PLACEHOLDERS",
@@ -27,32 +39,13 @@ __all__ = [
     "render_run_mk",
 ]
 
-PLACEHOLDERS = frozenset(
-    {
-        "root",
-        "filelist",
-        "filelist_rtl",
-        "filelist_tb",
-        "filelist_top",
-        "top",
-        "build_dir",
-        "simv",
-        "simv_name",
-        "ntb_opts",
-        "seed",
-        "job_dir",
-        "job_id",
-        "case",
-        "uvm_test",
-        "fake_top",
-        "check_dir",
-    }
-)
+PLACEHOLDERS = with_absolute_fields(RUN_FIELDS | {"fake_top", "check_dir"})
 
-# Avoid matching shell ${VAR} / ${VAR:-default}; only match {identifier} placeholders.
-_PLACEHOLDER_RE = re.compile(r"(?<!\$)\{(\w+)\}")
 _BAD_TARGET_RE = re.compile(r"[\s:#=$]")
 _SHELL_OPS = frozenset({"&&", "||", ";", "|"})
+_ATTEMPT_MARKER = "\0"
+_VERSION_TOKEN_RE = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\$)\{abs:root\}""")
+_ABS_ROOT_RE = re.compile(r"(?<!\$)\{abs:root\}")
 
 
 class _ShellOperator(str):
@@ -92,11 +85,16 @@ def _fmt_seconds(seconds: float) -> str:
     return f"{seconds:g}"
 
 
-def expand_template(template: str, values: dict[str, str], *, where: str) -> str:
+def expand_template(
+    template: str, values: dict[str, str], *, where: str,
+    b_root: str | None = None, run_dir: str = ".",
+) -> str:
     """Expand ``{name}`` placeholders in ``template`` against ``values``."""
 
     def repl(match: re.Match[str]) -> str:
         name = match.group(1)
+        if name.startswith("abs:"):
+            return expand_absolute(name, values, b_root=b_root, run_dir=run_dir, where=where)
         if name not in values:
             raise ConfigError(
                 f"unknown placeholder '{{{name}}}' in {where}",
@@ -104,20 +102,23 @@ def expand_template(template: str, values: dict[str, str], *, where: str) -> str
             )
         return values[name]
 
-    return _PLACEHOLDER_RE.sub(repl, template)
+    return TEMPLATE_PLACEHOLDER_RE.sub(repl, template)
 
 
-def _expand_tokens(template: str, values: dict[str, str], *, where: str) -> list[str]:
+def _expand_tokens(
+    template: str, values: dict[str, str], *, where: str,
+    b_root: str | None = None, run_dir: str = ".",
+) -> list[str]:
     expanded = []
     try:
         for token in shlex.split(template):
             if token in _SHELL_OPS:
                 expanded.append(_ShellOperator(token))
                 continue
-            value = expand_template(token, values, where=where)
+            value = expand_template(token, values, where=where, b_root=b_root, run_dir=run_dir)
             if token == "{ntb_opts}":
                 expanded.extend(shlex.split(value))
-            elif value or not _PLACEHOLDER_RE.fullmatch(token):
+            elif value or not TEMPLATE_PLACEHOLDER_RE.fullmatch(token):
                 expanded.append(value)
     except ValueError as exc:
         raise ConfigError(
@@ -125,6 +126,68 @@ def _expand_tokens(template: str, values: dict[str, str], *, where: str) -> list
             code="CFG_INVALID",
         ) from None
     return expanded
+
+
+def has_absolute_template(template: str | None) -> bool:
+    return bool(template and any(
+        name.startswith("abs:") for name in TEMPLATE_PLACEHOLDER_RE.findall(template)
+    ))
+
+
+def run_uses_absolute_paths(
+    config: Config, backend: Backend, plan: Plan, modes: Iterable[str],
+) -> bool:
+    for mode in modes:
+        build = config.builds[mode]
+        if (
+            has_absolute_template(backend.build)
+            or (build.coverage and has_absolute_template(backend.cov_build))
+            or has_absolute_options(build.compile_opts)
+        ):
+            return True
+    for job in plan.jobs:
+        build = config.builds[job.build]
+        if (
+            has_absolute_template(backend.run)
+            or ("{seed}" not in backend.run and has_absolute_template(backend.seed))
+            or has_absolute_template(backend.wave)
+            or (build.coverage and has_absolute_template(backend.cov_run))
+            or any(has_absolute_options(opts) for opts in (
+                config.run.opts, build.run_opts, job.opts,
+            ))
+        ):
+            return True
+    return False
+
+
+def generation_absolute_root(
+    config: Config, backend: Backend, plan: Plan, modes: Iterable[str], provider: Provider,
+) -> str | None:
+    if has_absolute_template(backend.version) or run_uses_absolute_paths(
+        config, backend, plan, modes,
+    ):
+        return probe_absolute_root(config, provider, where="generation")
+    return None
+
+
+def backend_for_version_probe(backend: Backend, b_root: str | None) -> Backend:
+    version = backend.version
+    if not version or not has_absolute_template(version):
+        return backend
+    root = require_absolute_root(b_root, where=f"backend {backend.name!r} version")
+    check_no_newlines(root, field="B project root")
+
+    def substitute(match: re.Match[str]) -> str:
+        token = match[0]
+        if token[0] == "'":
+            value = root.replace("'", "'\\''")
+        elif token[0] == '"':
+            value = re.sub(r'([\\$`"])', r"\\\1", root)
+        else:
+            value = sh_quote(root)
+        return _ABS_ROOT_RE.sub(lambda _: value, token)
+
+    return replace(backend, version=_VERSION_TOKEN_RE.sub(substitute, version))
 
 
 def _is_subslice(needle: list[str], haystack: list[str]) -> bool:
@@ -201,13 +264,17 @@ def _render_build_recipe(
         config=config,
         backend=backend,
     )
-    cmd_tokens = _expand_tokens(backend.build, ctx, where=f"backend {backend.name!r} build")
+    cmd_tokens = _expand_tokens(
+        backend.build, ctx, where=f"backend {backend.name!r} build",
+        b_root=b_root, run_dir=rel_build_dir,
+    )
     if build_cfg.coverage and backend.cov_build:
         cmd_tokens.extend(
             _expand_tokens(
                 backend.cov_build,
                 ctx,
                 where=f"backend {backend.name!r} cov_build",
+                b_root=b_root, run_dir=rel_build_dir,
             )
         )
     cmd_tokens.extend(pkg_options)
@@ -215,6 +282,7 @@ def _render_build_recipe(
         expand_options(
             build_cfg.compile_opts, ctx,
             where=f"simulator {backend.name!r}.builds.{mode}.compile_opts",
+            b_root=b_root, run_dir=rel_build_dir,
         )
     )
     if not cmd_tokens:
@@ -287,9 +355,11 @@ def _render_job_recipe(
     backend: Backend,
     provider_setup: str,
     lsf_mode: bool = False,
+    b_root: str | None = None,
 ) -> list[str]:
     build_cfg = config.builds[job.build]
     try_dir = f"{job.dir}/try1"
+    absolute_run_dir = f"{job.dir}/try{_ATTEMPT_MARKER}" if b_root is not None else try_dir
     ctx = _job_placeholders(
         job=job,
         rel_build_dir=rel_build_dir,
@@ -298,9 +368,15 @@ def _render_job_recipe(
         backend=backend,
     )
 
-    cmd_tokens = _expand_tokens(backend.run, ctx, where=f"backend {backend.name!r} run")
+    cmd_tokens = _expand_tokens(
+        backend.run, ctx, where=f"backend {backend.name!r} run",
+        b_root=b_root, run_dir=absolute_run_dir,
+    )
     if "{seed}" not in backend.run and backend.seed:
-        cmd_tokens.extend(_expand_tokens(backend.seed, ctx, where=f"backend {backend.name!r} seed"))
+        cmd_tokens.extend(_expand_tokens(
+            backend.seed, ctx, where=f"backend {backend.name!r} seed",
+            b_root=b_root, run_dir=absolute_run_dir,
+        ))
     if job.uvm_test and "{uvm_test}" not in backend.run:
         cmd_tokens.append(f"+UVM_TESTNAME={job.uvm_test}")
     cmd_tokens.append(f"+SOLOUVM_SEED={job.seed}")
@@ -319,7 +395,10 @@ def _render_job_recipe(
         job_opts=job.opts,
     )
     cmd_tokens.extend(
-        expand_options(run_opts, ctx, where=f"job {job.job_id!r}.opts (case {job.case!r})")
+        expand_options(
+            run_opts, ctx, where=f"job {job.job_id!r}.opts (case {job.case!r})",
+            b_root=b_root, run_dir=absolute_run_dir,
+        )
     )
     if build_cfg.coverage and backend.cov_run:
         cmd_tokens.extend(
@@ -327,11 +406,15 @@ def _render_job_recipe(
                 backend.cov_run,
                 ctx,
                 where=f"backend {backend.name!r} cov_run",
+                b_root=b_root, run_dir=absolute_run_dir,
             )
         )
 
     wave_tokens = (
-        _expand_tokens(backend.wave, ctx, where=f"backend {backend.name!r} wave")
+        _expand_tokens(
+            backend.wave, ctx, where=f"backend {backend.name!r} wave",
+            b_root=b_root, run_dir=absolute_run_dir,
+        )
         if backend.wave
         else []
     )
@@ -345,13 +428,16 @@ def _render_job_recipe(
         field=f"job {job.job_id!r} cmd",
         append_args=bool(wave_tokens or default_script_tokens),
     )
-    escaped_cmd = [make_escape(tok, field=f"job {job.job_id!r} cmd") for tok in cmd_tokens]
+    def escape_attempt_token(token: str, *, field: str) -> str:
+        return make_escape(token, field=field).replace(_ATTEMPT_MARKER, "$(TRY)")
+
+    escaped_cmd = [escape_attempt_token(tok, field=f"job {job.job_id!r} cmd") for tok in cmd_tokens]
     if wave_tokens:
         escaped_wave = " ".join(
-            make_escape(tok, field=f"backend {backend.name!r} wave") for tok in wave_tokens
+            escape_attempt_token(tok, field=f"backend {backend.name!r} wave") for tok in wave_tokens
         ).replace(",", "$(COMMA)")
         escaped_default = " ".join(
-            make_escape(tok, field=f"backend {backend.name!r} run")
+            escape_attempt_token(tok, field=f"backend {backend.name!r} run")
             for tok in default_script_tokens
         ).replace(",", "$(COMMA)")
         escaped_cmd.append(f"$(if $(filter 1,$(WAVE)),{escaped_wave},{escaped_default})")
@@ -441,8 +527,6 @@ def render_run_mk(
     """Render the self-contained per-run ``run.mk`` deterministically (N-11)."""
     files = package_files(config, files)
     external_paths = tuple(path for _, path in external_packages(files))
-    if config.pkgs is not None and b_root is None:
-        raise ConfigError("unified package generation requires the canonical B project root")
     check_no_newlines(version, field="version")
     check_no_newlines(plan.run_id, field="plan.run_id")
     check_no_newlines(config.top, field="top")
@@ -462,9 +546,17 @@ def render_run_mk(
                 code="CFG_INVALID",
             )
 
-    provider_cfg = config.providers.get(plan.provider) or config.providers.get(
-        config.effective_provider
-    )
+    plan_provider_cfg = config.providers.get(plan.provider)
+    provider_cfg = plan_provider_cfg or config.providers.get(config.effective_provider)
+    if b_root is None and run_uses_absolute_paths(config, backend, plan, modes):
+        if (plan_provider_cfg and plan_provider_cfg.transport.kind == "local") or (
+            plan_provider_cfg is None and plan.provider == "local"
+        ):
+            b_root = str(config.root.resolve())
+        else:
+            b_root = require_absolute_root(b_root, where="run.mk")
+    if config.pkgs is not None and b_root is None:
+        raise ConfigError("unified package generation requires the canonical B project root")
     from solouvm.backends import combine_setup
     from solouvm.paths import build_path
 
@@ -562,6 +654,7 @@ def render_run_mk(
                 backend=backend,
                 provider_setup=provider_setup,
                 lsf_mode=lsf_mode,
+                b_root=b_root,
             )
         )
         lines.append("")
