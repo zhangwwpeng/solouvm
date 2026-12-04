@@ -319,10 +319,7 @@ def test_live_xezim(tmp_path: Path) -> None:
         simulator="xezim",
         host=UBUNTU_HOST,
         setup=f'export PATH="$HOME/.local/bin:$PATH" && export XEZIM_UVM_DIR="{UVM_DIR}"',
-        builds={
-            "default": {"compile_opts": ["--uvm"], "run_opts": ["--uvm"]},
-            "cov": {"coverage": True, "compile_opts": ["--uvm"], "run_opts": ["--uvm"]},
-        },
+        builds={"cov": {"coverage": True}},
         use_uvm=True,
         check_wave_query=False,
     )
