@@ -131,6 +131,9 @@ solouvm [全局参数] <命令> [命令参数]
 | 参数 | 说明 |
 |------|------|
 | `KEY` | 只看某个键，如 `solouvm config regress.jobs` |
+| `--placeholders` | 按字段列出可用占位符。可在项目目录之外运行，与 `KEY` 互斥。 |
+
+`solouvm config --placeholders --json` 在 `data.placeholders` 下返回 `command_templates`、`option_lists`、`package_options` 和 `special` 四组，每组将字段名映射到占位符字符串列表。清单始终完整。
 
 ### `solouvm files`
 

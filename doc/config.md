@@ -223,6 +223,8 @@ CFG = {
 
 ### 2.7 `simulators`
 
+运行 `solouvm config --placeholders` 查看命令模板、参数列表、包选项和特殊占位符的字段清单。加 `--json` 可获取结构化清单。该命令可以在项目目录之外运行。
+
 每条记录声明唯一的 `name`（小写字母开头，其余可含小写字母、数字、`_`、`-`，最多 64 字符）、可选 `builtin`、`overrides`、`setup` 和 `provider`。`builtin` 可取 `vcs`、`xrun`、`questa`、`xezim`、`verilator` 或 `fake`，实例名与内置名相同时仍须显式指定 `builtin`。例如 `{"name": "vcs", "builtin": "xrun"}` 使用 Xrun 工具链。
 
 省略 `builtin` 时，`overrides` 必须提供 `build`、`run`、`simv`、`seed`、`wave`、`compile_only`。覆盖率和波形可另填 `cov_merge`、`cov_report`、`wave_export`。配置在加载时验证全部条目的命令、占位符和正则。

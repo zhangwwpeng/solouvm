@@ -11,9 +11,11 @@ from pathlib import Path
 import pytest
 
 from solouvm import pipeline, runtime, ui
+from solouvm.backends import _TEMPLATE_FIELDS
 from solouvm.cli import VERSION, main
 from solouvm.config import load_config
 from solouvm.errors import ConfigError
+from solouvm.gen.placeholders import BUILD_FIELDS, RUN_FIELDS
 from solouvm.init import init_project
 from solouvm.model import Job, Plan
 from solouvm.plan import write_plan
@@ -37,6 +39,71 @@ def test_version_text_and_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert payload["ok"] is True
     assert payload["command"] == "version"
     assert payload["data"] == {"version": VERSION}
+
+
+def test_config_placeholders_text(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["-c", str(tmp_path), "config", "--placeholders"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    for text in (
+        "Command templates", "Option lists", "Package options", "Special placeholders",
+        "overrides.compile_only", "{fake_top}", "overrides.wave_export", "{wave_file}",
+        "compile_opts", "run_opts", "run.opts", "case.opts", "{seed}",
+        "OPTIONS", "inline options", "{pkg_root}", "{pkg_commit:NAME}",
+        "{{", "}}", "${VAR}", "Unknown placeholders", "Custom names are unsupported",
+    ):
+        assert text in captured.out
+
+
+def test_config_placeholders_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["-c", str(tmp_path), "config", "--placeholders", "--limit", "1", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    build = [f"{{{name}}}" for name in sorted(BUILD_FIELDS)]
+    run = [f"{{{name}}}" for name in sorted(RUN_FIELDS)]
+    assert json.loads(captured.out) == {
+        "schema": 1, "command": "config", "ok": True, "truncated": None, "next": [],
+        "data": {
+            "placeholders": {
+                "command_templates": {
+                    f"overrides.{key}": [f"{{{name}}}" for name in sorted(fields)]
+                    for key, fields in _TEMPLATE_FIELDS.items()
+                },
+                "option_lists": {
+                    "compile_opts": build, "run_opts": run, "run.opts": run, "case.opts": run,
+                },
+                "package_options": {"OPTIONS": ["{pkg_root}"], "inline options": ["{pkg_root}"]},
+                "special": {
+                    "defines": ["{pkg_commit:NAME}"],
+                    "run.opts": ["{pkg_commit:NAME}"],
+                    "checks": ["{pkg_commit:NAME}"],
+                },
+            },
+        },
+    }
+
+
+def test_config_placeholders_rejects_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["-c", str(tmp_path), "config", "top", "--placeholders", "--json"]) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["command"] == "config"
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "CFG_INVALID"
+    assert "KEY and --placeholders" in payload["error"]["message"]
+
+
+def test_config_key_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    project = _make_project(tmp_path)
+    assert main(["-c", str(project), "config", "top", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["command"] == "config"
+    assert payload["ok"] is True
+    assert payload["data"] == {
+        "entries": [{"key": "top", "value": load_config(project).top, "source": "conf"}],
+        "total": 1,
+    }
 
 
 @pytest.mark.parametrize(

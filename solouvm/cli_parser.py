@@ -167,6 +167,10 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
 
     p = _add_sub(sub, "config", "config", handlers, common, "Show merged config and sources")
     p.add_argument("key", nargs="?", default=None, help="Optional dotted key path")
+    p.add_argument(
+        "--placeholders", action="store_true",
+        help="List supported placeholders by field (no project required, incompatible with KEY)",
+    )
 
     p = _add_sub(sub, "files", "files", handlers, common, "List collected compile files")
     p.add_argument("--incdirs", action="store_true", help="List include directories")

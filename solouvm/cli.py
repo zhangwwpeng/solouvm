@@ -54,7 +54,9 @@ from solouvm.ops import (
     DoctorCheck,
     format_doctor_check,
     format_doctor_summary,
+    format_placeholders,
     format_show_config,
+    get_placeholders,
     get_schema,
     run_doctor,
     show_config,
@@ -285,6 +287,15 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
 
 def _cmd_config(args: argparse.Namespace) -> int:
+    if args.placeholders:
+        if args.key is not None:
+            raise ConfigError("KEY and --placeholders cannot be used together", code="CFG_INVALID")
+        placeholders = get_placeholders()
+        if ui.is_json_mode():
+            output.emit_json("config", {"placeholders": placeholders})
+        else:
+            ui.raw(format_placeholders(placeholders))
+        return 0
     config, _ = _load_ctx(args)
     entries = show_config(config, key=args.key)
     shown, trunc = output.truncate_items(entries, _limit(args), more="solouvm config --limit 0")
@@ -1795,7 +1806,11 @@ def _main(argv: list[str] | None = None) -> int:
                 )
 
         hook_root: Path | None = None
-        if canon and canon not in {"init", "help", "update", "completion", "schema"}:
+        show_placeholder_reference = canon == "config" and args.placeholders
+        if (
+            canon and canon not in {"init", "help", "update", "completion", "schema"}
+            and not show_placeholder_reference
+        ):
             try:
                 args.project_config = _load_project(args)
             except ConfigError as exc:

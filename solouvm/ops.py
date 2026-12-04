@@ -15,7 +15,7 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from solouvm.backends import combine_setup
+from solouvm.backends import _TEMPLATE_FIELDS, combine_setup
 from solouvm.buildkey import strip_sv_comments
 from solouvm.collect.cases import (
     CaseSource,
@@ -24,7 +24,10 @@ from solouvm.collect.cases import (
 )
 from solouvm.collect.pkg import PkgResolution, resolve_pkgs
 from solouvm.config.load import expand_env, load_config
+from solouvm.config.schema import _PKG_COMMIT
 from solouvm.errors import ERROR_CODES, ConfigError, SolouvmError
+from solouvm.gen.pkg import _PKG_ROOT_OPTION
+from solouvm.gen.placeholders import BUILD_FIELDS, RUN_FIELDS
 from solouvm.gen.shell import sh_quote
 from solouvm.model import validate_records
 from solouvm.ui import _tag_prefix, wrap_prefixed
@@ -44,7 +47,9 @@ __all__ = [
     "format_doctor",
     "format_doctor_check",
     "format_doctor_summary",
+    "format_placeholders",
     "format_show_config",
+    "get_placeholders",
     "get_schema",
     "run_doctor",
     "show_config",
@@ -531,6 +536,50 @@ def format_show_config(entries: Sequence[dict[str, object]]) -> str:
         prefix = f"{e['key']!s:<{key_w}}  {lbl:<{src_w}}  "
         lines.extend(wrap_prefixed(prefix, repr(e["value"])))
     return "\n".join(lines)
+
+
+def get_placeholders() -> dict[str, dict[str, list[str]]]:
+    """Return the supported placeholder syntax by category and config field."""
+    build = [f"{{{name}}}" for name in sorted(BUILD_FIELDS)]
+    run = [f"{{{name}}}" for name in sorted(RUN_FIELDS)]
+    package_token = re.search(r"\\\{(\w+)\\\}", _PKG_ROOT_OPTION.pattern)
+    commit_token = re.search(r"\\\{(\w+):", _PKG_COMMIT.pattern)
+    assert package_token is not None and commit_token is not None
+    package = [f"{{{package_token[1]}}}"]
+    commit = [f"{{{commit_token[1]}:NAME}}"]
+    return {
+        "command_templates": {
+            f"overrides.{key}": [f"{{{name}}}" for name in sorted(fields)]
+            for key, fields in _TEMPLATE_FIELDS.items()
+        },
+        "option_lists": {"compile_opts": build, "run_opts": run, "run.opts": run, "case.opts": run},
+        "package_options": {"OPTIONS": package, "inline options": package},
+        "special": dict.fromkeys(("defines", "run.opts", "checks"), commit),
+    }
+
+
+def format_placeholders(groups: Mapping[str, Mapping[str, Sequence[str]]]) -> str:
+    """Render the same placeholder matrix used by machine-readable output."""
+    headings = {
+        "command_templates": "Command templates",
+        "option_lists": "Option lists",
+        "package_options": "Package options",
+        "special": "Special placeholders",
+    }
+    sections = []
+    for group, fields in groups.items():
+        lines = [headings[group]]
+        for field, values in fields.items():
+            lines.extend(wrap_prefixed(f"  {field} → ", " ".join(values)))
+        sections.append("\n".join(lines))
+    sections.append("\n".join([
+        "{{ and }} escape braces only in option lists. ${VAR} is preserved.",
+        "Unknown placeholders in command templates and option lists are errors.",
+        "Package options preserve other brace expressions. Custom names are unsupported.",
+        "For the package commit placeholder, use an active package name.",
+        "The value is its 12-character Git HEAD or absent when no clone is available.",
+    ]))
+    return "\n\n".join(sections)
 
 
 # ---------------------------------------------------------------- schema (Z-11)
