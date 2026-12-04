@@ -64,7 +64,7 @@ def test_override_returns_new_object():
     assert b.simv == "simv_debug"
     assert b.name == "vcs"
     assert BACKENDS["vcs"].simv == "simv"
-    assert b.build == BACKENDS["vcs"].build
+    assert b.build == get_backend("vcs").build
 
 
 def test_unknown_key():
@@ -169,7 +169,9 @@ def test_builtin_regexes_compile():
 def test_builtin_values():
     vcs, xrun, xezim, fake = BACKENDS["vcs"], BACKENDS["xrun"], BACKENDS["xezim"], BACKENDS["fake"]
     assert vcs.seed == "+ntb_random_seed={seed}"
-    assert "-ntb_opts uvm-1.2" in vcs.build
+    assert vcs.ntb_opts == "-ntb_opts uvm-1.2"
+    assert "{ntb_opts}" in vcs.build and "{ntb_opts}" in vcs.compile_only
+    assert all(backend.ntb_opts == "" for name, backend in BACKENDS.items() if name != "vcs")
     assert xrun.seed == "-svseed {seed}"
     assert "-uvm" in xrun.build
     assert xezim.build == "xezim --compile -uvm -s {top} -f {filelist}"

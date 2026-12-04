@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
 
@@ -31,6 +32,7 @@ class Backend:
     version: str | None
     builtin: str | None = None
     setup: str = ""
+    ntb_opts: str = ""
 
     @property
     def family(self) -> str:
@@ -102,6 +104,31 @@ def normalize_overrides(overrides: Mapping[str, object]) -> dict[str, object]:
     return {key: _normalize_value(key, value) for key, value in overrides.items()}
 
 
+_NTB_OPTS = re.compile(r"(?<!\$)\{ntb_opts\}")
+_BARE_PLACEHOLDER = re.compile(r"\{\w+\}")
+
+
+def _bind_build_ntb_opts(template: str, ntb_opts: str, *, field: str) -> str:
+    """Bind the backend's option words before build keys fingerprint the command."""
+    if not _NTB_OPTS.search(template):
+        return template
+    try:
+        tokens = shlex.split(template)
+        option_tokens = shlex.split(ntb_opts)
+    except ValueError as exc:
+        raise ConfigError(f"sim.{field}: {exc}") from None
+    bound = []
+    for token in tokens:
+        if token == "{ntb_opts}":
+            bound.extend(option_tokens)
+        else:
+            bound.append(_NTB_OPTS.sub(lambda _: ntb_opts, token))
+    return " ".join(
+        token if _BARE_PLACEHOLDER.fullmatch(token) else shlex.quote(token)
+        for token in bound
+    )
+
+
 def resolve_backend(
     name: str,
     builtins: Mapping[str, Backend],
@@ -110,13 +137,18 @@ def resolve_backend(
     """Return the built-in backend ``name`` with ``overrides`` applied, or a custom backend."""
     values = normalize_overrides(overrides or {})
     if name in builtins:
-        # replace 复制一份再改字段，内置表保持不变
-        return replace(builtins[name], **values) if values else builtins[name]
-    missing = [key for key in REQUIRED_FIELDS if key not in values]
-    if missing:
-        raise ConfigError(
-            f"unknown simulator {name!r}: sim is missing required key(s): {', '.join(missing)}",
-            hint=f"built-in simulators: {', '.join(sorted(builtins))}; "
-            "a custom simulator must define all of: " + ", ".join(REQUIRED_FIELDS),
-        )
-    return Backend(name=name, **{**_DEFAULTS, **values})  # type: ignore[arg-type]
+        backend = replace(builtins[name], **values) if values else builtins[name]
+    else:
+        missing = [key for key in REQUIRED_FIELDS if key not in values]
+        if missing:
+            raise ConfigError(
+                f"unknown simulator {name!r}: sim is missing required key(s): {', '.join(missing)}",
+                hint=f"built-in simulators: {', '.join(sorted(builtins))}; "
+                "a custom simulator must define all of: " + ", ".join(REQUIRED_FIELDS),
+            )
+        backend = Backend(name=name, **{**_DEFAULTS, **values})  # type: ignore[arg-type]
+    build = _bind_build_ntb_opts(backend.build, backend.ntb_opts, field="build")
+    cov_build = _bind_build_ntb_opts(backend.cov_build, backend.ntb_opts, field="cov_build")
+    if build != backend.build or cov_build != backend.cov_build:
+        backend = replace(backend, build=build, cov_build=cov_build)
+    return backend

@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 BUILD_FIELDS = frozenset(
     {"root", "filelist", "filelist_rtl", "filelist_tb", "filelist_top",
-     "top", "build_dir", "simv", "simv_name"}
+     "top", "build_dir", "simv", "simv_name", "ntb_opts"}
 )
 RUN_FIELDS = BUILD_FIELDS | {"seed", "job_dir", "job_id", "case", "uvm_test"}
 
@@ -90,4 +90,5 @@ def build_placeholders(
         "build_dir": relpath(rel_build_dir, run_dir),
         "simv": relpath(f"{rel_build_dir}/{backend.simv}", run_dir),
         "simv_name": backend.simv,
+        "ntb_opts": backend.ntb_opts,
     }

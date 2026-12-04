@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import stat
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -10,7 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from solouvm.backends import resolve_sim_profile, get_backend
+from solouvm.backends import get_backend, resolve_sim_profile
+from solouvm.buildkey import compute_build_keys
+from solouvm.check.faketop import expand_compile_only_cmd
 from solouvm.collect.files import FileEntry, FileList
 from solouvm.config.schema import (
     BuildConfig,
@@ -37,6 +40,7 @@ from solouvm.gen import (
     write_filelists,
     write_generated_project_files,
 )
+from solouvm.gen.makefile import _expand_tokens
 from solouvm.judge.facts import read_facts
 from solouvm.judge.scan import scan
 from solouvm.model import Case, Checks, Expect, Job, Plan, Suite
@@ -95,6 +99,66 @@ def _make_files() -> FileList:
         ],
         libs={"rtl": [], "tb": [], "top": []},
     )
+
+
+@pytest.mark.parametrize(("override", "expected"), [
+    ({}, ["-ntb_opts", "uvm-1.2"]),
+    ({"ntb_opts": ""}, []),
+    ({"ntb_opts": "-ntb_opts uvm-1.1d"}, ["-ntb_opts", "uvm-1.1d"]),
+    ({"ntb_opts": '-ntb_opts "custom version"'}, ["-ntb_opts", "custom version"]),
+])
+def test_vcs_ntb_opts_in_compile_commands(tmp_path: Path, override: dict, expected: list[str]) -> None:
+    config = _make_config(tmp_path)
+    backend = get_backend("vcs", override)
+    plan = _make_plan()
+    recipe = render_run_mk(
+        plan=plan, config=config, files=_make_files(), build_keys=plan.builds,
+        backend=backend, version="0.1.0",
+    )
+    build = next(line for line in recipe.splitlines() if line.lstrip().startswith("-- vcs "))
+    assert shlex.split(build) == [
+        "--", "vcs", "-full64", "-sverilog", *expected, "-timescale=1ns/1ps",
+        "-kdb", "-debug_access+all", "-f", "filelist.f", "-top", "tb_top", "-o", "simv",
+    ]
+    check, primary_bin = expand_compile_only_cmd(backend, config)
+    assert primary_bin == "vcs"
+    assert check == [
+        "vcs", "-full64", "-sverilog", *expected, "-f", "filelist.tb.f", "fake_top.sv",
+        "-top", "solouvm_fake_top", "-o", "./simv",
+    ]
+
+
+def test_command_template_skips_only_standalone_empty_placeholders() -> None:
+    tokens = _expand_tokens(
+        "tool {uvm_test} --test={uvm_test} '' {ntb_opts} end",
+        {"uvm_test": "", "ntb_opts": ""},
+        where="test",
+    )
+    assert tokens == ["tool", "--test=", "", "end"]
+
+
+def test_vcs_ntb_opts_build_key_tracks_effective_words(tmp_path: Path) -> None:
+    config = _make_config(tmp_path)
+    files = _make_files()
+    for filename in files.files:
+        path = tmp_path / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("// source\n", encoding="utf-8")
+
+    def key(overrides: dict) -> str:
+        return compute_build_keys(
+            config=config, files=files, backend=get_backend("vcs", overrides),
+            modes=["default"], run_id="test", save_cache=False,
+        ).keys["default"]
+
+    legacy_build = (
+        "vcs -full64 -sverilog -ntb_opts uvm-1.2 -timescale=1ns/1ps"
+        " -kdb -debug_access+all -f {filelist} -top {top} -o {simv}"
+    )
+    default = key({})
+    assert default == key({"build": legacy_build})
+    assert default == key({"ntb_opts": '  -ntb_opts  "uvm-1.2" '})
+    assert len({default, key({"ntb_opts": ""}), key({"ntb_opts": "-ntb_opts uvm-1.1d"})}) == 3
 
 
 def _make_job(

@@ -6,7 +6,6 @@ import contextlib
 import os
 import posixpath
 import re
-import shlex
 import subprocess
 import time
 from collections.abc import Sequence
@@ -26,7 +25,7 @@ from solouvm.check.slang import (
 )
 from solouvm.errors import ConfigError, InfraError
 from solouvm.gen.filelist import write_filelist_readme, write_filelists
-from solouvm.gen.makefile import expand_template
+from solouvm.gen.makefile import _ShellOperator, _expand_tokens
 from solouvm.gen.pkg import (
     PkgFileList,
     check_external_packages,
@@ -65,8 +64,6 @@ HIER_REF_HINT = (
 )
 
 _PACKAGE_RE = re.compile(r"^\s*package\s+(?:automatic\s+|static\s+)?(\w+)\s*;", re.MULTILINE)
-_SHELL_OPS = frozenset({"&&", "||", ";", "|"})
-
 _VERILATOR_DIAG_RE = re.compile(
     r"^%(?P<severity>Error|Warning)(?:-[A-Z0-9_]+)?:\s*"
     r"(?P<file>[^:\s]+):(?P<line>\d+):(?:(?P<col>\d+):)?\s*(?P<message>.+?)\s*$"
@@ -253,20 +250,9 @@ def expand_compile_only_cmd(
         rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
     )
     ctx.update(check_dir=".", fake_top="fake_top.sv", filelist="check.f")
-    try:
-        raw_tokens = shlex.split(template)
-    except ValueError as exc:
-        raise ConfigError(
-            f"backend {backend.name!r} compile_only: invalid command syntax: {exc}",
-            code="CFG_INVALID",
-        ) from None
-    expanded = [
-        check_no_newlines(
-            expand_template(tok, ctx, where=f"backend {backend.name!r} compile_only"),
-            field="compile_only",
-        )
-        for tok in raw_tokens
-    ]
+    expanded = _expand_tokens(template, ctx, where=f"backend {backend.name!r} compile_only")
+    for token in expanded:
+        check_no_newlines(token, field="compile_only")
     if not expanded:
         raise ConfigError(
             f"backend {backend.name!r} compile_only expanded to empty command",
@@ -274,14 +260,15 @@ def expand_compile_only_cmd(
         )
     primary_bin = expanded[0]
     end = next(
-        (index for index, token in enumerate(raw_tokens) if token in _SHELL_OPS), len(expanded)
+        (index for index, token in enumerate(expanded) if isinstance(token, _ShellOperator)),
+        len(expanded),
     )
     if end < len(expanded):
         shell_parts = [sh_quote(tok, field="compile_only") for tok in expanded[:end]]
         shell_parts.extend(sh_quote(tok, field="compile_opts") for tok in extra_opts or ())
         shell_parts.extend(
-            tok if raw in _SHELL_OPS else sh_quote(tok, field="compile_only")
-            for raw, tok in zip(raw_tokens[end:], expanded[end:], strict=True)
+            tok if isinstance(tok, _ShellOperator) else sh_quote(tok, field="compile_only")
+            for tok in expanded[end:]
         )
         return ["bash", "-c", " ".join(shell_parts)], primary_bin
     expanded.extend(extra_opts or ())

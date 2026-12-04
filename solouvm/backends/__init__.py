@@ -36,7 +36,7 @@ BACKENDS: dict[str, Backend] = {
 EXTRA_SIM_KEYS: frozenset[str] = frozenset({"cov_merge", "cov_report", "wave_export"})
 SIMULATOR_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _REGEX_LIST_FIELDS = ("error_regex", "license_regex")
-_BUILD_FIELDS = set("root filelist filelist_rtl filelist_tb filelist_top top build_dir simv simv_name".split())
+_BUILD_FIELDS = set("root filelist filelist_rtl filelist_tb filelist_top top build_dir simv simv_name ntb_opts".split())
 _RUN_FIELDS = _BUILD_FIELDS | {"seed", "job_dir", "job_id", "case", "uvm_test"}
 _TEMPLATE_FIELDS = {
     "build": _BUILD_FIELDS,
@@ -88,6 +88,7 @@ def resolve_sim_backend(name: str, sim: Mapping[str, object] | None = None) -> B
         if (
             isinstance(value, list)
             and key not in _REGEX_LIST_FIELDS
+            and key != "ntb_opts"
             and all(isinstance(v, str) for v in value)
         ):
             overrides[key] = shlex.join(value)

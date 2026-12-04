@@ -347,6 +347,22 @@ def test_simulator_entry_validation(project: Path, entries, default, error: str)
     assert error in raises("CFG_INVALID", load_config, project).message
 
 
+@pytest.mark.parametrize(("overrides", "error"), [
+    ({"ntb_opts": ""}, None),
+    ({"ntb_opts": "-ntb_opts uvm-1.1d"}, None),
+    ({"ntb_opts": ["-ntb_opts", "uvm-1.1d"]}, "sim.ntb_opts must be a string"),
+    ({"ntb_opts": 1}, "sim.ntb_opts must be a string"),
+    ({"ntb_opt": ""}, "overrides.ntb_opt: unknown key"),
+])
+def test_vcs_ntb_opts_override(project: Path, overrides: dict, error: str | None) -> None:
+    conf(project, 'CFG = {"top": "t", "simulators": '
+                  f'[{{"name": "vcs", "builtin": "vcs", "overrides": {overrides!r}}}]}}\n')
+    if error is not None:
+        assert error in raises("CFG_INVALID", load_config, project).message
+    else:
+        assert load_config(project).profile.backend.ntb_opts == overrides["ntb_opts"]
+
+
 def test_simulator_local_merge_and_default(project: Path) -> None:
     conf(project, 'CFG = {"top": "t", "default_simulator": "vcs", "simulators": '
                   '[{"name": "vcs", "builtin": "xrun", "overrides": {"simv": "site.out", "wave": ""}}]}\n')

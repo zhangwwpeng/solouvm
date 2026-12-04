@@ -38,6 +38,7 @@ PLACEHOLDERS = frozenset(
         "build_dir",
         "simv",
         "simv_name",
+        "ntb_opts",
         "seed",
         "job_dir",
         "job_id",
@@ -107,17 +108,23 @@ def expand_template(template: str, values: dict[str, str], *, where: str) -> str
 
 
 def _expand_tokens(template: str, values: dict[str, str], *, where: str) -> list[str]:
+    expanded = []
     try:
-        raw_tokens = shlex.split(template)
+        for token in shlex.split(template):
+            if token in _SHELL_OPS:
+                expanded.append(_ShellOperator(token))
+                continue
+            value = expand_template(token, values, where=where)
+            if token == "{ntb_opts}":
+                expanded.extend(shlex.split(value))
+            elif value or not _PLACEHOLDER_RE.fullmatch(token):
+                expanded.append(value)
     except ValueError as exc:
         raise ConfigError(
             f"{where}: invalid command syntax {template!r}: {exc}",
             code="CFG_INVALID",
         ) from None
-    return [
-        _ShellOperator(tok) if tok in _SHELL_OPS else expand_template(tok, values, where=where)
-        for tok in raw_tokens
-    ]
+    return expanded
 
 
 def _is_subslice(needle: list[str], haystack: list[str]) -> bool:

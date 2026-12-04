@@ -246,19 +246,22 @@ CFG = {
 
 | 键 | 说明 | 示例（VCS 内置值） |
 |----|------|--------------------|
-| `build` | 编译命令 | `vcs -full64 -sverilog -ntb_opts uvm-1.2 -timescale=1ns/1ps -f {filelist} -top {top} -o {simv}` |
+| `build` | 编译命令 | `vcs -full64 -sverilog {ntb_opts} -timescale=1ns/1ps -f {filelist} -top {top} -o {simv}` |
 | `run` | 运行命令 | `{simv}` |
 | `simv` | 编译产物文件名 | `simv` |
 | `seed` | 种子参数 | `+ntb_random_seed={seed}` |
 | `wave` | `WAVE=1` 时追加的运行参数 | `+fsdb+all=on` |
 | `cov_build` / `cov_run` | 覆盖率编译、运行参数 | `-cm line+cond+fsm+tgl+branch` / `-cm line+cond+fsm+tgl+branch -cm_dir {job_dir}/cov.vdb` |
 | `compile_only` | fast compile 中只编译 tb 组的命令 | 见 [fast-compile.md](fast-compile.md) |
+| `ntb_opts` | 内置 VCS 编译与 fake-top 命令使用的选项字符串 | `-ntb_opts uvm-1.2` |
 | `error_regex` | 仿真器自身错误模式 | `^Error-\[`、`^Fatal:`、`Offending '` |
 | `license_regex` | license 失败模式，作为 `checks.env_fail_regex` 的默认值 | `Failed to obtain license` |
 | `time_regex` | 从结束打印中取仿真结束时间，第 1 个分组为时间值（J-21） | 见 verdict.md §4.4 |
 | `version` | 获取仿真器版本的命令，写入 `env.json` | `vcs -ID` |
 
 命令可以写成字符串（按 shell 规则拆分）或列表（原样使用）。上表中的选项是初始值；不确定：各工具版本的确切选项需逐一核对（S-10）。
+
+项目自行编译 UVM 源码时，可用 `{"name": "vcs", "builtin": "vcs", "overrides": {"ntb_opts": ""}}` 关闭内置 UVM 选项。也可将 `ntb_opts` 设为 `"-ntb_opts uvm-1.1d"`。命令模板中独立的 `{ntb_opts}` 按 shell 规则拆成参数，空字符串省略整个占位符。
 
 路径占位符相对于该命令运行目录。编译命令在 `.solouvm/build/<mode>/<sim>/<key>/` 中运行，job 命令在本次尝试目录中运行（N-05）。
 
@@ -271,6 +274,7 @@ CFG = {
 | `{build_dir}` | 本次使用的编译目录 `.solouvm/build/<mode>/<sim>/<key>` |
 | `{simv}` | `{build_dir}/{sim.simv}` |
 | `{simv_name}` | 仿真产物文件名 |
+| `{ntb_opts}` | 后端的 `ntb_opts` 字符串 |
 | `{seed}` | 本 job 的种子 |
 | `{job_dir}` | 本 job 本次尝试的运行目录 |
 | `{job_id}` / `{case}` / `{uvm_test}` | 本 job 的标识 |
@@ -282,7 +286,7 @@ CFG = {
 
 | 字段 | 可用占位符 |
 |---|---|
-| `overrides.build`、`overrides.cov_build`、`builds.<mode>.compile_opts` | `{root}`、`{filelist}`、`{filelist_rtl}`、`{filelist_tb}`、`{filelist_top}`、`{top}`、`{build_dir}`、`{simv}`、`{simv_name}` |
+| `overrides.build`、`overrides.cov_build`、`builds.<mode>.compile_opts` | `{root}`、`{filelist}`、`{filelist_rtl}`、`{filelist_tb}`、`{filelist_top}`、`{top}`、`{build_dir}`、`{simv}`、`{simv_name}`、`{ntb_opts}` |
 | `overrides.run`、`overrides.seed`、`overrides.wave`、`overrides.cov_run`、`builds.<mode>.run_opts`、`run.opts`、`Case.opts` | 全部编译占位符，加上 `{seed}`、`{job_dir}`、`{job_id}`、`{case}`、`{uvm_test}` |
 | `overrides.compile_only` | 全部编译占位符，加上 `{fake_top}`、`{check_dir}` |
 
