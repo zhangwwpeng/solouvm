@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 
 from solouvm.errors import ConfigError
 from solouvm.gen.pkg import external_packages, package_files, package_options
-from solouvm.gen.shell import check_no_newlines, make_escape, relpath, sh_quote
+from solouvm.gen.placeholders import build_placeholders, expand_options
+from solouvm.gen.shell import check_no_newlines, make_escape, sh_quote
 from solouvm.units import parse_duration
 
 if TYPE_CHECKING:
@@ -52,15 +53,21 @@ _BAD_TARGET_RE = re.compile(r"[\s:#=$]")
 _SHELL_OPS = frozenset({"&&", "||", ";", "|"})
 
 
+class _ShellOperator(str):
+    pass
+
+
 def _wrap_shell_tokens(
     tokens: list[str],
     *,
     field: str,
     append_args: bool = False,
 ) -> list[str]:
-    if not any(tok in _SHELL_OPS for tok in tokens):
+    if not any(isinstance(tok, _ShellOperator) for tok in tokens):
         return tokens
-    shell_parts = [tok if tok in _SHELL_OPS else sh_quote(tok, field=field) for tok in tokens]
+    shell_parts = [
+        tok if isinstance(tok, _ShellOperator) else sh_quote(tok, field=field) for tok in tokens
+    ]
     script = " ".join(shell_parts)
     if append_args:
         return ["bash", "-c", f'{script} "$@"', "_"]
@@ -106,7 +113,10 @@ def _expand_tokens(template: str, values: dict[str, str], *, where: str) -> list
             f"{where}: invalid command syntax {template!r}: {exc}",
             code="CFG_INVALID",
         ) from None
-    return [expand_template(tok, values, where=where) for tok in raw_tokens]
+    return [
+        _ShellOperator(tok) if tok in _SHELL_OPS else expand_template(tok, values, where=where)
+        for tok in raw_tokens
+    ]
 
 
 def _is_subslice(needle: list[str], haystack: list[str]) -> bool:
@@ -136,26 +146,6 @@ def _lsf_quote_cmd(inner: str) -> str:
     return "'" + inner.replace("'", "'\\''") + "'"
 
 
-def _build_placeholders(
-    *,
-    rel_build_dir: str,
-    run_dir: str,
-    config: Config,
-    backend: Backend,
-) -> dict[str, str]:
-    return {
-        "root": relpath(".", run_dir),
-        "filelist": relpath(f"{rel_build_dir}/filelist.f", run_dir),
-        "filelist_rtl": relpath(f"{rel_build_dir}/filelist.rtl.f", run_dir),
-        "filelist_tb": relpath(f"{rel_build_dir}/filelist.tb.f", run_dir),
-        "filelist_top": relpath(f"{rel_build_dir}/filelist.top.f", run_dir),
-        "top": config.top,
-        "build_dir": relpath(rel_build_dir, run_dir),
-        "simv": relpath(f"{rel_build_dir}/{backend.simv}", run_dir),
-        "simv_name": backend.simv,
-    }
-
-
 def _job_placeholders(
     *,
     job: Job,
@@ -164,7 +154,7 @@ def _job_placeholders(
     config: Config,
     backend: Backend,
 ) -> dict[str, str]:
-    values = _build_placeholders(
+    values = build_placeholders(
         rel_build_dir=rel_build_dir,
         run_dir=try_dir,
         config=config,
@@ -173,7 +163,7 @@ def _job_placeholders(
     values.update(
         {
             "seed": str(job.seed),
-            "job_dir": relpath(try_dir, try_dir),
+            "job_dir": ".",
             "job_id": job.job_id,
             "case": job.case,
             "uvm_test": job.uvm_test or "",
@@ -197,7 +187,7 @@ def _render_build_recipe(
     external_paths: tuple[str, ...] = (),
 ) -> list[str]:
     build_cfg = config.builds[mode]
-    ctx = _build_placeholders(
+    ctx = build_placeholders(
         rel_build_dir=rel_build_dir,
         run_dir=rel_build_dir,
         config=config,
@@ -212,7 +202,13 @@ def _render_build_recipe(
                 where=f"backend {backend.name!r} cov_build",
             )
         )
-    cmd_tokens.extend([*pkg_options, *build_cfg.compile_opts])
+    cmd_tokens.extend(pkg_options)
+    cmd_tokens.extend(
+        expand_options(
+            build_cfg.compile_opts, ctx,
+            where=f"simulator {backend.name!r}.builds.{mode}.compile_opts",
+        )
+    )
     if not cmd_tokens:
         raise ConfigError(f"build command for mode {mode!r} is empty", code="CFG_INVALID")
     cmd_tokens = _wrap_shell_tokens(cmd_tokens, field=f"build[{mode!r}] cmd", append_args=False)
@@ -309,12 +305,13 @@ def _render_job_recipe(
             continue
         cmd_tokens.append(f"+{param_key}={param_val}")
 
+    run_opts = _merge_run_opts(
+        build_opts=build_cfg.run_opts,
+        global_opts=config.run.opts,
+        job_opts=job.opts,
+    )
     cmd_tokens.extend(
-        _merge_run_opts(
-            build_opts=list(build_cfg.run_opts),
-            global_opts=list(config.run.opts),
-            job_opts=list(job.opts),
-        )
+        expand_options(run_opts, ctx, where=f"job {job.job_id!r}.opts (case {job.case!r})")
     )
     if build_cfg.coverage and backend.cov_run:
         cmd_tokens.extend(
@@ -484,10 +481,9 @@ def render_run_mk(
         "SUBMIT  ?=",
         "TRY     ?= 1",
         "WAVE    ?= 0",
+        "COMMA   := ,",
+        "",
     ]
-    if "," in (backend.wave or "") or "," in backend.run:
-        lines.append("COMMA   := ,")
-    lines.append("")
 
     build_dirs: dict[str, str] = {}
     for mode in modes:

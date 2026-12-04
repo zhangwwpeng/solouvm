@@ -591,6 +591,7 @@ def test_extract_tb_packages_and_faketop_pass_and_e05_hint(tmp_path: Path) -> No
             )
         },
     )
+    cfg.builds["default"].compile_opts = ["+ROOT={root}/tb pkg", "+FILES={filelist}", "{{top}}"]
     backend = cfg.profile.backend
     res, rc = run_check(
         config=cfg,
@@ -613,6 +614,9 @@ def test_extract_tb_packages_and_faketop_pass_and_e05_hint(tmp_path: Path) -> No
         "fake_top.sv",
         "-top",
         "solouvm_fake_top",
+        "+ROOT=../../../tb pkg",
+        "+FILES=filelist.f",
+        "{top}",
     ]
     assert (proj / ".solouvm" / "check" / "vcs" / "check_faketop.log").is_file()
 
@@ -735,6 +739,7 @@ def test_incremental_rtl_propagation_fallback_and_state_update(
     stub_bin = tmp_path / "bin"
     stub_slang = _write_exec(stub_bin / "slang", "#!/usr/bin/env bash\necho '[]'\nexit 0\n")
     vlogan_flag = tmp_path / "vlogan_fail.flag"
+    vlogan_args = tmp_path / "vlogan_args.txt"
     _write_exec(
         stub_bin / "vlogan",
         "#!/usr/bin/env bash\n"
@@ -742,6 +747,7 @@ def test_incremental_rtl_propagation_fallback_and_state_update(
         "  echo '../../../rtl/pkg_a.sv:1:1: error: syntax error'\n"
         "  exit 1\n"
         "fi\n"
+        f'printf "%s\\n" "$@" > "{vlogan_args}"\n'
         "exit 0\n",
     )
     monkeypatch.setenv("PATH", f"{stub_bin}:/usr/bin:/bin")
@@ -751,6 +757,7 @@ def test_incremental_rtl_propagation_fallback_and_state_update(
         simulator="vcs",
         check=CheckConfig(slang=str(stub_slang), faketop=False),
     )
+    cfg.builds["default"].compile_opts = ["+ROOT={root}/rtl cfg", "+FILES={filelist_rtl}"]
     backend: Backend = get_backend("vcs")
     prov = _local_provider(proj)
 
@@ -760,6 +767,10 @@ def test_incremental_rtl_propagation_fallback_and_state_update(
     )
     assert rc1 == 0
     assert res1.layers == ["slang", "incremental"]
+    assert vlogan_args.read_text().splitlines() == [
+        "-full64", "-sverilog", "+ROOT=../../../rtl cfg", "+FILES=filelist.rtl.inc.f",
+        "-f", "filelist.rtl.inc.f",
+    ]
     assert res1.incremental_files == [
         "rtl/pkg_a.sv",
         "rtl/pkg_b.sv",

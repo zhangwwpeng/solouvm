@@ -775,6 +775,41 @@ def test_expand_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "NOPE" in err.message
 
 
+@pytest.mark.parametrize(
+    ("body", "field", "name"),
+    [
+        ('CFG["builds"] = {"default": {"compile_opts": ["{job_dir}"]}}',
+         "builds.default.compile_opts[0]", "job_dir"),
+        ('CFG["simulators"][0]["builds"] = {"debug": {"run_opts": ["-f", "{fiel}"]}}',
+         "builds.debug.run_opts[1]", "fiel"),
+        ('CFG["run"] = {"opts": ["{roto}"]}', "run.opts[0]", "roto"),
+    ],
+)
+def test_load_rejects_bad_option_placeholders(
+    project: Path, capsys: pytest.CaptureFixture[str], body: str, field: str, name: str,
+) -> None:
+    config_file = conf(project, f"{MINIMAL}{body}\n")
+    error = raises("CFG_INVALID", load_config, project, materialize=False)
+    assert error.file == str(config_file)
+    assert "(fake)" in error.message
+    assert field in error.message
+    assert error.hint == f"use '{{{{{name}}}}}' for a literal brace"
+    assert main(["--json", "-c", str(project), "validate"]) == 2
+    issue, = json.loads(capsys.readouterr().out)["data"]["issues"]
+    assert issue["code"] == "CFG_INVALID"
+    assert issue["hint"] == error.hint
+
+
+def test_option_placeholders_coexist_with_package_commit(project: Path) -> None:
+    conf(project, MINIMAL + """
+CFG["pkgs"] = {"vip": {"git": "example/vip"}}
+CFG["use"] = [use("vip")]
+CFG["run"] = {"opts": ["+REV={pkg_commit:vip},+P={root}", "{{pkg_commit:literal}}"]}
+""")
+    cfg = load_config(project, materialize=False).for_simulator("fake")
+    assert cfg.run.opts == ["+REV=absent,+P={root}", "{{pkg_commit:literal}}"]
+
+
 def test_b_side_fields_not_expanded(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROJ_DATA", "/a/data")
     conf(

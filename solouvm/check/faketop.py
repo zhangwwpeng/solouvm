@@ -32,8 +32,9 @@ from solouvm.gen.pkg import (
     package_files,
     package_options,
 )
+from solouvm.gen.placeholders import build_placeholders, expand_options
 from solouvm.gen.scripts import render_run_job
-from solouvm.gen.shell import check_no_newlines, relpath, sh_quote
+from solouvm.gen.shell import check_no_newlines, sh_quote
 from solouvm.judge.facts import FactsError, parse_facts
 from solouvm.packages import package_sync_files
 from solouvm.paths import check_path
@@ -246,19 +247,10 @@ def expand_compile_only_cmd(
             code="CFG_INVALID",
         )
     check_rel = check_path(config.active_simulator)
-    ctx = {
-        "root": relpath(".", check_rel),
-        "check_dir": ".",
-        "fake_top": "fake_top.sv",
-        "filelist_tb": "filelist.tb.f",
-        "filelist": "check.f",
-        "filelist_rtl": "filelist.rtl.f",
-        "filelist_top": "filelist.top.f",
-        "top": config.top,
-        "build_dir": ".",
-        "simv": backend.simv,
-        "simv_name": backend.simv,
-    }
+    ctx = build_placeholders(
+        rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
+    )
+    ctx.update(check_dir=".", fake_top="fake_top.sv", filelist="check.f")
     try:
         raw_tokens = shlex.split(template)
     except ValueError as exc:
@@ -279,15 +271,18 @@ def expand_compile_only_cmd(
             code="CFG_INVALID",
         )
     primary_bin = expanded[0]
-    if extra_opts:
-        end = next((index for index, token in enumerate(expanded) if token in _SHELL_OPS),
-                   len(expanded))
-        expanded[end:end] = extra_opts
-    if any(tok in _SHELL_OPS for tok in expanded):
-        shell_parts = [
-            tok if tok in _SHELL_OPS else sh_quote(tok, field="compile_only") for tok in expanded
-        ]
+    end = next(
+        (index for index, token in enumerate(raw_tokens) if token in _SHELL_OPS), len(expanded)
+    )
+    if end < len(expanded):
+        shell_parts = [sh_quote(tok, field="compile_only") for tok in expanded[:end]]
+        shell_parts.extend(sh_quote(tok, field="compile_opts") for tok in extra_opts or ())
+        shell_parts.extend(
+            tok if raw in _SHELL_OPS else sh_quote(tok, field="compile_only")
+            for raw, tok in zip(raw_tokens[end:], expanded[end:], strict=True)
+        )
         return ["bash", "-c", " ".join(shell_parts)], primary_bin
+    expanded.extend(extra_opts or ())
     return expanded, primary_bin
 
 
@@ -605,10 +600,15 @@ def run_faketop(
         write_tb_filelist(config, files)
     script_files = ensure_check_scripts(root, backend)
     default_build = config.builds.get("default")
-    extra_opts = (
-        [*package_options(files), *(default_build.compile_opts if default_build else [])]
-        if isinstance(files, PkgFileList) else []
+    ctx = build_placeholders(
+        rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
     )
+    extra_opts = [*package_options(files)]
+    if default_build:
+        extra_opts.extend(expand_options(
+            default_build.compile_opts, ctx,
+            where=f"simulator {backend.name!r}.builds.default.compile_opts",
+        ))
     cmd_tokens, primary_bin = expand_compile_only_cmd(backend, config, extra_opts=extra_opts)
 
     push_files = sorted(

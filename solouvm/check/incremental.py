@@ -37,6 +37,7 @@ from solouvm.gen.pkg import (
     package_files,
     package_options,
 )
+from solouvm.gen.placeholders import build_placeholders, expand_options
 from solouvm.gen.shell import check_no_newlines
 from solouvm.packages import package_sync_files
 from solouvm.paths import check_path
@@ -753,7 +754,17 @@ def run_incremental_rtl(
     )
     script_files = ensure_check_scripts(root, backend)
     default_build = config.builds.get("default")
-    extra_opts = [*package_options(files), *(default_build.compile_opts if default_build else [])]
+    check_rel = dotf_path.parent.relative_to(root).as_posix()
+    ctx = build_placeholders(
+        rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
+    )
+    ctx.update(filelist=dotf_path.name, filelist_rtl=dotf_path.name)
+    extra_opts = [*package_options(files)]
+    if default_build:
+        extra_opts.extend(expand_options(
+            default_build.compile_opts, ctx,
+            where=f"simulator {backend.name!r}.builds.default.compile_opts",
+        ))
     if backend.family == "vcs":
         cmd_tokens = ["vlogan", "-full64", "-sverilog", *extra_opts, "-f", "filelist.rtl.inc.f"]
     else:
@@ -785,12 +796,12 @@ def run_incremental_rtl(
         cmd_tokens=cmd_tokens,
         log_name="check_rtl_inc.log",
         push_files=push_files,
-        check_rel=dotf_path.parent.relative_to(root).as_posix(),
+        check_rel=check_rel,
         sim_setup=backend.setup,
     )
 
     diagnostics = parse_simulator_diagnostics(
-        log_text, root=root, backend=backend, check_rel=dotf_path.parent.relative_to(root).as_posix()
+        log_text, root=root, backend=backend, check_rel=check_rel
     )
     error_count = sum(1 for d in diagnostics if d.severity == "error")
 

@@ -39,7 +39,8 @@ from solouvm.gen import (
 )
 from solouvm.judge.facts import read_facts
 from solouvm.judge.scan import scan
-from solouvm.model import Checks, Expect, Job, Plan
+from solouvm.model import Case, Checks, Expect, Job, Plan, Suite
+from solouvm.plan import build_plan, read_plan, write_plan
 
 TZ = timezone(timedelta(hours=8))
 
@@ -447,6 +448,95 @@ def test_render_run_mk_avoids_duplicating_already_merged_opts(tmp_path: Path) ->
     assert run_line.count("+B") == 1
     assert run_line.count("+G") == 1
     assert run_line.count("+C") == 1
+
+
+@pytest.mark.parametrize("launcher", ["make", "lsf"])
+def test_option_placeholders_survive_plan_and_make(tmp_path: Path, launcher: str) -> None:
+    root = tmp_path / "with space"
+    root.mkdir()
+    (root / "record.sh").write_text('printf "%s\\n" "$@" > argv.txt\n', encoding="utf-8")
+    backend = get_backend("fake", {
+        "build": "bash {root}/record.sh",
+        "run": "true && bash {root}/record.sh",
+    })
+    build_raw = [
+        "+ROOT={root}", "+DIR={build_dir}", "+LISTS={filelist},{filelist_rtl},"
+        "{filelist_tb},{filelist_top}", "+TOP={top}", "+SIM={simv}/{simv_name}",
+    ]
+    mode_args = ["+BUILD={build_dir}"]
+    global_args = ["+JOB={job_dir}", "+ROOT={root}"]
+    suite_args = ["+ID={job_id}"]
+    case_args = [
+        "+CASE={case}:{seed}:{uvm_test}",
+        "+LITERAL={{root}} {1,2} {pkg_commit:vip} {}",
+        "+ENV=${VAR:-{root}} $ORIGIN $(ROOT)",
+        '+TEXT={case} says "it\'s $5"',
+        "$(printf surprise)",
+        "&&",
+    ]
+    provider = ProviderConfig(name="local")
+    provider.launcher.kind = launcher
+    cfg = _make_config(
+        root, simulator="fake", providers={"local": provider},
+        builds={"default": BuildConfig(compile_opts=build_raw, run_opts=mode_args)},
+        run=RunConfig(opts=global_args),
+    )
+    plan = build_plan(
+        cases=Suite(name="suite", opts=suite_args, cases=[
+            Case(name="burst", seeds=[7], opts=case_args),
+        ]).expand(),
+        config=cfg, run_id="args-test", builds={"default": "3c9e1f2a1234"},
+    )
+    plan_path = root / "plan.json"
+    write_plan(plan_path, plan)
+    plan = read_plan(plan_path)
+    assert plan.jobs[0].opts == [*global_args, *mode_args, *suite_args, *case_args]
+    write_generated_project_files(config=cfg, plan=plan, files=_make_files(), backend=backend)
+
+    submit = ["SUBMIT=bash -c"] if launcher == "lsf" else []
+    result = subprocess.run(
+        ["make", "-f", ".solouvm/runs/args-test/run.mk", "regress", "TRY=2", "WAVE=1", *submit],
+        cwd=root, capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    build = root / ".solouvm/build/default/fake/3c9e1f2a1234"
+    assert (build / "argv.txt").read_text().splitlines() == [
+        "+ROOT=../../../../..", "+DIR=.",
+        "+LISTS=filelist.f,filelist.rtl.f,filelist.tb.f,filelist.top.f",
+        "+TOP=tb_top", "+SIM=fake_sim.sh/fake_sim.sh",
+    ]
+    attempt = root / ".solouvm/runs/args-test/burst__7/try2"
+    argv = (attempt / "argv.txt").read_text().splitlines()
+    assert argv[4:-2] == [
+        "+JOB=.", "+ROOT=../../../../..", "+BUILD=../../../../build/default/fake/3c9e1f2a1234",
+        "+ID=burst__7", "+CASE=burst:7:axi_smoke_test",
+        "+LITERAL={root} {1,2} {pkg_commit:vip} {}",
+        "+ENV=${VAR:-{root}} $ORIGIN $(ROOT)",
+        '+TEXT=burst says "it\'s $5"',
+        "$(printf surprise)", "&&", "+fake_wave",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("compile_opts", "case_opts", "field", "name"),
+    [
+        (["{job_dir}"], [], "builds.default.compile_opts[0]", "job_dir"),
+        ([], ["+A", "{roto}"], "job 'burst__4417'.opts (case 'burst')[1]", "roto"),
+    ],
+)
+def test_render_run_mk_rejects_invalid_option_placeholders(
+    tmp_path: Path, compile_opts: list[str], case_opts: list[str], field: str, name: str,
+) -> None:
+    cfg = _make_config(tmp_path, builds={"default": BuildConfig(compile_opts=compile_opts)})
+    plan = _make_plan(jobs=[_make_job(opts=case_opts)])
+    with pytest.raises(ConfigError) as caught:
+        render_run_mk(
+            plan=plan, config=cfg, files=_make_files(),
+            build_keys=plan.builds, backend=get_backend("vcs"),
+        )
+    assert caught.value.code == "CFG_INVALID"
+    assert field in caught.value.message
+    assert f"use '{{{{{name}}}}}' for a literal brace" == caught.value.hint
 
 
 def test_render_run_mk_rejects_unknown_placeholder_but_allows_b_env_var(tmp_path: Path) -> None:

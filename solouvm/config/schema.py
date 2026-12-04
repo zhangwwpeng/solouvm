@@ -454,6 +454,7 @@ class PackageConfig:
 
 SIMULATOR_SETTINGS = ("top", "defines", "incdirs", "builds", "run", "checks")
 _PKG_COMMIT = re.compile(r"\{pkg_commit:([^{}]*)\}")
+_OPTION_PKG_COMMIT = re.compile(r"\{\{|\}\}|" + _PKG_COMMIT.pattern)
 
 
 @dataclass
@@ -469,22 +470,26 @@ class SimulatorSettings:
     def resolve_commits(self, lookup: Callable[[str], str], *, path: str) -> dict[str, object]:
         commits: dict[str, str] = {}
 
-        def expand(value: str | None, field_name: str) -> str | None:
+        def expand(
+            value: str | None, field_name: str, pattern: re.Pattern[str] = _PKG_COMMIT,
+        ) -> str | None:
             if value is None:
                 return None
 
             def substitute(match: re.Match[str]) -> str:
                 name = match[1]
+                if name is None:
+                    return match[0]
                 if name not in self.packages:
                     raise ConfigError(f"{path}.{field_name}: unknown package {name!r} in pkg_commit")
                 if name not in commits:
                     commits[name] = lookup(name)
                 return commits[name]
 
-            return _PKG_COMMIT.sub(substitute, value)
+            return pattern.sub(substitute, value)
 
         defines = list(dict.fromkeys(expand(item, "defines") for item in self.defines))
-        opts = [expand(item, "run.opts") for item in self.run.opts]
+        opts = [expand(item, "run.opts", _OPTION_PKG_COMMIT) for item in self.run.opts]
         regexes = {
             name: tuple(expand(item, f"checks.{name}") for item in values)
             for name in ("fail_regex", "pass_regex", "env_fail_regex")

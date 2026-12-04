@@ -11,6 +11,7 @@ import shlex
 import sys
 import traceback
 from collections.abc import Callable
+from dataclasses import replace
 from difflib import get_close_matches
 from pathlib import Path
 
@@ -588,7 +589,8 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
                     name=pkg.name, git=pkg.git, ref=pkg.ref,
                     path=None if pkg.git else str(pkg.root), subdir=subdir,
                 )
-        view_settings.resolve_commits(lambda _: "absent", path=path)
+        changes = view_settings.resolve_commits(lambda _: "absent", path=path)
+        _validate_option_placeholders(replace(view_settings, **changes), path=path)
         settings[profile.name] = view_settings
     if not simulators:
         raise ConfigError("simulators: at least one simulator entry is required")
@@ -632,6 +634,16 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
 
 def _build_modes(raw: dict) -> dict[str, BuildConfig]:
     return {name: BuildConfig(**deep_merge(BUILD_DEFAULTS, value)) for name, value in raw.items()}
+
+
+def _validate_option_placeholders(settings: SimulatorSettings, *, path: str) -> None:
+    from solouvm.gen.placeholders import BUILD_FIELDS, RUN_FIELDS, validate_options
+
+    for mode, build in settings.builds.items():
+        build_path = f"{path}.builds.{mode}"
+        validate_options(build.compile_opts, BUILD_FIELDS, where=f"{build_path}.compile_opts")
+        validate_options(build.run_opts, RUN_FIELDS, where=f"{build_path}.run_opts")
+    validate_options(settings.run.opts, RUN_FIELDS, where=f"{path}.run.opts")
 
 
 def _build_simulator_settings(

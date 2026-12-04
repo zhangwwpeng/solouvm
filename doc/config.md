@@ -266,12 +266,27 @@ CFG = {
 | `{top}` | `CFG["top"]` |
 | `{build_dir}` | 本次使用的编译目录 `.solouvm/build/<mode>/<sim>/<key>` |
 | `{simv}` | `{build_dir}/{sim.simv}` |
+| `{simv_name}` | 仿真产物文件名 |
 | `{seed}` | 本 job 的种子 |
 | `{job_dir}` | 本 job 本次尝试的运行目录 |
 | `{job_id}` / `{case}` / `{uvm_test}` | 本 job 的标识 |
 | `{fake_top}` / `{check_dir}` | 仅 `compile_only` 使用：fake_top 文件与 check 目录 |
 
 未知占位符直接报错，不原样保留。
+
+下表按字段列出可用的占位符。
+
+| 字段 | 可用占位符 |
+|---|---|
+| `overrides.build`、`overrides.cov_build`、`builds.<mode>.compile_opts` | `{root}`、`{filelist}`、`{filelist_rtl}`、`{filelist_tb}`、`{filelist_top}`、`{top}`、`{build_dir}`、`{simv}`、`{simv_name}` |
+| `overrides.run`、`overrides.seed`、`overrides.wave`、`overrides.cov_run`、`builds.<mode>.run_opts`、`run.opts`、`Case.opts` | 全部编译占位符，加上 `{seed}`、`{job_dir}`、`{job_id}`、`{case}`、`{uvm_test}` |
+| `overrides.compile_only` | 全部编译占位符，加上 `{fake_top}`、`{check_dir}` |
+
+四个参数列表中的每个元素是一个 argv。生成 `run.mk` 时只替换元素里的占位符，元素内的空格和引号原样保留，无需为 shell 再包一层引号。例如 `compile_opts = ["-f", "{root}/cfg/build options.f"]`，或 `Case(name="smoke", opts=["+TRACE={job_dir}/trace log.txt", "+SEED={seed}"])`。`Suite.opts` 随用例参数一起展开。运行时以本次尝试目录为基准，`{job_dir}` 为 `.`。快速编译以 `.solouvm/check/<sim>/` 为基准，`{build_dir}` 为 `.`。增量 RTL 编译中的 `{filelist}` 和 `{filelist_rtl}` 指向 `filelist.rtl.inc.f`，其他分组清单由生成该分组的流程提供。
+
+参数列表用 `{{` 和 `}}` 输出字面的花括号。例如旧参数中的字面 `{root}` 或 Tcl 的 `{all}` 要改写为 `{{root}}` 或 `{{all}}`。未知名字和超出字段范围的占位符会报 `CFG_INVALID`。`{1,2}` 等非标识符内容以及 `${VAR}` 保持字面形式。`Case.params`、包的 `OPTIONS`、`run.env`、`Case.env` 和 `job.pre`、`job.post`、`setup` 沿用各自的规则。
+
+编译键记录原始 `compile_opts`。通过 `{root}` 等占位符引用清单外文件时，该文件内容不会仅凭参数引用被追踪。应将文件纳入受跟踪的输入，或在修改后显式重编。若升级前已用相同的原始参数编译过，而其中的裸花括号在升级后开始展开，首次使用时显式重编，以免复用旧产物。
 
 ### 2.8 `providers`
 
@@ -340,7 +355,9 @@ push 按显式清单进行（H-08、H-09）：
 | 类别 | 字段 | 处理 |
 |------|------|------|
 | 只在 A 上使用 | `providers` 中的主机、远端目录、`ssh_opts`；`check` 的各项（`check.where=local` 时）；`system_doc`、`doc`、`triage` 中的路径 | 加载时在 A 上展开；可写 `${VAR:-默认值}`；未设置且无默认值时报错 |
-| 写进生成物、在 B 上使用 | `incdirs`、`defines`、`builds.*`、`run.opts`、`run.env`、`simulators` 中的命令、`job.pre` / `job.post`、`setup` | 由 B 上的 shell 或仿真器展开环境变量 |
+| 写进生成物、在 B 上使用 | `incdirs`、`defines`、`builds.<mode>.incdirs`、`builds.<mode>.defines` | 传给 B 上的工具，具体解释由该工具决定 |
+| B 端环境和 shell 片段 | `run.env`、`Case.env`、`job.pre` / `job.post`、`setup` | 环境值由运行器展开 `$VAR` / `${VAR}`，shell 片段按 shell 规则执行 |
+| 作为仿真器 argv 传递 | `compile_opts`、`run_opts`、`run.opts`、`Case.opts` 及后端命令模板中的普通参数 | 生成器逐元素做 shell 引号保护，并将 `$` 写成 `$$` 交给 Make。B 端 shell 收到的是字面值，由仿真器自身或显式 `bash -c` 决定是否再展开 |
 
 包声明的 `git`、`ref`、`path`、`dir` 和 `dotf` 在 A 端展开环境变量。`b_path` 写成 B 端的字面绝对路径。清单 `FILES`、清单 `INCDIRS` 和导入 `.f` 的路径均使用包内相对路径。
 
@@ -512,7 +529,7 @@ CASES = [
 | `name` | str | 必填 | 全局唯一；只允许字母、数字、`_`、`-`、`.`，且不得包含 `__` | T-02, N-12 |
 | `uvm_test` | str \| None | `CFG["uvm_test"]` | 生成 `+UVM_TESTNAME` | |
 | `params` | dict | `{}` | 运行期 plusarg：`{"N": 32}` → `+N=32`；`True` → `+FLAG`；`False` → 不输出 | T-03 |
-| `opts` | list[str] | `[]` | 原样追加的运行参数 | |
+| `opts` | list[str] | `[]` | 逐项追加的运行参数，支持 §2.7 的运行占位符 | |
 | `env` | dict[str, str] | `{}` | 本 case 的环境变量 | X-07 |
 | `build` | str | `"default"` | 使用哪套编译配置 | T-04 |
 | `seeds` | list \| str \| None | `None` | 覆盖 `regress.seeds`，写法相同 | T-07 |
