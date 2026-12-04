@@ -53,6 +53,59 @@ def test_validate_initialized_project_clean(tmp_path: Path) -> None:
     assert report.format_text().endswith("0 errors, 0 warnings")
 
 
+@pytest.mark.parametrize(
+    ("case_expr", "option_index"),
+    [
+        ('Case(name="smoke", opts=["{roto}"])', 0),
+        ('Suite(name="suite", opts=["{roto}"], cases=[Case(name="smoke")])', 0),
+        (
+            'Suite(name="suite", opts=["{seed}"], cases=[Case(name="smoke", opts=["{roto}"])])',
+            1,
+        ),
+    ],
+)
+def test_validate_reports_invalid_case_opts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], case_expr: str, option_index: int,
+) -> None:
+    root = _minimal_project(tmp_path / "proj")
+    _write(root / "case.py", f"from solouvm import Case, Suite\nCASE = {case_expr}\n")
+
+    assert main(["-c", str(root), "--json", "validate"]) == 2
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert not data["valid"]
+    [issue] = data["issues"]
+    assert issue["severity"] == "error"
+    assert issue["code"] == "CFG_INVALID"
+    assert issue["file"] == "case.py"
+    assert f"case 'smoke'.opts[{option_index}]" in issue["message"]
+    assert "unknown or out-of-scope placeholder {roto}" in issue["message"]
+    assert issue["hint"] == "use '{{roto}}' for a literal brace"
+
+
+def test_validate_accepts_supported_case_opts(tmp_path: Path) -> None:
+    root = _minimal_project(tmp_path / "proj")
+    _write(root / "solouvm.conf.py", """
+        CFG = {
+            "top": "tb_top",
+            "simulators": [{"name": "fake", "builtin": "fake"}],
+            "pkgs": {"project": {"path": "."}},
+            "use": [use("project")],
+            "run": {"opts": ["+REV={pkg_commit:project}"]},
+        }
+    """)
+    _write(root / "case.py", """
+        from solouvm import Case, Suite
+
+        CASE = Suite(
+            name="suite",
+            opts=["+PATH={abs:job_dir}/trace.log", "+SEED={seed}"],
+            cases=[Case(name="smoke", opts=["{{roto}}", "${VAR:-{roto}}", "{{pkg_commit:project}}"])],
+        )
+    """)
+
+    assert validate_project(root).ok
+
+
 def test_validate_and_doctor_missing_nondefault_package(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:

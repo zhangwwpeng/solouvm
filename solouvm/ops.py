@@ -27,7 +27,7 @@ from solouvm.config.load import expand_env, load_config
 from solouvm.config.schema import _PKG_COMMIT
 from solouvm.errors import ERROR_CODES, ConfigError, SolouvmError
 from solouvm.gen.pkg import _PKG_ROOT_OPTION
-from solouvm.gen.placeholders import BUILD_FIELDS, RUN_FIELDS
+from solouvm.gen.placeholders import BUILD_FIELDS, RUN_FIELDS, validate_options
 from solouvm.gen.shell import sh_quote
 from solouvm.model import validate_records
 from solouvm.ui import _tag_prefix, wrap_prefixed
@@ -342,6 +342,18 @@ def _validate_project_cases(config: Config, issues: list[ValidationIssue]) -> Va
     for cs in _collect_cases_resilient(config, issues):
         rel = _rel_display(root, cs.file)
         case = cs.case
+        try:
+            validate_options(case.opts, RUN_FIELDS, where=f"case {case.name!r}.opts")
+        except ConfigError as exc:
+            issues.append(ValidationIssue(
+                file=rel,
+                line=cs.line,
+                severity="error",
+                message=exc.message,
+                code=exc.code,
+                hint=exc.hint,
+            ))
+
         try:
             validate_records(case)
         except SolouvmError as exc:
