@@ -215,6 +215,10 @@ CFG = {
 
 对于没有也不适合放置 `filelist.py` 的目录或 Git 包（如外部共享只读源码 `${UVM_HOME}`），可在 `pkgs.<name>` 中直接声明内联清单键（均为 `list[str]`，不支持函数形式）：`files`（等价于 `FILES`）、`incdirs`（等价于 `INCDIRS`）、`defines`（等价于 `DEFINES`）、`options`（等价于 `OPTIONS`）。`path` 允许环境变量（在 A 端展开），`b_path` 仍必须是字面绝对路径。声明任一内联键时不再要求 `filelist.py`，但两者**互斥**——目录中同时存在 `filelist.py` 会报 `CFG_INVALID`；内联 `files`/`incdirs` 同样只接受包内相对路径并应用相同的 glob/`-f`/`-v` 展开与越界/重复校验。
 
+包的 `OPTIONS` 和内联 `options` 支持 `{pkg_root}`，例如 `OPTIONS = ["-CFLAGS", "-I{pkg_root}/src", "{pkg_root}/dpi/x.cc"]`。每项使用声明该项的包根，生成编译命令时以 build 目录为基准，fake-top 和增量 RTL 检查以 `.solouvm/check/<sim>/` 为基准。本地检查使用 A 端包路径，B 端执行使用外部包的 `b_path`，能确定 B 端执行目录时生成相对路径，否则使用绝对 `b_path`。其它 `{...}`、`${pkg_root}` 和 `{{pkg_root}}` 保留原样。
+
+统一包构建仍需确认 B 端项目根。远端增量 RTL 检查回退到绝对 `b_path` 时会清除旧的增量基线，执行全量检查，并等到能确认 B 端项目根时再建立基线。Build key 使用展开前的 option token。通过 option 引用文件不会自动将其加入内容跟踪，文件内容仍按已有的清单和目录规则纳入 build key。
+
 新模型的清单只接受包内相对路径。`-f` 从包根解释清单内容，`-F` 从清单所在目录解释，`-v` 可引用单文件。绝对路径、变量、`~`、越界和 `-y` 会报错。父包的 glob 自动排除子包文件，显式引用子包文件会报错。省略 `pkgs` 时，项目根 `filelist.py` 作为隐式 `project` 包读取并应用同一语法。迁移旧键见 §4.5。`doctor` 检查生效的外部包在 B 端的 `b_path`。
 
 ### 2.7 `simulators`

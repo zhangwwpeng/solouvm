@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 import shlex
 from typing import TYPE_CHECKING
@@ -432,7 +433,6 @@ def render_run_mk(
 ) -> str:
     """Render the self-contained per-run ``run.mk`` deterministically (N-11)."""
     files = package_files(config, files)
-    pkg_options = tuple(package_options(files))
     external_paths = tuple(path for _, path in external_packages(files))
     if config.pkgs is not None and b_root is None:
         raise ConfigError("unified package generation requires the canonical B project root")
@@ -515,20 +515,27 @@ def render_run_mk(
     lines.append(f"build: {build_prereqs}" if build_prereqs else "build:")
     lines.append("")
 
+    project_root = config.root.resolve()
     for mode in modes:
         lines.append(f"build/{mode}: $(B_{mode})/.ok")
         lines.append("")
+        rel_build_dir = build_dirs[mode]
+        pkg_options = package_options(
+            files,
+            build_dir=project_root / rel_build_dir,
+            b_build_dir=posixpath.join(b_root, rel_build_dir) if b_root is not None else None,
+        )
         lines.extend(
             _render_build_recipe(
                 mode=mode,
                 key=build_keys[mode],
-                rel_build_dir=build_dirs[mode],
+                rel_build_dir=rel_build_dir,
                 config=config,
                 backend=backend,
                 provider_setup=provider_setup,
                 run_id=plan.run_id,
                 lsf_mode=lsf_mode,
-                pkg_options=pkg_options,
+                pkg_options=tuple(pkg_options),
                 b_root=b_root,
                 external_paths=external_paths,
             )

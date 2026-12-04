@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -29,6 +30,7 @@ from solouvm.gen.makefile import expand_template
 from solouvm.gen.pkg import (
     PkgFileList,
     check_external_packages,
+    has_external_pkg_root_option,
     package_files,
     package_options,
 )
@@ -603,7 +605,15 @@ def run_faketop(
     ctx = build_placeholders(
         rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
     )
-    extra_opts = [*package_options(files)]
+    b_build_dir = None
+    if where != "local" and has_external_pkg_root_option(files):
+        from solouvm.pipeline import _b_root
+
+        with contextlib.suppress(InfraError):
+            b_build_dir = posixpath.join(_b_root(config, provider), check_rel)
+    extra_opts = package_options(
+        files, build_dir=root.resolve() / check_rel, b_build_dir=b_build_dir,
+    )
     if default_build:
         extra_opts.extend(expand_options(
             default_build.compile_opts, ctx,

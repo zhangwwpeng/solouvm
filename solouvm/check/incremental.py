@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import tempfile
@@ -33,6 +34,7 @@ from solouvm.gen.filelist import FILELIST_README, _build_lines, write_filelist_r
 from solouvm.gen.pkg import (
     PkgFileList,
     check_external_packages,
+    has_external_pkg_root_option,
     input_path,
     package_files,
     package_options,
@@ -723,14 +725,24 @@ def run_incremental_rtl(
 
     root = Path(os.path.normpath(Path(config.root).absolute()))
     execution_root = None
+    b_root = None
+    reuse_baseline = True
     if isinstance(files, PkgFileList):
         if where == "local":
             execution_root = f"local:{root.resolve()}"
         else:
             from solouvm.pipeline import _b_root
 
-            execution_root = f"remote:{getattr(provider.transport, 'host', '')}:{_b_root(config, provider)}"
+            try:
+                b_root = _b_root(config, provider)
+            except InfraError:
+                if not has_external_pkg_root_option(files):
+                    raise
+                reuse_baseline = False
+            execution_root = f"remote:{getattr(provider.transport, 'host', '')}:{b_root}"
             check_external_packages(files, provider)
+    if not reuse_baseline:
+        (root / check_path(config.active_simulator) / "fast_state.json").unlink(missing_ok=True)
     plan = plan_rtl_incremental(config, files, backend, provider, execution_root=execution_root)
     warnings: list[str] = []
     if plan.full_fallback and plan.fallback_reason:
@@ -746,9 +758,10 @@ def run_incremental_rtl(
             warnings=warnings,
         )
 
+    execution_files = package_files(config, files, local=where == "local")
     dotf_path = _write_incremental_dotf(
         config=config,
-        files=package_files(config, files, local=where == "local"),
+        files=execution_files,
         files_to_compile=plan.files_to_compile,
         expand_local=(where == "local"),
     )
@@ -759,7 +772,11 @@ def run_incremental_rtl(
         rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
     )
     ctx.update(filelist=dotf_path.name, filelist_rtl=dotf_path.name)
-    extra_opts = [*package_options(files)]
+    extra_opts = package_options(
+        execution_files,
+        build_dir=root.resolve() / check_rel,
+        b_build_dir=posixpath.join(b_root, check_rel) if b_root is not None else None,
+    )
     if default_build:
         extra_opts.extend(expand_options(
             default_build.compile_opts, ctx,
@@ -828,7 +845,7 @@ def run_incremental_rtl(
         error_count = 1
 
     ok = rc == 0 and error_count == 0
-    if ok:
+    if ok and reuse_baseline:
         write_fast_state(dotf_path.parent / "fast_state.json", plan.new_state)
 
     return IncrementalResult(

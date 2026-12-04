@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import posixpath
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -9,7 +11,11 @@ from solouvm.collect.files import GROUPS, FileEntry, FileList
 from solouvm.collect.pkg import PkgInput, PkgResolution, resolve_pkgs
 from solouvm.config.schema import Config
 from solouvm.errors import ConfigError
+from solouvm.gen.shell import relpath
 from solouvm.providers.base import Provider
+
+_PKG_ROOT_OPTION = re.compile(r"(?<![${])\{pkg_root\}(?!})")
+
 
 @dataclass
 class PkgFileList(FileList):
@@ -61,15 +67,44 @@ def package_files(
                        directives["libs"], resolution=resolution, local=local)
 
 
-def package_options(files: FileList) -> list[str]:
+def package_options(
+    files: FileList, *, build_dir: Path | None = None, b_build_dir: str | None = None,
+) -> list[str]:
+    """Return raw option tokens, or expand package paths for an execution directory."""
     if not isinstance(files, PkgFileList) or files.resolution is None:
         return []
-    return [
-        token
+    packages = (
+        {source.pkg.name: source.pkg for source in files.resolution.sources}
+        if build_dir is not None else {}
+    )
+    options = []
+    for item in files.resolution.directives["options"]:
+        value = item.value
+        if build_dir is not None and _PKG_ROOT_OPTION.search(value):
+            assert item.pkg is not None
+            pkg = packages[item.pkg]
+            if not pkg.external or files.local:
+                pkg_root = relpath(pkg.root, build_dir)
+            else:
+                assert pkg.b_path is not None
+                pkg_root = pkg.b_path.as_posix()
+                if b_build_dir is not None:
+                    pkg_root = posixpath.relpath(pkg_root, b_build_dir)
+            value = _PKG_ROOT_OPTION.sub(lambda _: pkg_root, value)
+        options.extend(
+            value.split(" ", 1) if item.value.startswith(("-timescale ", "-ntb_opts ")) else [value]
+        )
+    return options
+
+
+def has_external_pkg_root_option(files: FileList) -> bool:
+    if not isinstance(files, PkgFileList) or files.resolution is None:
+        return False
+    external = {source.pkg.name for source in files.resolution.sources if source.pkg.external}
+    return any(
+        item.pkg in external and _PKG_ROOT_OPTION.search(item.value)
         for item in files.resolution.directives["options"]
-        for token in (item.value.split(" ", 1)
-                      if item.value.startswith(("-timescale ", "-ntb_opts ")) else [item.value])
-    ]
+    )
 
 
 def external_packages(files: FileList) -> list[tuple[str, str]]:

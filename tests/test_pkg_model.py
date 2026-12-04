@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from dataclasses import replace
@@ -15,12 +16,12 @@ import pytest
 from solouvm import __version__
 from solouvm.buildkey import compute_build_keys
 from solouvm.check.faketop import run_faketop
-from solouvm.check.incremental import _write_incremental_dotf, plan_rtl_incremental
+from solouvm.check.incremental import _write_incremental_dotf, plan_rtl_incremental, run_incremental_rtl
 from solouvm.check.slang import generate_check_dotf
 from solouvm.cli import main
 from solouvm.config import load_config
 from solouvm.errors import ConfigError
-from solouvm.gen.pkg import check_external_packages, package_files
+from solouvm.gen.pkg import check_external_packages, package_files, package_options
 from solouvm.model import Plan
 from solouvm.paths import build_path, root_build_key
 from solouvm.pipeline import _b_root, _build_ready, gen
@@ -367,6 +368,113 @@ def _generate(root: Path, run_id: str):
     plan = Plan(run_id, datetime.now(timezone.utc), None, provider.name, {}, {"default": ""}, [])
     result = gen(config=config, plan=plan, provider=provider)
     return config, provider, plan.builds["default"], result["manifest"]
+
+
+def _pkg_root_project(tmp_path: Path) -> Path:
+    root = tmp_path / "project"
+    mirror = tmp_path / "external mirror"
+    _project(root, f'''"pkgs": {{
+        "local": {{"path": "local pkg"}},
+        "external": {{"path": {str(mirror)!r}, "b_path": "/farm/shared pkg",
+                      "files": ["ext.sv"], "options": ["-ntb_incdir", "{{pkg_root}}/include"]}},
+    }}, "use": [use("local"), use("external")]''')
+    _write(root / "local pkg/src.sv")
+    _write(root / "local pkg/filelist.py", '''
+OPTIONS = ["-CFLAGS", "-I{pkg_root}/src", "{pkg_root}/dpi/x.cc", "+OTHER={other}",
+           "+SHELL=${pkg_root}", "+BRACES={{pkg_root}}"]
+def files():
+    return ["src.sv"]
+''')
+    _write(mirror / "ext.sv")
+    return root
+
+
+def test_pkg_root_options_in_build_recipe_and_key(tmp_path: Path) -> None:
+    root = _pkg_root_project(tmp_path)
+    config, _, key, _ = _generate(root, "first")
+    files = package_files(config)
+    raw = package_options(files)
+    assert raw == [
+        "-CFLAGS", "-I{pkg_root}/src", "{pkg_root}/dpi/x.cc", "+OTHER={other}",
+        "+SHELL=${pkg_root}", "+BRACES={{pkg_root}}", "-ntb_incdir", "{pkg_root}/include",
+    ]
+
+    build_dir = root / build_path("default", "fake", key)
+    run_mk = (root / ".solouvm/runs/first/run.mk").read_text()
+    command = next(line.strip() for line in run_mk.splitlines()
+                   if line.lstrip().startswith("-- ") and "-CFLAGS" in line)
+    assert shlex.split(command.replace("$$", "$"))[-len(raw):] == [
+        "-CFLAGS", "-I../../../../../local pkg/src", "../../../../../local pkg/dpi/x.cc",
+        "+OTHER={other}", "+SHELL=${pkg_root}", "+BRACES={{pkg_root}}",
+        "-ntb_incdir", f"{os.path.relpath('/farm/shared pkg', build_dir.resolve())}/include",
+    ]
+    assert _generate(root, "second")[2] == key
+    semantic_key = _compile_key(root)
+    moved = tmp_path / "relocated" / "project"
+    shutil.copytree(root, moved, ignore=shutil.ignore_patterns(".solouvm"))
+    assert _compile_key(moved) == semantic_key
+
+
+@pytest.mark.parametrize(("layer", "where", "b_root", "external"), [
+    ("faketop", "local", "", "../../../../external mirror"),
+    ("incremental", "local", "", "../../../../external mirror"),
+    ("faketop", "remote", "/farm/project", "../../../../shared pkg"),
+    ("incremental", "remote", "/farm/project", "../../../../shared pkg"),
+    ("faketop", "remote", "", "/farm/shared pkg"),
+    ("incremental", "remote", "", "/farm/shared pkg"),
+])
+def test_pkg_root_options_in_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    layer: str, where: str, b_root: str, external: str,
+) -> None:
+    root = _pkg_root_project(tmp_path)
+    config = load_config(root)
+    backend = config.profile.backend
+    provider = get_provider(config)
+
+    class RemoteTransport:
+        host = "stub"
+
+        def exec_output(self, argv, *, check, cwd=None):
+            if argv == ["pwd", "-P"]:
+                return (0, b_root) if b_root else (1, "")
+            assert argv[-1] == "/farm/shared pkg"
+            return 0, ""
+
+    if where == "remote":
+        provider = replace(provider, transport=RemoteTransport())
+
+    commands = []
+
+    def check_job(*, cmd_tokens, check_rel, **kwargs):
+        assert check_rel == ".solouvm/check/fake"
+        commands.append(cmd_tokens)
+        return 0, "", 0.0
+
+    if layer == "faketop":
+        monkeypatch.setattr("solouvm.check.faketop.run_check_job", check_job)
+        run_check = run_faketop
+    else:
+        backend = replace(backend, builtin="vcs")
+        monkeypatch.setattr("solouvm.check.incremental.run_check_job", check_job)
+        run_check = run_incremental_rtl
+        if where == "remote" and not b_root:
+            _write(root / ".solouvm/check/fake/fast_state.json", "{}")
+
+    result = run_check(
+        config=config, files=package_files(config), backend=backend, provider=provider, where=where,
+    )
+    assert result.ok and not result.skipped
+    if layer == "incremental" and where == "remote" and not b_root:
+        assert result.full_fallback
+        assert not (root / ".solouvm/check/fake/fast_state.json").exists()
+    command, = commands
+    offset = command.index("-CFLAGS")
+    assert command[offset:offset + 8] == [
+        "-CFLAGS", "-I../../../local pkg/src", "../../../local pkg/dpi/x.cc",
+        "+OTHER={other}", "+SHELL=${pkg_root}", "+BRACES={{pkg_root}}",
+        "-ntb_incdir", f"{external}/include",
+    ]
 
 
 def test_pkg_compile_key_uses_effective_order_and_content(tmp_path: Path) -> None:
