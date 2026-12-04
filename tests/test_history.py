@@ -13,6 +13,7 @@ import pytest
 from solouvm.backends import get_backend
 from solouvm.cli import main
 from solouvm.config import load_config
+from solouvm.cov import _check_run_coverage
 from solouvm.errors import ConfigError
 from solouvm.history import (
     ENV_SCHEMA,
@@ -30,6 +31,7 @@ from solouvm.history import (
     update_latest_link,
     write_env,
 )
+from solouvm.plan import read_plan
 from solouvm.providers import LocalTransport, Provider, get_provider
 from solouvm.providers.launcher_make import MakeLauncher
 from solouvm.providers.sync_none import NoneSync
@@ -283,6 +285,58 @@ def test_detect_sim_version_success_and_failure(tmp_path: Path) -> None:
     assert detect_sim_version(no_ver_backend, prov, root) is None
     fail_backend = get_backend("vcs", {"version": "false"})
     assert detect_sim_version(fail_backend, prov, root) is None
+
+
+@pytest.mark.parametrize("mode", ["local", "ssh", "missing_root", "relative_only"])
+def test_coverage_version_probe_uses_canonical_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    root = _make_project(tmp_path, "project with space")
+    config = load_config(root)
+    version_path = "{root}/tool" if mode == "relative_only" else "{abs:root}/tool"
+    version = "printf '%s\\n' " f'"{{root}}" "{version_path}"'
+    backend = get_backend("fake", {"version": version})
+    b_root = str(root.resolve()) if mode == "local" else "/canonical B/project"
+    expected_path = "./tool" if mode == "relative_only" else f"{b_root}/tool"
+    if mode == "local":
+        provider = get_provider(config)
+    else:
+        transport = SshTransport(host="test-host", workdir="/requested", root=root)
+        provider = Provider(
+            name="farm", transport=transport, launcher=MakeLauncher(), sync=NoneSync(),
+        )
+
+        def probe(argv, *, cwd, check):
+            assert mode != "relative_only"
+            assert argv[-1] == "/requested" and cwd == "/" and check is False
+            return (1, "", "unavailable") if mode == "missing_root" else (0, f"{b_root}\n", "")
+
+        def execute(argv, *, cwd, check):
+            assert mode != "missing_root"
+            assert argv == ["printf", "%s\\n", ".", expected_path]
+            assert cwd == "." and check is False
+            return 0, f".\n{expected_path}\n"
+
+        monkeypatch.setattr(transport, "exec_capture", probe)
+        monkeypatch.setattr(transport, "exec_output", execute)
+
+    run_id = "coverage-version"
+    run_path = _write_plan_file(root, run_id, datetime(2026, 12, 5, tzinfo=timezone.utc))
+    plan = read_plan(run_path / "plan.json")
+    env = capture_env(
+        root, run_id=run_id, config=config, provider=provider, backend=backend,
+        sim_version="previous version",
+    )
+    write_env(run_path, env)
+    if mode == "missing_root":
+        with pytest.raises(ConfigError, match="could not determine the B project root") as error:
+            _check_run_coverage(config, plan, provider, backend)
+        assert error.value.code == "CFG_INVALID"
+        assert "solouvm gen" in error.value.hint
+    else:
+        with pytest.raises(ConfigError, match="coverage version mismatch") as error:
+            _check_run_coverage(config, plan, provider, backend)
+        assert repr(f".\n{expected_path}") in error.value.message
 
 
 def test_list_history_and_case_history_flaky(tmp_path: Path) -> None:

@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 
 from solouvm.backends import combine_setup
 from solouvm.errors import ConfigError, InfraError
+from solouvm.gen.makefile import backend_for_version_probe, has_absolute_template
+from solouvm.gen.placeholders import probe_absolute_root
 from solouvm.gen.shell import check_no_newlines, sh_quote
 from solouvm.history import detect_sim_version
 from solouvm.paths import build_path
@@ -147,7 +149,12 @@ def _check_run_coverage(config: Config, plan: Plan, provider: Provider, backend:
     if identity != (backend.name, backend.builtin) or coverage != current:
         raise ConfigError(f"coverage configuration changed for run {plan.run_id}; restore it or regenerate the run")
     original = recorded.get("version")
-    version = detect_sim_version(backend, provider, config.root) if original and not str(original).startswith("unverified:") else None
+    if not original or str(original).startswith("unverified:"):
+        return
+    if has_absolute_template(backend.version):
+        b_root = probe_absolute_root(config, provider, where="coverage version check")
+        backend = backend_for_version_probe(backend, b_root)
+    version = detect_sim_version(backend, provider, config.root)
     if version and original != version:
         raise ConfigError(f"coverage version mismatch for run {plan.run_id}: {original!r} vs {version!r}; restore the recorded tool or rerun")
 

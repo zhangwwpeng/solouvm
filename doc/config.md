@@ -291,7 +291,7 @@ CFG = {
 | `overrides.build`、`overrides.cov_build`、`builds.<mode>.compile_opts` | `{root}`、`{filelist}`、`{filelist_rtl}`、`{filelist_tb}`、`{filelist_top}`、`{top}`、`{build_dir}`、`{simv}`、`{simv_name}`、`{ntb_opts}` |
 | `overrides.run`、`overrides.seed`、`overrides.wave`、`overrides.cov_run`、`builds.<mode>.run_opts`、`run.opts`、`Case.opts` | 全部编译占位符，加上 `{seed}`、`{job_dir}`、`{job_id}`、`{case}`、`{uvm_test}` |
 | `overrides.compile_only` | 全部编译占位符，加上 `{fake_top}`、`{check_dir}` |
-| 以上字段和生成阶段的 `overrides.version` | 路径占位符可写成 `{abs:NAME}`，允许的 `NAME` 为 `root`、`filelist`、`filelist_rtl`、`filelist_tb`、`filelist_top`、`build_dir`、`simv`、`job_dir`、`check_dir`、`fake_top`，各字段沿用基础名的作用域。`overrides.version` 仅支持 `{abs:root}`。 |
+| 以上字段及生成阶段、`cov merge` / `cov report` 版本复核时的 `overrides.version` | 路径占位符可写成 `{abs:NAME}`，允许的 `NAME` 为 `root`、`filelist`、`filelist_rtl`、`filelist_tb`、`filelist_top`、`build_dir`、`simv`、`job_dir`、`check_dir`、`fake_top`，各字段沿用基础名的作用域。`overrides.version` 仅支持 `{abs:root}`。 |
 
 四个参数列表中的每个元素是一个 argv。生成 `run.mk` 时只替换元素里的占位符，元素内的空格和引号原样保留，无需为 shell 再包一层引号。例如 `compile_opts = ["-f", "{root}/cfg/build options.f"]`，或 `Case(name="smoke", opts=["+TRACE={job_dir}/trace log.txt", "+SEED={seed}"])`。`Suite.opts` 随用例参数一起展开。运行时以本次尝试目录为基准，`{job_dir}` 为 `.`。快速编译以 `.solouvm/check/<sim>/` 为基准，`{build_dir}` 为 `.`。增量 RTL 编译中的 `{filelist}` 和 `{filelist_rtl}` 指向 `filelist.rtl.inc.f`，其他分组清单由生成该分组的流程提供。
 
