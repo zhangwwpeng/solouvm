@@ -110,8 +110,8 @@ def test_config_key_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     ("argv", "operation", "inline", "summary", "path_key", "result"),
     [
         (
-            ["cov", "merge"], "cov_merge", "merged fake coverage from 1 job(s) to ",
-            "merged fake coverage from 1 job(s)", "merged_dir",
+            ["cov", "merge"], "cov_merge", "merged fake coverage from 1 job to ",
+            "merged fake coverage from 1 job", "merged_dir",
             {"simulator": "fake", "job_count": 1},
         ),
         (
@@ -944,3 +944,60 @@ def test_doctor_human_streams_completed_checks_on_ssh_early_return(
     assert not any("b_tools_and_workdir" in ln for ln in lines)
     assert lines[-1].endswith("checks passed")
     assert sum(1 for ln in lines if "checks passed" in ln) == 1
+
+
+def test_human_summary_singular_and_plural(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    proj = _make_project(tmp_path)
+
+    # Single case / single job
+    assert main(["-c", str(proj), "list"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "[info]  1 case"
+
+    assert main(["-c", str(proj), "plan"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "[info]  1 job from 1 case"
+
+    assert main(["-c", str(proj), "gen"]) == 0
+    gen_single = capsys.readouterr().out
+    assert "(1 job)\n" in gen_single
+
+    # Multiple seeds on single case -> plural jobs, singular case
+    assert main(["-c", str(proj), "plan", "--seeds", "1,2"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "[info]  2 jobs from 1 case"
+
+    assert main(["-c", str(proj), "gen", "--seeds", "1,2"]) == 0
+    gen_multi = capsys.readouterr().out
+    assert "(2 jobs)\n" in gen_multi
+
+    # Multiple cases / multiple jobs
+    cfile = proj / "case.py"
+    cfile.write_text(
+        cfile.read_text(encoding="utf-8") + '\nCASES.append(Case(name="burst"))\n',
+        encoding="utf-8",
+    )
+    assert main(["-c", str(proj), "list"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "[info]  2 cases"
+
+    assert main(["-c", str(proj), "plan"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "[info]  2 jobs from 2 cases"
+
+    # Zero cases (--allow-empty) -> plural
+    assert main(["-c", str(proj), "list", "--owner", "missing", "--allow-empty"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "[info]  0 cases"
+
+    assert main(["-c", str(proj), "plan", "--tag", "missing", "--allow-empty"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "[info]  0 jobs from 0 cases"
+
+    # JSON mode remains unaffected
+    assert main(["-c", str(proj), "plan", "--case", "smoke", "--json"]) == 0
+    plan_json = json.loads(capsys.readouterr().out)
+    assert plan_json["ok"] is True
+    assert plan_json["data"]["total_jobs"] == 1
+    assert plan_json["data"]["total_cases"] == 1
+
+    assert main(["-c", str(proj), "list", "--case", "smoke", "--json"]) == 0
+    list_json = json.loads(capsys.readouterr().out)
+    assert list_json["ok"] is True
+    assert list_json["data"]["total_cases"] == 1

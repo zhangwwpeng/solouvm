@@ -99,6 +99,11 @@ _LEGACY_READS = {"status", "log", "explain", "report"}
 _PACKAGE_CHECK_COMMANDS = {"judge", "rerun", "cov merge", "cov report"}
 
 
+def _plural(count: int, singular: str, plural: str | None = None) -> str:
+    word = singular if count == 1 else (plural or f"{singular}s")
+    return f"{count} {word}"
+
+
 def _load_project(args: argparse.Namespace) -> Config:
     start = Path(args.config) if args.config else Path.cwd()
     conf_path = find_config(start, search_parents=(args.config is None))
@@ -281,7 +286,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
             next_=["solouvm validate", "solouvm list", "solouvm regress"],
         )
         return 0
-    ui.summary(f"initialized {args.simulator} project ({len(created)} files)")
+    ui.summary(f"initialized {args.simulator} project ({_plural(len(created), 'file')})")
     output.emit_next(["solouvm validate", "solouvm regress"])
     return 0
 
@@ -424,7 +429,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
     )
     if trunc:
         ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
-    ui.summary(f"{len(sources)} cases")
+    ui.summary(_plural(len(sources), "case"))
     return 0
 
 
@@ -483,7 +488,9 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     ui.table(["JOB", "CASE", "ALIAS", "SEED", "BUILD", "TAGS", "STAGE"], rows, limit=0)
     if trunc:
         ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
-    ui.summary(f"{len(plan.jobs)} jobs from {len({j.case for j in plan.jobs})} cases")
+    ui.summary(
+        f"{_plural(len(plan.jobs), 'job')} from {_plural(len({j.case for j in plan.jobs}), 'case')}"
+    )
     return 0
 
 
@@ -551,7 +558,7 @@ def _cmd_new(args: argparse.Namespace) -> int:
         return 0
     for r in rels:
         ui.info(f"created {r}")
-    ui.summary(f"generated {args.kind} {args.name!r} ({len(rels)} files)")
+    ui.summary(f"generated {args.kind} {args.name!r} ({_plural(len(rels), 'file')})")
     return 0
 
 
@@ -577,7 +584,8 @@ def _cmd_uvm_sync(args: argparse.Namespace) -> int:
         ui.warning(f"review DUT connections in {path}")
     ui.summary(
         f"uvm sync: {len(rep.updated)} updated, {len(rep.created)} created, "
-        f"{len(rep.orphans)} orphan, {len(rep.modified_outside)} outside edits"
+        f"{_plural(len(rep.orphans), 'orphan')}, "
+        f"{_plural(len(rep.modified_outside), 'outside edit')}"
     )
     return 0
 
@@ -615,7 +623,7 @@ def _cmd_lint_style(args: argparse.Namespace) -> int:
         return code
     for issue in issues:
         ui.raw(issue.format(), respect_quiet=True)
-    ui.summary(f"lint-style: {len(issues)} issue(s)" + (" (errors)" if has_err else ""))
+    ui.summary(f"lint-style: {_plural(len(issues), 'issue')}" + (" (errors)" if has_err else ""))
     return code
 
 
@@ -674,7 +682,7 @@ def _cmd_gen(args: argparse.Namespace) -> int:
     if ui.is_json_mode():
         output.emit_json("gen", res, next_=["solouvm build", "solouvm regress"])
         return 0
-    ui.summary(f"generated run {plan.run_id} ({len(plan.jobs)} jobs)")
+    ui.summary(f"generated run {plan.run_id} ({_plural(len(plan.jobs), 'job')})")
     output.emit_next(["make build", "make regress"])
     return 0
 
@@ -699,7 +707,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
     if args.dry_run:
         ui.raw("\n".join(str(c) for c in res.get("commands", [])))
     else:
-        ui.summary(f"built {len(res['modes'])} mode(s) for run {plan.run_id}")
+        ui.summary(f"built {_plural(len(res['modes']), 'mode')} for run {plan.run_id}")
     return 0
 
 
@@ -972,7 +980,7 @@ def _cmd_judge(args: argparse.Namespace) -> int:
             hint="wait for completion or pass --partial",
         )
     started = time.monotonic()
-    jobs_desc = f"{len(plan.jobs)} job" if len(plan.jobs) == 1 else f"{len(plan.jobs)} jobs"
+    jobs_desc = _plural(len(plan.jobs), "job")
     with ui.live_runner(f"judge {actual_run}"):
         ui.stage_start("judge", f"evaluating {jobs_desc}", index=1, total=1)
         try:
@@ -1082,7 +1090,8 @@ def _cmd_report(args: argparse.Namespace) -> int:
                 "report", {"run_id": actual_run, "formats": formats, "output": str(out_p)}
             )
         else:
-            ui.summary(f"wrote report(s) for {actual_run} to {out_p}")
+            report_word = "report" if len(formats) == 1 else "reports"
+            ui.summary(f"wrote {report_word} for {actual_run} to {out_p}")
         return 0
     if ui.is_json_mode():
         json_data = {**payload, "compare": compare_data} if compare_data is not None else payload
@@ -1322,7 +1331,7 @@ def _cmd_triage_plan(args: argparse.Namespace) -> int:
         ui.table(["TASK", "KIND", "CASES", "REASON"], rows, limit=0)
         if trunc:
             ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
-    ui.summary(f"{len(tasks)} triage task(s) for run {actual_run}")
+    ui.summary(f"{_plural(len(tasks), 'triage task')} for run {actual_run}")
     output.emit_next(next_cmds)
     return 0
 
@@ -1442,7 +1451,7 @@ def _cmd_triage_status(args: argparse.Namespace) -> int:
         ui.table(["TASK", "KIND", "VERDICT", "STATUS"], rows, limit=0)
         if trunc:
             ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
-    ui.summary(f"{len(tasks)} task(s): {pending} pending, {stale} stale")
+    ui.summary(f"{_plural(len(tasks), 'task')}: {pending} pending, {stale} stale")
     return code
 
 
@@ -1457,7 +1466,7 @@ def _cmd_doc(args: argparse.Namespace) -> int:
     if ui.is_json_mode():
         output.emit_json("doc", res)
         return 0
-    ui.summary(f"exported {res['case_count']} case doc(s) to {res['out_dir']}")
+    ui.summary(f"exported {_plural(res['case_count'], 'case doc')} to {res['out_dir']}")
     return 0
 
 
@@ -1479,7 +1488,7 @@ def _cmd_cov_merge(args: argparse.Namespace) -> int:
     if ui.is_json_mode():
         output.emit_json("cov merge", res)
         return 0
-    msg = f"merged {res['simulator']} coverage from {res['job_count']} job(s)"
+    msg = f"merged {res['simulator']} coverage from {_plural(res['job_count'], 'job')}"
     if len(msg) + len(" to ") + len(str(res["merged_dir"])) + ui._TAG_WIDTH <= 100:
         ui.summary(f"{msg} to {res['merged_dir']}")
     else:
@@ -1539,7 +1548,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         return 0
     removed = res.get("removed") or []
     assert isinstance(removed, list)
-    ui.summary(f"cleaned {len(removed)} item(s) ({res['mode']})")
+    ui.summary(f"cleaned {_plural(len(removed), 'item')} ({res['mode']})")
     return 0
 
 
@@ -1637,7 +1646,7 @@ def _cmd_pkg_list(args: argparse.Namespace) -> int:
     )
     if trunc:
         ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
-    ui.summary(f"{len(items)} package(s)")
+    ui.summary(_plural(len(items), "package"))
     return 0
 
 
@@ -1651,7 +1660,7 @@ def _run_pkg_action(args: argparse.Namespace, *, command: str, fn) -> int:
     pkgs = data.get("packages") or []
     assert isinstance(pkgs, list)
     if not pkgs:
-        ui.summary(f"{command}: 0 package(s)")
+        ui.summary(f"{command}: {_plural(0, 'package')}")
         return 0
     rows = [
         [
@@ -1663,7 +1672,7 @@ def _run_pkg_action(args: argparse.Namespace, *, command: str, fn) -> int:
         for idx, item in enumerate(pkgs, start=1)
     ]
     ui.compact_table(["ORDER", "NAME", "STATUS", "COMMIT"], rows)
-    ui.summary(f"{command}: {len(pkgs)} package(s)")
+    ui.summary(f"{command}: {_plural(len(pkgs), 'package')}")
     return 0
 
 
