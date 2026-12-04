@@ -102,12 +102,17 @@ def test_pkg_diagnostic_order_filters_and_columns(tmp_path: Path, capsys: pytest
     assert _run(tmp_path, capsys, "validate")["valid"]
     assert main(["-c", str(tmp_path), "files", "--pkg", "alpha", "--verbose", "--libs"]) == 0
     text = capsys.readouterr().out
-    assert all(token in text for token in (
-        "PKG  alpha", "kind=rtl", "source=dir:alpha", "priority=10 (pkg)", "use#=2",
-        "files=2", "incdir=1", "define=1", "lib=1", "status=ready",
-        "GROUP", "PATH", "PRIORITY", "NOTE", "INCDIRS", "DEFINES", "LIBS",
-    ))
-    assert "10 (pkg)" in text and "alpha/inc" in text and "FLAG" in text and "cells.v" in text
+    lines = [line.split() for line in text.splitlines()]
+    assert ["PKG", "SOURCE", "PRIORITY", "FILES", "INCDIR", "STATUS"] in lines
+    assert ["alpha", "dir:alpha", "10", "(pkg)", "2", "1", "ready"] in lines
+    assert ["PKG", "GROUP", "PATH"] in lines
+    assert ["alpha", "rtl", "alpha/src.sv"] in lines
+    assert ["alpha", "top", "alpha/top.sv"] in lines
+    assert ["PKG", "INCDIRS", "GROUP"] in lines
+    assert ["PKG", "DEFINES", "GROUP"] in lines
+    assert ["PKG", "LIBS", "GROUP"] in lines
+    assert "alpha/inc" in text and "FLAG" in text and "alpha/cells.v" in text
+    assert "../../../../" not in text
 
 
 def test_overrides_replace_use_and_implicit_root_is_opt_in(

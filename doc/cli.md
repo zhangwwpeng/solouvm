@@ -134,9 +134,9 @@ solouvm [全局参数] <命令> [命令参数]
 
 ### `solouvm files`
 
-按包汇总标签、来源、优先级及其来源、从 0 开始的 `USE#`、文件与指令计数和状态。文件明细按包拓扑顺序及包内 `rtl → tb → top` 顺序展示。项目内文件路径相对于构建目录，外部文件显示 B 端绝对路径并标记 `outside-root`。
+默认以两张不折行的表展示解析结果：第一张为包总表（`PKG | SOURCE | PRIORITY | FILES | INCDIR | STATUS`），按包拓扑顺序每包一行（空包也只占一行）；第二张为文件明细表（`PKG | GROUP | PATH`，存在 `outside-root` 或 `--show-excluded` 条目时追加 `NOTE` 列），按包拓扑顺序及包内 `rtl → tb → top` 顺序展示，只列有文件或有排除项的包。明细路径使用项目内相对路径（git 包显示 `<pkg>/<pkg_path>`，外部文件显示 B 端绝对路径并标记 `outside-root`）。
 
-可用 `--incdirs`、`--defines`、`--libs` 展开对应指令及来源。`--json` 提供 `sources`、`entries`、`excluded`、`directives` 和 `total`。`--limit` 限制明细行数，`--limit 0` 显示全部。
+可用 `--incdirs`、`--defines`、`--libs`（及 `-v` 默认展开 include 与宏定义）输出带 `PKG` 列的指令表，只输出非空条目，项目/模式级指令保留在 `PKG config` 段。`--json` 提供 `sources`（保留 `kind`、`use_index`、`priority_source` 等字段）、`entries`、`excluded`、`directives` 和 `total`。`--limit` 只截断文件明细行数（包总表始终完整），`--limit 0` 显示全部。
 
 | 参数 | 说明 |
 |------|------|
