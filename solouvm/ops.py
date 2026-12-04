@@ -27,7 +27,7 @@ from solouvm.config.load import expand_env, load_config
 from solouvm.errors import ERROR_CODES, ConfigError, SolouvmError
 from solouvm.gen.shell import sh_quote
 from solouvm.model import validate_records
-from solouvm.ui import wrap_prefixed
+from solouvm.ui import _tag_prefix, wrap_prefixed
 from solouvm.uvmgen.pkgfiles import find_svh_inconsistencies
 
 if TYPE_CHECKING:
@@ -1177,15 +1177,16 @@ def run_doctor(config: Config, provider: Provider) -> tuple[list[DoctorCheck], b
 def format_doctor(checks: Sequence[DoctorCheck]) -> str:
     """Format doctor check table for human terminal output."""
     lines: list[str] = []
+    info_prefix = _tag_prefix("info")
     for chk in checks:
         mark = "info" if chk.ok else ("error" if chk.required else "warn")
-        prefix = f"[{mark}] ({chk.location}) {chk.name}: "
+        prefix = f"{_tag_prefix(mark)}({chk.location}) {chk.name}: "
         lines.extend(wrap_prefixed(prefix, chk.detail))
         if not chk.ok and chk.hint:
-            lines.extend(wrap_prefixed("[info] hint: ", chk.hint))
+            lines.extend(wrap_prefixed(f"{info_prefix}hint: ", chk.hint))
     passed = sum(1 for c in checks if c.ok)
     lines.append("")
-    lines.append(f"[info] {passed}/{len(checks)} checks passed")
+    lines.append(f"{info_prefix}{passed}/{len(checks)} checks passed")
     return "\n".join(lines)
 
 

@@ -248,7 +248,10 @@ class SshTransport:
             raise InfraError(msg, code="PROVIDER_FAILED")
         return proc.returncode, proc.stdout, proc.stderr
 
-    def spawn(self, argv: Sequence[str], *, cwd: str = ".") -> Process:
+    def spawn(
+        self, argv: Sequence[str], *, cwd: str = ".",
+        stdout: int | None = None, stderr: int | None = None,
+    ) -> Process:
         """Spawn an ``ssh`` session running ``argv`` in remote ``cwd``."""
         full_argv = [*self._ssh_base(), self._remote_cd_cmd(argv, cwd=cwd)]
         log_command(full_argv)
@@ -256,6 +259,8 @@ class SshTransport:
             return subprocess.Popen(
                 full_argv,
                 stdin=subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=stderr,
                 start_new_session=True,
             )
         except OSError as exc:

@@ -8,6 +8,7 @@ import runpy
 import sys
 import traceback
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from difflib import get_close_matches
 from pathlib import Path
@@ -24,6 +25,7 @@ __all__ = [
     "collect_cases",
     "collect_cases_with_sources",
     "find_case_line",
+    "resolve_case_name",
 ]
 
 
@@ -275,12 +277,35 @@ def collect_cases_with_sources(config: Config) -> list[CaseSource]:
                 if exc.line is None:
                     exc.line = cs.line
             raise
+    aliases: dict[str, CaseSource] = {}
+    for source in sources:
+        case = source.case
+        if case.alias is None:
+            continue
+        conflict = seen.get(case.alias) or aliases.get(case.alias)
+        if conflict is not None:
+            location = (
+                f"{conflict.file}:{conflict.line}" if conflict.line is not None else str(conflict.file)
+            )
+            raise ConfigError(
+                f"case {case.name!r}: alias {case.alias!r} conflicts with "
+                f"case {conflict.case.name!r} at {location}",
+                code="CASE_INVALID",
+                file=source.file,
+                line=source.line,
+            )
+        aliases[case.alias] = source
     return sources
 
 
 def collect_cases(config: Config) -> list[Case]:
     """Return all validated :class:`Case` objects for ``config``."""
     return [cs.case for cs in collect_cases_with_sources(config)]
+
+
+def resolve_case_name(cases: Iterable[Case], selector: str) -> str | None:
+    """Return the canonical name for an exact name or alias, if defined."""
+    return next((case.name for case in cases if selector in (case.name, case.alias)), None)
 
 
 def case_file_for(config: Config, case_name: str) -> Path:

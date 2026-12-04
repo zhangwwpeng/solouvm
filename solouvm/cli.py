@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import time
+from collections import Counter
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -16,7 +17,8 @@ from solouvm import __version__, hooks, output, pipeline, runtime, ui
 from solouvm.backends.base import Backend
 from solouvm.check import format_check_result, run_check
 from solouvm.cli_parser import Handler, build_parser
-from solouvm.collect import collect_cases
+from solouvm.collect import collect_cases, collect_cases_with_sources
+from solouvm.collect.cases import resolve_case_name
 from solouvm.completion import generate_completion
 from solouvm.config import Config, find_config, load_config
 from solouvm.cov import cov_merge, cov_report
@@ -34,6 +36,7 @@ from solouvm.history import (
 )
 from solouvm.init import init_project
 from solouvm.judge import judge_exit_code, judge_run, write_results
+from solouvm.model import Bug, Stage
 from solouvm.notes import (
     bug_add,
     bug_update,
@@ -192,6 +195,17 @@ def _limit(args: argparse.Namespace, default: int = _DEFAULT_LIMIT) -> int:
     return default if args.limit is None else args.limit
 
 
+def _record_case_name(config: Config, selector: str) -> str:
+    return resolve_case_name(collect_cases(config), selector) or selector
+
+
+def _record_ref(config: Config, ref: str) -> str:
+    selector, sep, ident = ref.partition("#")
+    if not (sep and selector and ident.isdigit()):
+        return ref
+    return f"{_record_case_name(config, selector)}#{ident}"
+
+
 def _lines_range(raw: str | None) -> tuple[int, int] | None:
     if raw is None:
         return None
@@ -328,6 +342,80 @@ def _cmd_schema(args: argparse.Namespace) -> int:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    config = args.project_config
+    stages = [stage.strip() for stage in (args.stage or "").split(",") if stage.strip()]
+    allowed_stages = {stage.value for stage in Stage}
+    for stage in stages:
+        if stage not in allowed_stages:
+            raise ConfigError(
+                f"invalid stage {stage!r}; allowed: {', '.join(s.value for s in Stage)}",
+                code="CFG_INVALID",
+            )
+    tags, excluded_tags = set(args.tag), set(args.exclude_tag)
+    sources = []
+    for source in collect_cases_with_sources(config):
+        case = source.case
+        if (
+            (not stages or case.stage in stages)
+            and (not args.case or any(case.matches(pattern) for pattern in args.case))
+            and (not tags or tags.intersection(case.tags))
+            and not excluded_tags.intersection(case.tags)
+            and (args.build is None or case.build == args.build)
+            and (args.owner is None or case.owner == args.owner)
+        ):
+            sources.append(source)
+    sources.sort(key=lambda source: source.case.name)
+    if not sources and not args.allow_empty:
+        raise ConfigError(
+            "no cases matched selection",
+            code="SELECT_EMPTY",
+            hint="use --allow-empty if intentional",
+        )
+
+    shown, trunc = output.truncate_items(sources, _limit(args), more="solouvm list --limit 0")
+    records = []
+    rows = []
+    for source in shown:
+        case = source.case
+        filename = os.path.relpath(source.file, config.root)
+        counts = Counter(note.status for note in case.notes if isinstance(note, Bug))
+        bugs = {"open": counts["open"], "fixed": counts["fixed"]}
+        bugs["total"] = bugs["open"] + bugs["fixed"]
+        if ui.is_json_mode():
+            records.append({
+                "name": case.name,
+                "alias": case.alias,
+                "group": list(case.groups),
+                "file": filename,
+                "line": source.line,
+                "stage": case.stage,
+                "tags": list(case.tags),
+                "owner": case.owner or None,
+                "bugs": bugs,
+            })
+        else:
+            location = f"{filename}:{source.line}" if source.line is not None else filename
+            rows.append([
+                case.name, case.alias or "-", ",".join(case.groups) or "-", location, case.stage,
+                ",".join(case.tags) or "-", case.owner or "-", str(bugs["total"]),
+            ])
+    if ui.is_json_mode():
+        output.emit_json(
+            "list", {"total_cases": len(sources), "cases": records},
+            truncated=trunc, next_=["solouvm plan", "solouvm gen"],
+        )
+        return 0
+    ui.table(
+        ["CASE", "ALIAS", "GROUP", "FILE", "STAGE", "TAGS", "OWNER", "BUGS"],
+        rows, limit=0, right_align=[False, False, False, False, False, False, False, True],
+    )
+    if trunc:
+        ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
+    ui.summary(f"{len(sources)} cases")
+    return 0
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
     config, _provider = _load_ctx(args)
     cases = collect_cases(config)
     warns: list[str] = []
@@ -352,7 +440,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
     for w in warns:
         ui.warning(w)
     cmap = {c.name: c for c in cases}
-    shown, trunc = output.truncate_items(plan.jobs, _limit(args), more="solouvm list --limit 0")
+    shown, trunc = output.truncate_items(plan.jobs, _limit(args), more="solouvm plan --limit 0")
     if ui.is_json_mode():
         data = {
             "total_jobs": len(plan.jobs),
@@ -361,21 +449,25 @@ def _cmd_list(args: argparse.Namespace) -> int:
                 {
                     "job_id": j.job_id,
                     "case": j.case,
+                    "alias": cmap[j.case].alias,
                     "seed": j.seed,
                     "build": j.build,
                     "tags": list(j.tags),
-                    "stage": cmap[j.case].stage if j.case in cmap else "wip",
+                    "stage": cmap[j.case].stage,
                 }
                 for j in shown
             ],
         }
-        output.emit_json("list", data, truncated=trunc, next_=["solouvm gen", "solouvm regress"])
+        output.emit_json("plan", data, truncated=trunc, next_=["solouvm gen", "solouvm regress"])
         return 0
     rows = [
-        [j.job_id, j.case, str(j.seed), j.build, ",".join(j.tags) or "-", cmap[j.case].stage]
+        [
+            j.job_id, j.case, cmap[j.case].alias or "-", str(j.seed), j.build,
+            ",".join(j.tags) or "-", cmap[j.case].stage,
+        ]
         for j in shown
     ]
-    ui.table(["JOB", "CASE", "SEED", "BUILD", "TAGS", "STAGE"], rows, limit=0)
+    ui.table(["JOB", "CASE", "ALIAS", "SEED", "BUILD", "TAGS", "STAGE"], rows, limit=0)
     if trunc:
         ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
     ui.summary(f"{len(plan.jobs)} jobs from {len({j.case for j in plan.jobs})} cases")
@@ -630,7 +722,7 @@ def _cmd_rerun(args: argparse.Namespace) -> int:
         run_id=args.run_id,
         failed=failed,
         statuses=args.status,
-        note_ref=args.note_ref,
+        note_ref=_record_ref(config, args.note_ref) if args.note_ref is not None else None,
         wave=args.wave,
         retry=args.retry,
         max_fail=max_fail,
@@ -974,13 +1066,25 @@ def _cmd_report(args: argparse.Namespace) -> int:
 
 def _cmd_history(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
-    if args.case:
-        entries = case_history(config.root, args.case)
+    if args.case is not None and args.case_filter is not None:
+        raise ConfigError("specify the case either positionally or with --case")
+    selector = args.case_filter if args.case_filter is not None else args.case
+    if selector is not None:
+        try:
+            cases = collect_cases(config)
+        except ConfigError as exc:
+            if exc.code != "CFG_NOT_FOUND":
+                raise
+            cases = []
+        name = resolve_case_name(cases, selector)
+        entries = case_history(config.root, name or selector)
+        if name is None and not entries:
+            raise ConfigError(f"case {selector!r} not found", code="CASE_INVALID")
         shown, trunc = output.truncate_items(
-            entries, _limit(args), more=f"solouvm history {args.case} --limit 0"
+            entries, _limit(args), more=f"solouvm history {name or selector} --limit 0"
         )
         if ui.is_json_mode():
-            output.emit_json("history", {"case": args.case, "entries": shown}, truncated=trunc)
+            output.emit_json("history", {"case": name or selector, "entries": shown}, truncated=trunc)
             return 0
         rows = [
             [
@@ -1017,9 +1121,11 @@ def _cmd_history(args: argparse.Namespace) -> int:
 def _cmd_notes(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
     if args.next_id:
-        nid = next_bug_id(collect_cases(config), args.next_id)
+        cases = collect_cases(config)
+        name = resolve_case_name(cases, args.next_id) or args.next_id
+        nid = next_bug_id(cases, name)
         if ui.is_json_mode():
-            output.emit_json("notes", {"case": args.next_id, "next_id": nid})
+            output.emit_json("notes", {"case": name, "next_id": nid})
         else:
             print(nid)
         return 0
@@ -1050,9 +1156,10 @@ def _cmd_notes(args: argparse.Namespace) -> int:
 
 def _cmd_bug_add(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
+    name = _record_case_name(config, args.case)
     bug = bug_add(
         config=config,
-        case_name=args.case,
+        case_name=name,
         title=args.title,
         seed=args.seed,
         run_id=args.run_id,
@@ -1064,9 +1171,9 @@ def _cmd_bug_add(args: argparse.Namespace) -> int:
         bug_id=args.bug_id,
         role=args.role,
     )
-    ref = f"{args.case}#{bug.id}"
+    ref = f"{name}#{bug.id}"
     if ui.is_json_mode():
-        output.emit_json("bug add", {"case": args.case, "ref": ref, "bug": asdict(bug)})
+        output.emit_json("bug add", {"case": name, "ref": ref, "bug": asdict(bug)})
         return 0
     ui.summary(f"added bug {ref}: {bug.title}")
     return 0
@@ -1074,9 +1181,10 @@ def _cmd_bug_add(args: argparse.Namespace) -> int:
 
 def _cmd_bug_update(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
+    ref = _record_ref(config, args.ref)
     bug = bug_update(
         config=config,
-        ref=args.ref,
+        ref=ref,
         status=args.status,
         owner=args.owner,
         link=args.link,
@@ -1085,17 +1193,18 @@ def _cmd_bug_update(args: argparse.Namespace) -> int:
         role=args.role,
     )
     if ui.is_json_mode():
-        output.emit_json("bug update", {"ref": args.ref, "bug": asdict(bug)})
+        output.emit_json("bug update", {"ref": ref, "bug": asdict(bug)})
         return 0
-    ui.summary(f"updated bug {args.ref} (status={bug.status})")
+    ui.summary(f"updated bug {ref} (status={bug.status})")
     return 0
 
 
 def _cmd_note_add(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
+    name = _record_case_name(config, args.case)
     rec = note_add(
         config=config,
-        case_name=args.case,
+        case_name=name,
         text=args.text,
         kind=args.kind,
         date_str=args.date_str,
@@ -1105,27 +1214,28 @@ def _cmd_note_add(args: argparse.Namespace) -> int:
     if ui.is_json_mode():
         output.emit_json(
             "note add",
-            {"case": args.case, "kind": args.kind, "record": asdict(rec)},
+            {"case": name, "kind": args.kind, "record": asdict(rec)},
         )
         return 0
-    ui.summary(f"added {args.kind} to {args.case}")
+    ui.summary(f"added {args.kind} to {name}")
     return 0
 
 
 def _cmd_todo_add(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
+    name = _record_case_name(config, args.case)
     todo = todo_add(
         config=config,
-        case_name=args.case,
+        case_name=name,
         title=args.title,
         owner=args.owner,
         due=args.due,
         author=args.author,
         role=args.role,
     )
-    ref = f"{args.case}#{todo.id}"
+    ref = f"{name}#{todo.id}"
     if ui.is_json_mode():
-        output.emit_json("todo add", {"case": args.case, "ref": ref, "todo": asdict(todo)})
+        output.emit_json("todo add", {"case": name, "ref": ref, "todo": asdict(todo)})
         return 0
     ui.summary(f"added todo {ref}: {todo.title}")
     return 0
@@ -1133,11 +1243,12 @@ def _cmd_todo_add(args: argparse.Namespace) -> int:
 
 def _cmd_todo_done(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
-    todo = todo_done(config=config, ref=args.ref, role=args.role)
+    ref = _record_ref(config, args.ref)
+    todo = todo_done(config=config, ref=ref, role=args.role)
     if ui.is_json_mode():
-        output.emit_json("todo done", {"ref": args.ref, "todo": asdict(todo)})
+        output.emit_json("todo done", {"ref": ref, "todo": asdict(todo)})
         return 0
-    ui.summary(f"completed todo {args.ref}")
+    ui.summary(f"completed todo {ref}")
     return 0
 
 
@@ -1333,7 +1444,7 @@ def _cmd_cov_merge(args: argparse.Namespace) -> int:
         output.emit_json("cov merge", res)
         return 0
     msg = f"merged {res['simulator']} coverage from {res['job_count']} job(s)"
-    if len(msg) + len(" to ") + len(str(res["merged_dir"])) + 7 <= 100:
+    if len(msg) + len(" to ") + len(str(res["merged_dir"])) + ui._TAG_WIDTH <= 100:
         ui.summary(f"{msg} to {res['merged_dir']}")
     else:
         ui.summary(msg)
@@ -1358,7 +1469,7 @@ def _cmd_cov_report(args: argparse.Namespace) -> int:
         cov_rows = [[k, f"{float(metrics[k]):.2f}%"] for k in (*ordered_keys, *extra_keys)]
         ui.compact_table(["METRIC", "COVERAGE"], cov_rows, right_align=[False, True])
     summary_msg = f"{res['simulator']} coverage report in {res['report_dir']}"
-    if len(summary_msg) + 7 <= 100:
+    if len(summary_msg) + ui._TAG_WIDTH <= 100:
         ui.summary(summary_msg)
     else:
         ui.summary(f"{res['simulator']} coverage report generated")
@@ -1435,7 +1546,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if out_text and not ui.is_quiet():
         print(out_text)
     summary_msg = f"updated solouvm to {res['version']} ({res['commit']}) at {res['bin_path']}"
-    if len(summary_msg) + 7 <= 100:
+    if len(summary_msg) + ui._TAG_WIDTH <= 100:
         ui.summary(summary_msg)
     else:
         ui.summary(f"updated solouvm to {res['version']} ({res['commit']})")
@@ -1528,6 +1639,7 @@ def _handlers() -> dict[str, Handler]:
         "validate": _cmd_validate,
         "schema": _cmd_schema,
         "list": _cmd_list,
+        "plan": _cmd_plan,
         "doctor": _cmd_doctor,
         "new": _cmd_new,
         "uvm sync": _cmd_uvm_sync,
@@ -1642,7 +1754,20 @@ def _main(argv: list[str] | None = None) -> int:
                 raise ConfigError("missing subcommand", code="CFG_INVALID")
             parser.print_usage(sys.stderr)
             return 2
-        check_role(args.role, canon)
+        check_role(args.role, "list" if canon == "plan" else canon)
+        if canon == "list":
+            rejected = [
+                f"--{name.replace('_', '-')}"
+                for name in ("seed", "seeds", "shard", "shard_seed", "order")
+                if getattr(args, name) is not None
+                and (name != "order" or args.order != "name")
+            ]
+            if rejected:
+                raise ConfigError(
+                    f"case catalog does not support {', '.join(rejected)}",
+                    code="CFG_INVALID",
+                    hint="use solouvm plan to preview jobs",
+                )
 
         hook_root: Path | None = None
         if canon and canon not in {"init", "help", "update", "completion", "schema"}:

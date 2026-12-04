@@ -15,6 +15,7 @@ from solouvm.errors import ConfigError
 from solouvm.init import init_project
 from solouvm.ops import (
     SCHEMAS,
+    DoctorCheck,
     format_doctor,
     format_show_config,
     get_schema,
@@ -101,7 +102,7 @@ def test_validate_and_doctor_selected_pkgs(
 
     _write(root / "case.py", 'from solouvm import Case\nCASES = [Case(name="smoke")]\n')
     assert main(["-c", str(root), "validate"]) == 0
-    assert capsys.readouterr().out.strip() == "[info] 0 errors, 0 warnings"
+    assert capsys.readouterr().out.strip() == "[info]  0 errors, 0 warnings"
 
     cfg = load_config(root)
     checks, ok = run_doctor(cfg, get_provider(cfg))
@@ -319,8 +320,37 @@ def test_run_doctor_passes_on_fake_project(tmp_path: Path) -> None:
     names = {c.name for c in checks}
     assert {"python", "config", "make", "simulator", "b_tools_and_workdir"} <= names
     text = format_doctor(checks)
-    assert "[info] (A) python:" in text
+    assert "[info]  (A) python:" in text
     assert "[ok]" not in text
+
+
+def test_doctor_wraps_detail_and_hint_under_their_text_columns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _minimal_project(tmp_path / "proj")
+    detail_prefix = "[warn]  (A) [sim=fake] probe: "
+    hint_prefix = "[info]  hint: "
+    detail_head = "x" * (98 - len(detail_prefix)) + " y"
+    hint_head = "x" * (98 - len(hint_prefix)) + " y"
+    check = DoctorCheck(
+        name="probe",
+        location="A",
+        ok=False,
+        required=False,
+        detail=f"{detail_head} detail continued",
+        hint=f"{hint_head} hint continued",
+    )
+    monkeypatch.setattr("solouvm.cli.run_doctor", lambda *_args: ([check], True))
+
+    assert main(["-c", str(root), "doctor"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"{detail_prefix}{detail_head}",
+        f"{' ' * len(detail_prefix)}detail continued",
+        f"{hint_prefix}{hint_head}",
+        f"{' ' * len(hint_prefix)}hint continued",
+        "",
+        "[info]  0/1 checks passed",
+    ]
 
 
 def test_run_doctor_fails_when_simulator_missing(

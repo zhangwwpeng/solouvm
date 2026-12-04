@@ -35,17 +35,17 @@ solouvm [全局参数] <命令> [命令参数]
 | `--role main\|triage` | 运行角色，默认 `main`；`triage` 下只允许只读命令与记录写入（AI-10） |
 | `--version` | 打印版本 |
 
-`gen`、`build`、`run`、`regress`、`check`、`files`、`list`、`config` 支持 `--sim NAME`，省略时使用 `default_simulator`。`validate` 和 `doctor` 默认检查全部实例，指定 `--sim` 可单独检查。全量 `doctor` 中，非默认实例的失败显示为警告。
+`gen`、`build`、`run`、`regress`、`check`、`files`、`list`、`plan`、`config` 支持 `--sim NAME`，省略时使用 `default_simulator`。`validate` 和 `doctor` 默认检查全部实例，指定 `--sim` 可单独检查。全量 `doctor` 中，非默认实例的失败显示为警告。
 
 `judge`、`wave`、`explain`、`status`、`log`、`stop`、`report` 与 `cov merge/report` 用 `--sim` 断言运行记录中的实例。`status` 和 `log` 省略 `--run` 时按 `--sim` 过滤。`rerun` 默认继承原运行实例，可用 `--sim` 换实例并生成新运行 ID。`init` 使用 `--simulator` 来生成配置。
 
 ### 1.3 选择参数
 
-用于 `list`、`gen`、`build`、`run`、`regress`、`notes`、`doc` 等需要挑选 case 的命令：
+用于 `plan`、`gen`、`build`、`run`、`regress` 等需要挑选 case 并展开 job 的命令。`list` 的目录筛选见下文。
 
 | 参数 | 说明 |
 |------|------|
-| `--case PATTERN` | 按名字选，支持通配，可重复（T-09） |
+| `--case PATTERN` | 按 case 名或别名选，支持通配，可重复（T-09） |
 | `--tag TAG` | 只选带此 tag 的 case，可重复；多个 tag 之间为"或" |
 | `--exclude-tag TAG` | 排除带此 tag 的 case，可重复，优先于 `--tag` |
 | `--stage LIST` | 按开发阶段选，如 `ready,signoff`；默认 `wip,ready,signoff`（T-19、M-18） |
@@ -64,7 +64,7 @@ solouvm [全局参数] <命令> [命令参数]
 `--json` 时，标准输出只有一个 JSON 对象（流式命令为 JSON Lines，每行一个事件）：
 
 ```json
-{"schema": 1, "command": "list", "ok": true, "data": {...}, "truncated": null, "next": ["solouvm gen --tag nightly"]}
+{"schema": 1, "command": "list", "ok": true, "data": {"total_cases": 0, "cases": []}, "truncated": null, "next": ["solouvm plan", "solouvm gen"]}
 ```
 
 出错时：
@@ -77,11 +77,13 @@ solouvm [全局参数] <命令> [命令参数]
 
 - `error.code` 是稳定的错误码，完整列表见 [formats.md](formats.md) §9（N-18）；
 - `truncated`：输出被截断时给出省略数量与继续查看的命令（N-19），例如 `{"omitted": 1840, "more": "solouvm log burst__4417 --lines 200-400"}`；
-- `next`：建议的下一步命令，人类输出模式下以 `next:` 行打印。
+- `next`：建议的下一步命令，人类输出模式下以 `[info]  next:` 行打印。
 
 默认的人类输出同样遵守输出上限：列表超过 50 行、日志超过 200 行时截断并提示，用全局参数 `--limit` 调整。多行同构列表统一按横向列对齐打印（数字列右对齐、空值用 `-`，超长文本按词折行控制在 100 列内）；单条详情记录使用竖向 `KEY : VALUE`。
 
-标准输出不是终端时（被 AI、管道、CI 读取），不输出颜色与控制字符；进度不做原地刷新，改为阶段跳转行、简洁状态行与每完成一个 job 打印一行（N-22）。在交互终端（TTY）下运行 `gen` / `build` / `run` / `regress` / `rerun` / `judge` 时，默认按阶段在底部状态栏上方展开固定高度的可折叠实时视口（滚动展示 hook 中的 `ctx.log()`/`print()` 与最新编译/仿真日志），阶段成功后自动收起并列对齐为单行 `✓ [i/5] stage  ...`，若阶段失败则保留尾部日志便于排查；传 `-v` 可全程保留展开的完整日志（非终端加 `-v` 亦可流式输出完整纯文本日志）。如需在收起后仍永久保留某条重要信息，可显式调用 `ctx.echo(...)` 或 `solouvm.echo(...)`（`--json` 与 `--quiet` 下自动静默）。
+人类模式下，阶段名、普通消息、摘要、`next:` 和警告或错误的正文均从第 9 列开始。超长消息按词折行，续行与该行正文对齐，路径等单个词保留完整。表格、键值详情与原始日志各自保留原有布局。
+
+标准输出不是终端时（被 AI、管道、CI 读取），不输出颜色与控制字符；进度不做原地刷新，改为阶段跳转行、简洁状态行与每完成一个 job 打印一行（N-22）。在交互终端（TTY）下运行 `gen` / `build` / `run` / `regress` / `rerun` / `judge` 时，默认按阶段在底部状态栏上方展开固定高度的可折叠实时视口（滚动展示 hook 中的 `ctx.log()`/`print()` 与最新编译/仿真日志），阶段成功后自动收起为 `[info]  <Stage>  ...`，若阶段失败则保留尾部日志便于排查；传 `-v` 可全程保留展开的完整日志（非终端加 `-v` 亦可流式输出完整纯文本日志）。如需在收起后仍永久保留某条重要信息，可显式调用 `ctx.echo(...)` 或 `solouvm.echo(...)`（`--json` 与 `--quiet` 下自动静默）。
 
 `--json` 模式下，`build` / `run` / `regress` / `rerun` 会按执行进度先输出 `stage_start`、`stage_done`、`hook_start`、`hook_done`、`build_cached`、`build_start`、`build_done`、`progress` 与 `job_done` 等 JSON Lines 事件，最后输出总信封对象。
 
@@ -91,7 +93,7 @@ solouvm [全局参数] <命令> [命令参数]
 
 | 类别 | 命令 |
 |------|------|
-| 只读 | `uvm diff`、`lint-style`、`list`、`files`、`config`、`validate`、`status`、`log`、`explain`、`wave`、`notes`、`history`、`progress`、`schema`、`help`、`completion`、`pkg list`、`triage packet`、`triage status` |
+| 只读 | `uvm diff`、`lint-style`、`list`、`plan`、`files`、`config`、`validate`、`status`、`log`、`explain`、`wave`、`notes`、`history`、`progress`、`schema`、`help`、`completion`、`pkg list`、`triage packet`、`triage status` |
 | 记录写入 | `bug add`、`bug update`（只能改自己登记且尚未审查的 bug）、`note add`、`todo add`、`triage write` |
 
 其余命令（`gen`、`build`、`regress`、`rerun`、`stop`、`clean`、`triage plan`、`triage review`、`todo done` 等）一律拒绝，错误码 `ROLE_DENIED`，退出码 2。
@@ -166,14 +168,28 @@ solouvm.conf.py:12: error: unknown key 'regres' in CFG; did you mean 'regress'?
 
 ### `solouvm list`
 
-列出将要执行的 job，不生成、不执行（T-11）。接受全部选择参数。
+按名称排序，列出所有阶段的 case。`ALIAS` 显示别名，未设置时显示 `-`。`GROUP` 显示 Suite 名，`FILE` 显示项目根相对路径和可知的定义行号，`BUGS` 统计该 case 中 `open` 与 `fixed` 的 Bug。
 
 ```text
-JOB          CASE   SEED  BUILD    TAGS         STAGE
-burst__4417  burst  4417  default  nightly,axi  wip
-smoke__1     smoke     1  default  -            ready
+CASE   ALIAS   GROUP    FILE              STAGE  TAGS         OWNER  BUGS
+burst  tb_000  nightly  cases/burst.py:8  wip    nightly,axi  lchen     2
+smoke  -       -        case.py:4         ready  -            -         0
+```
 
-2 jobs from 2 cases
+可用 `--case`、`--tag`、`--exclude-tag`、`--stage`、`--build` 及 `--owner` 筛选。`--owner` 精确匹配负责人。空选择报 `SELECT_EMPTY`，加 `--allow-empty` 可返回空目录。种子、分片和 `--order duration` 参数请传给 `solouvm plan`。
+
+`--json` 的 `data` 包含 `total_cases` 和 `cases`。每项包含 `name`、`alias`（未设置时为 `null`）、`group`（Suite 名数组，未分组为空数组）、`file`、`line`（未知时为 `null`）、`stage`、`tags`、`owner`（未指定时为 `null`）、`bugs`（`open`、`fixed` 和两者之和 `total`）。`--limit` 截断 `cases`，`total_cases` 仍为匹配总数。
+
+### `solouvm plan`
+
+预览即将执行的 job（case × seed）。命令接受 §1.3 的全部 job 选择参数。`--json` 的 `data` 包含 `total_jobs`、`total_cases` 和 `jobs`，每条 job 包含 `job_id`、`case`、`alias`（未设置时为 `null`）、`seed`、`build`、`tags`、`stage`。job ID 和产物路径使用 case 原名。
+
+```text
+JOB          CASE   ALIAS   SEED  BUILD    TAGS         STAGE
+burst__4417  burst  tb_000  4417  default  nightly,axi  wip
+smoke__1     smoke  -          1  default  -            ready
+
+[info]  2 jobs from 2 cases
 ```
 
 ### `solouvm doctor`（M2）
@@ -229,6 +245,13 @@ smoke__1     smoke     1  default  -            ready
 
 收集、生成全部产物，不 push、不执行。接受选择参数。产物位置见 [architecture.md](architecture.md) §4。
 
+```text
+[info]  Generate  planned 2 jobs (run.mk, filelist)     0.34s
+[info]  generated run 20261203-204600-03f5 (2 jobs)
+[info]  next: make build
+[info]  next: make regress
+```
+
 ### `solouvm build`
 
 gen → push → 在 B 上编译。默认编译所选 case 用到的全部 build mode。
@@ -249,10 +272,13 @@ gen → push → build → run → judge → report。两者流程相同，区�
 | `regress` | 选择全部可回归的 case（见 config.md §5.1 的 stage 表） |
 | `run` | 报错，要求至少给出 `--case` 或 `--tag`，避免误跑全量 |
 
-默认阻塞，执行 `gen` → `push` → `build` → `run` → `judge` 五个核心阶段，并在各阶段切换时使用 `[1/5] Generate` → `[2/5] Sync` → `[3/5] Compile` → `[4/5] Simulate` → `[5/5] Judge` 列对齐展示（对应内部阶段名 `gen`/`push`/`build`/`run`/`judge` 用于 hook 脚本 `pre_hook_<阶段>.py` / `post_hook_<阶段>.py` 与 `--json` 事件）；交互终端默认在每个阶段进行时于固定高度的 `▾ [i/5] <Stage>` 视口内实时滚动 hook 输出与编译/仿真日志，成功后自动收起为列对齐的单行 `✓ [i/5] <Stage>`（失败保留尾部日志，传 `-v` 保持展开），结尾以单张统一表格汇总运行与全部 job 结果，底部状态栏稳定单行显示当前阶段进度与耗时；输出不是终端时改为阶段行与简洁状态行（加 `-v` 可实时输出完整编译与仿真日志），`--json` 时输出 `stage_*`、`hook_*`、`build_*`、`progress` 与 `job_done` 等 JSON Lines 事件（H-13）：
+默认阻塞，按顺序显示 `Generate`、`Sync`、`Compile`、`Simulate` 和 `Judge`。对应的内部阶段名 `gen`、`push`、`build`、`run`、`judge` 用于 hook 脚本 `pre_hook_<阶段>.py` / `post_hook_<阶段>.py` 与 `--json` 事件。交互终端在固定高度的视口里滚动显示 hook 与编译、仿真日志，底部状态栏显示当前进度与耗时。阶段成功后自动收起，失败时保留尾部日志，`-v` 可保持展开。结束时汇总运行与 job 结果。管道模式打印阶段行与简洁状态行，`-v` 可实时输出完整编译和仿真日志。`--json` 输出 `stage_*`、`hook_*`、`build_*`、`progress` 与 `job_done` 等 JSON Lines 事件（H-13）。
 
 ```text
-[12:03:41] 37/120 done  pass 33  fail 3  error 1  running 16  queued 67  eta 41m
+[info]  Simulate  smoke__1 try1 finished (rc=0)         0.01s
+[info]  Simulate  finished 1 job (j=4)                  0.16s
+[info]  Judge     evaluating 1 job
+[info]  Judge     1/1 passed                            0.01s
 ```
 
 按 Ctrl-C：终止 B 上本轮全部 job，对已完成的 job 判定并输出报告，退出码 130（Q3）。某个编译模式编译失败时，依赖它的 job 不执行、记为 `error`，其他模式的 job 照常执行，最终退出码 2（D-07）。
@@ -380,7 +406,7 @@ solouvm wave burst__4417 --signals tb_top.dut.araddr,tb_top.dut.arvalid --from 1
 | 用法 | 说明 |
 |------|------|
 | `solouvm history` | 最近 N 轮：时间、git commit、通过率、耗时（Y-04） |
-| `solouvm history CASE` | 某个 case 在各轮的结果（Y-05） |
+| `solouvm history CASE` 或 `solouvm history --case CASE` | 按 case 名或别名查询各轮结果（Y-05） |
 
 ## 6. case 记录
 
@@ -455,8 +481,8 @@ TASK                    KIND  CASES     REASON
 20261103-101500-a1b2/2  pass  axi_wrap  stage=wip
 20261103-101500-a1b2/3  pass  smoke     weak signal: sim time 0ns
 
-3 triage task(s) for run 20261103-101500-a1b2
-next: solouvm triage packet 20261103-101500-a1b2/1
+[info]  3 triage task(s) for run 20261103-101500-a1b2
+[info]  next: solouvm triage packet 20261103-101500-a1b2/1
 ```
 
 | 参数 | 说明 |

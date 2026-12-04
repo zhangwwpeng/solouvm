@@ -468,6 +468,7 @@ CASES = [
     Case(name="smoke", uvm_test="axi_smoke_test", owner="wp"),     # 默认 stage="wip"
     Case(
         name="burst",
+        alias="tb_000",
         uvm_test="axi_burst_test",
         params={"NUM": 32, "FAST": True},
         tags=("nightly", "axi"),
@@ -517,6 +518,9 @@ CASES = [
 | `expect` | list[Expect] | `[]` | 机械可查的通过条件，见 §5.5；`ready` 及以上必填 | J-18 |
 | `doc` | str | `""` | 说明文档，markdown；首尾空白与公共缩进会被去掉 | M-01 |
 | `notes` | list | `[]` | 记录；约定写在最后一个参数 | M-02 |
+| `alias` | str \| None | `None` | 用于显示和 `--case` 选择的短别名，例如 `tb_000`。字符规则与 `name` 相同，且不得与任何 case 名或其它别名重复 | |
+
+job ID、产物目录和历史记录使用 `name`。Suite 展开时保留 case 的别名。
 
 `stage` 与选择的关系（M-18、T-19）：
 
@@ -528,6 +532,8 @@ CASES = [
 | `deprecated` | 不跑 | 跑，并给出警告 | 跑，并给出警告 |
 
 CI 或夜间回归只想跑已就绪的 case 时，用 `regress --stage ready,signoff`。
+
+`solouvm list` 的目录默认包含所有阶段，并显示 Suite 分组及 `open`、`fixed` Bug 总数。`solouvm plan` 使用执行选择规则展开种子。
 
 ### 5.2 记录类型
 

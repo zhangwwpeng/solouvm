@@ -102,8 +102,11 @@ def test_pkg_diagnostic_order_filters_and_columns(tmp_path: Path, capsys: pytest
     assert _run(tmp_path, capsys, "validate")["valid"]
     assert main(["-c", str(tmp_path), "files", "--pkg", "alpha", "--verbose", "--libs"]) == 0
     text = capsys.readouterr().out
-    assert all(column in text for column in ("PKG", "KIND", "SOURCE", "PRIORITY", "USE#", "FILES",
-                                             "INCDIR", "DEFINE", "LIB", "STATUS", "GROUP", "PATH", "NOTE"))
+    assert all(token in text for token in (
+        "PKG  alpha", "kind=rtl", "source=dir:alpha", "priority=10 (pkg)", "use#=2",
+        "files=2", "incdir=1", "define=1", "lib=1", "status=ready",
+        "GROUP", "PATH", "PRIORITY", "NOTE", "INCDIRS", "DEFINES", "LIBS",
+    ))
     assert "10 (pkg)" in text and "alpha/inc" in text and "FLAG" in text and "cells.v" in text
 
 

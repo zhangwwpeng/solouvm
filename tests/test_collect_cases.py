@@ -77,6 +77,7 @@ def test_suite_expand_merges_defaults_and_preserves_overrides() -> None:
         opts=["+C"],
         env={"E": "case"},
         tags=("axi", "fast"),
+        alias="tb_000",
     )
     c_override = Case(
         name="axi_cov",
@@ -120,6 +121,7 @@ def test_suite_expand_merges_defaults_and_preserves_overrides() -> None:
     assert first.retry == 1
     assert first.seeds == "1-3"
     assert first.owner == "wp"
+    assert first.alias == "tb_000"
 
     assert second.tags == ("nightly", "axi", "cov")
     assert second.build == "cov"
@@ -129,6 +131,7 @@ def test_suite_expand_merges_defaults_and_preserves_overrides() -> None:
     assert second.retry == 3
     assert second.seeds == [99]
     assert second.owner == "alice"
+    assert second.alias is None
 
     # Original Case objects remain untouched
     assert c_default.build == "default"
@@ -153,6 +156,40 @@ def test_result_export_and_defaults() -> None:
 
 
 # ---------------------------------------------------------------- Case collection
+
+
+@pytest.mark.parametrize("alias", ["", "bad name", "a__b", 123])
+def test_invalid_case_alias(alias: object) -> None:
+    err = _raises("CASE_INVALID", Case, name="valid", alias=alias)
+    assert "alias" in err.message
+
+
+@pytest.mark.parametrize(
+    ("first_alias", "second_alias", "line", "other_line", "other_name"),
+    [
+        ("tb_000", "tb_000", 4, 3, "first"),
+        ("second", None, 3, 4, "second"),
+        ("first", None, 3, 3, "first"),
+    ],
+)
+def test_case_alias_conflict_reports_both_sources(
+    project: Path, first_alias: str, second_alias: str | None,
+    line: int, other_line: int, other_name: str,
+) -> None:
+    case_file = _write(
+        project / "case.py",
+        f"""\
+        from solouvm import Case
+        CASES = [
+            Case("first", alias={first_alias!r}),
+            Case("second", alias={second_alias!r}),
+        ]
+        """,
+    )
+    err = _raises("CASE_INVALID", collect_cases_with_sources, _load(project))
+    assert err.file == str(case_file)
+    assert err.line == line
+    assert f"case {other_name!r} at {case_file}:{other_line}" in err.message
 
 
 def test_collect_cases_from_case_py_variants(project: Path) -> None:

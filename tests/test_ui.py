@@ -53,7 +53,7 @@ def test_missing_vendor_dir_falls_back_cleanly(monkeypatch, tmp_path, capsys):
         assert omitted == 0
 
         out = capsys.readouterr().out
-        assert "[info] plain info" in out
+        assert "[info]  plain info" in out
         assert "COL" in out
         assert "val" in out
         assert "\x1b[" not in out
@@ -124,9 +124,9 @@ def test_non_tty_has_no_ansi_escapes(capsys):
     captured = capsys.readouterr()
     assert "\x1b[" not in captured.out
     assert "\x1b[" not in captured.err
-    assert "[info] hello [red]world[/red]" in captured.out
-    assert "[info] 1/2 done" in captured.out
-    assert "[info] 2 jobs from 2 cases" in captured.out
+    assert "[info]  hello [red]world[/red]" in captured.out
+    assert "[info]  1/2 done" in captured.out
+    assert "[info]  2 jobs from 2 cases" in captured.out
     assert "JOB       CASE\nburst__1  burst\nsmoke__2  smoke" in captured.out
 
 
@@ -143,7 +143,7 @@ def test_tty_uses_rich_when_not_json(monkeypatch):
     ui.table(["JOB", "STAGE"], [["burst__1", "wip"]])
     out = buf.getvalue()
     plain = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", out)
-    assert "[info] UVM_ERROR [AXI_SCB] [b]literal" in plain
+    assert "[info]  UVM_ERROR [AXI_SCB] [b]literal" in plain
     assert "burst__1" in out
     assert "┏" not in plain
     assert "JOB       STAGE\nburst__1  wip" in plain
@@ -187,7 +187,7 @@ def test_live_runner_tty_and_non_tty_modes(monkeypatch, capsys):
     tty_out = buf.getvalue()
     tty_plain = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", tty_out)
     assert "[AXI_MON] compiling a.sv" in tty_out
-    assert "[info] via active live [uvm_pkg]" in tty_plain
+    assert "[info]  via active live [uvm_pkg]" in tty_plain
 
 
 def test_live_runner_collapsible_stages_and_verbose_mode(monkeypatch):
@@ -271,6 +271,32 @@ def test_live_runner_collapsible_stages_and_verbose_mode(monkeypatch):
     assert f"[info]  Generate  {'planned 1 job (run.mk, filelist)':<34}    0.02s" in plain_v
 
 
+def test_warning_on_shared_terminal_uses_live_frame_and_stays_on_stderr(monkeypatch):
+    stdout = _TtyBuffer()
+    stderr = _TtyBuffer()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr(ui, "stderr_shares_stdout_tty", lambda: True)
+    ui.setup()
+
+    with ui.live_runner() as live:
+        ui.stage_start("run", "working")
+        ui.warning("shared terminal warning")
+        assert live.is_collapsible_stage
+        ui.stage_done("run", "finished")
+        assert not live.is_collapsible_stage
+        ui.warning("between stages warning")
+
+    assert "shared terminal warning" not in stdout.getvalue()
+    assert "\x1b[2K" in stderr.getvalue()
+    assert "shared terminal warning" in stderr.getvalue()
+    assert "between stages warning" not in stdout.getvalue()
+    warning_segment = stderr.getvalue().split("shared terminal warning", 1)[1]
+    assert "\x1b[2K" in warning_segment
+    assert "between stages warning" in warning_segment
+
+
 def test_stage_info_aligns_with_stage_lines(monkeypatch, capsys):
     ansi_re = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
     ui.setup(json_mode=False, quiet=False, verbose=0)
@@ -336,7 +362,7 @@ def test_ui_echo_persists_above_collapsible_stage_and_respects_json_quiet(monkey
         assert not live._stage_lines
 
     plain = ansi_re.sub("", buf.getvalue())
-    assert "[info] [hooks/post_hook_judge.py] PERSIST_MSG [OK]" in plain
+    assert "[info]  [hooks/post_hook_judge.py] PERSIST_MSG [OK]" in plain
     assert "[info] " in plain and "test_ui.py] AUTO_SRC_MSG" in plain
     assert f"[info]  Generate  {'planned 1 job (run.mk, filelist)':<34}    0.03s" in plain
 
@@ -502,8 +528,8 @@ def test_quiet_mode_suppresses_info_status_and_table_but_keeps_summary_and_error
     ui.error("bad thing")
 
     captured = capsys.readouterr()
-    assert captured.out == "[info] final summary\n"
-    assert "[warn] deprecated case\n" in captured.err
+    assert captured.out == "[info]  final summary\n"
+    assert "[warn]  deprecated case\n" in captured.err
     assert "[error] bad thing\n" in captured.err
 
 
@@ -515,10 +541,10 @@ def test_error_does_not_double_prefix(capsys):
     ui.error("solouvm: error: legacy prefix")
     ui.error("error: short prefix")
     captured = capsys.readouterr()
-    assert captured.out.splitlines() == ["[info] already tagged info"]
+    assert captured.out.splitlines() == ["[info]  already tagged info"]
     assert captured.err.splitlines() == [
-        "[warn] legacy warn",
-        "[warn] already tagged warn",
+        "[warn]  legacy warn",
+        "[warn]  already tagged warn",
         "[error] already formatted",
         "[error] legacy prefix",
         "[error] short prefix",
@@ -563,16 +589,16 @@ def test_unified_coloring_and_top_level_logging_api(monkeypatch, capsys):
 
     plain_out = ansi_re.sub("", tty_out)
     plain_err = ansi_re.sub("", tty_err)
-    assert "[info] (A) python: 3.13" in plain_out
-    assert "[warn] (A) slang: missing" in plain_out
+    assert "[info]  (A) python: 3.13" in plain_out
+    assert "[warn]  (A) slang: missing" in plain_out
     assert "[error] (B) vcs: missing" in plain_out
-    assert "[info] hint: install vcs" in plain_out
-    assert "[info] 1/3 checks passed" in plain_out
-    assert "[info] top info" in plain_out
-    assert "[info] [custom.py] top echo" in plain_out
-    assert "[warn] top warn" in plain_err
+    assert "[info]  hint: install vcs" in plain_out
+    assert "[info]  1/3 checks passed" in plain_out
+    assert "[info]  top info" in plain_out
+    assert "[info]  [custom.py] top echo" in plain_out
+    assert "[warn]  top warn" in plain_err
     assert "[error] top error" in plain_err
-    assert "[cmd] echo hi" in plain_err
+    assert "[cmd]   echo hi" in plain_err
 
     monkeypatch.undo()
     ui.setup(json_mode=False, quiet=False, verbose=2)
@@ -582,8 +608,8 @@ def test_unified_coloring_and_top_level_logging_api(monkeypatch, capsys):
     ui.command_log(["echo", "plain"])
     cap = capsys.readouterr()
     assert "\x1b[" not in cap.out and "\x1b[" not in cap.err
-    assert cap.out == "[info] plain top info\n"
-    assert cap.err == "[warn] plain top warn\n[error] plain top error\n[cmd] echo plain\n"
+    assert cap.out == "[info]  plain top info\n"
+    assert cap.err == "[warn]  plain top warn\n[error] plain top error\n[cmd]   echo plain\n"
 
 
 # ---------- ui.py: -vv command tracing (Z-07) ----------
@@ -702,7 +728,7 @@ def test_emit_next_modes(capsys):
     ui.setup(json_mode=False, quiet=False)
     output.emit_next(["solouvm gen --tag nightly", "solouvm validate"])
     assert capsys.readouterr().out == (
-        "[info] next: solouvm gen --tag nightly\n[info] next: solouvm validate\n"
+        "[info]  next: solouvm gen --tag nightly\n[info]  next: solouvm validate\n"
     )
 
     ui.setup(quiet=True)
@@ -712,6 +738,36 @@ def test_emit_next_modes(capsys):
     ui.setup(json_mode=True)
     output.emit_next(["solouvm gen"])
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("tty", [False, True])
+def test_mixed_tagged_output_uses_one_text_column(monkeypatch, tty):
+    stdout = _TtyBuffer() if tty else io.StringIO()
+    stderr = _TtyBuffer() if tty else io.StringIO()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "120")
+    ui.setup()
+
+    long_text = " ".join(["details"] * 16)
+    ui.stage_start("gen", long_text)
+    ui.stage_done("gen", "planned")
+    ui.stage_info("build", "failed", ok=False)
+    ui.summary("[info] generated run")
+    ui.echo("persistent", source="hook.py")
+    ui.hook_notice("post", "gen", "", status="done")
+    output.emit_next([f"solouvm gen {long_text}"])
+    ui.warning(long_text)
+    ui.error("[error] invalid\n[info] hint: try again")
+
+    ansi = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+    lines = ansi.sub("", stdout.getvalue() + stderr.getvalue()).splitlines()
+    tagged = [re.match(r"^\[\w+\]\s+(\S)", line) for line in lines if line.startswith("[")]
+    assert len(tagged) == 10
+    assert all(match is not None and match.start(1) == 8 for match in tagged)
+    assert all(len(line) <= 100 for line in lines)
+    assert sum(line.startswith(" " * 8) for line in lines) == 3
 
 
 def test_fail_json_and_human_modes(capsys):
@@ -743,7 +799,7 @@ def test_fail_json_and_human_modes(capsys):
     assert captured.out == ""
     assert captured.err == (
         "[error] solouvm.conf.py:12: unknown key 'regres' in CFG\n"
-        "[info] hint: did you mean 'regress'?\n"
+        "[info]  hint: did you mean 'regress'?\n"
     )
 
 
@@ -912,7 +968,7 @@ def test_cli_aligned_outputs_and_json_unchanged(tmp_path, monkeypatch, capsys):
         encoding="utf-8",
     )
 
-    # pkg sync + pkg list + files + list
+    # pkg sync + pkg list + files + plan
     assert main(["-c", str(proj), "pkg", "sync"]) == 0
     sync_out = capsys.readouterr().out
     assert "ORDER" in sync_out and "NAME" in sync_out and "STATUS" in sync_out
@@ -927,12 +983,12 @@ def test_cli_aligned_outputs_and_json_unchanged(tmp_path, monkeypatch, capsys):
     files_out = capsys.readouterr().out
     assert "PKG" in files_out and "GROUP" in files_out
 
-    assert main(["-c", str(proj), "list"]) == 0
-    list_out = capsys.readouterr().out
-    list_lines = list_out.splitlines()
-    assert list_lines[0].startswith("JOB") and "SEED" in list_lines[0]
-    assert "smoke__1" in list_out and "-" in list_out
-    assert all(len(ln) <= 100 for ln in list_lines)
+    assert main(["-c", str(proj), "plan"]) == 0
+    preview_out = capsys.readouterr().out
+    preview_lines = preview_out.splitlines()
+    assert preview_lines[0].startswith("JOB") and "SEED" in preview_lines[0]
+    assert "smoke__1" in preview_out and "-" in preview_out
+    assert all(len(ln) <= 100 for ln in preview_lines)
 
     # Create a run + results to test status, status --run, history, report
     run_id = "20261130-120000-test"
@@ -1023,11 +1079,11 @@ def test_cli_aligned_outputs_and_json_unchanged(tmp_path, monkeypatch, capsys):
     assert cov_json["ok"] is True
     assert cov_json["data"]["metrics"] == {"total": 87.5, "line": 92.3}
 
-    assert main(["-c", str(proj), "--json", "list"]) == 0
-    list_json = json.loads(capsys.readouterr().out)
-    assert list_json["data"]["total_jobs"] == 3
-    assert set(list_json["data"]["jobs"][0].keys()) == {
-        "job_id", "case", "seed", "build", "tags", "stage"
+    assert main(["-c", str(proj), "--json", "plan"]) == 0
+    preview_json = json.loads(capsys.readouterr().out)
+    assert preview_json["data"]["total_jobs"] == 3
+    assert set(preview_json["data"]["jobs"][0].keys()) == {
+        "job_id", "case", "alias", "seed", "build", "tags", "stage"
     }
 
     for json_cmd in (

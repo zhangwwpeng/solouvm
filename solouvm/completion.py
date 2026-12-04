@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from solouvm.backends import BACKENDS
 from solouvm.cli_parser import Handler, build_parser
 from solouvm.errors import ConfigError
-from solouvm.model import _CONFIDENCES, _JOB_STATUSES, _REQUIRED, _VERDICTS
+from solouvm.model import _CONFIDENCES, _JOB_STATUSES, _REQUIRED, _VERDICTS, Stage
 from solouvm.notes.query import VALID_NOTE_TYPES
 from solouvm.ops import HELP_TOPICS, SCHEMAS
 from solouvm.roles import VALID_ROLES
@@ -39,6 +39,8 @@ def _static_extra_choices() -> dict[tuple[str, str], tuple[str, ...]]:
         ("", "--role"): tuple(sorted(VALID_ROLES)),
         ("init", "--simulator"): tuple(BACKENDS.keys()),
         ("init", "--agents"): ("claude",),
+        ("list", "--stage"): tuple(stage.value for stage in Stage),
+        ("plan", "--stage"): tuple(stage.value for stage in Stage if stage is not Stage.PLANNED),
         ("rerun", "--status"): tuple(sorted(_JOB_STATUSES)),
         ("notes", "--type"): tuple(sorted(VALID_NOTE_TYPES)),
         ("notes", "--status"): notes_statuses,

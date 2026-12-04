@@ -7,6 +7,7 @@ import textwrap
 from dataclasses import dataclass, field, fields, replace
 from datetime import date, datetime
 from enum import Enum
+from fnmatch import fnmatch
 
 from solouvm.errors import ConfigError
 from solouvm.units import parse_duration, parse_sim_time_ns
@@ -493,10 +494,10 @@ def validate_records(case: Case) -> None:
 # ---------------------------------------------------------------- Case / Suite 共享校验
 
 
-def _validate_case_name(kind: str, name: object) -> None:
+def _validate_case_name(kind: str, name: object, *, field_name: str = "name") -> None:
     if not isinstance(name, str) or not _CASE_NAME.fullmatch(name) or "__" in name:
         raise _case_error(
-            f"{kind} field 'name' has invalid value {name!r}: only letters, digits, "
+            f"{kind} field {field_name!r} has invalid value {name!r}: only letters, digits, "
             "'_', '-', '.' are allowed and '__' is reserved"
         )
 
@@ -584,9 +585,14 @@ class Case:
     expect: list[Expect] = field(default_factory=list)
     doc: str = ""
     notes: list[object] = field(default_factory=list)
+    groups: tuple[str, ...] = field(default=(), compare=False)
+    alias: str | None = None
 
     def __post_init__(self) -> None:
         self._check_name()
+        if self.alias is not None:
+            _validate_case_name(f"case {self.name!r}", self.alias, field_name="alias")
+        self.groups = tuple(_validate_str_seq(f"case {self.name!r}", "groups", self.groups))
         self._check_stage()
         self._check_expect_fail()
         self._check_durations()
@@ -597,6 +603,12 @@ class Case:
             # 去掉首尾空白与公共缩进（config.md §5.1）
             self.doc = textwrap.dedent(self.doc).strip()
         validate_records(self)
+
+    def matches(self, pattern: str) -> bool:
+        """Match a case selector against the name or alias."""
+        return fnmatch(self.name, pattern) or (
+            self.alias is not None and fnmatch(self.alias, pattern)
+        )
 
     def _error(self, message: str) -> ConfigError:
         return _case_error(f"case {self.name!r}: {message}")
@@ -711,6 +723,7 @@ class Suite:
                     retry=case.retry if case.retry is not None else self.retry,
                     checks=dict(case.checks),
                     tags=tuple(dict.fromkeys([*self.tags, *case.tags])),
+                    groups=tuple(dict.fromkeys([*case.groups, self.name])),
                     owner=case.owner if case.owner is not None else self.owner,
                     stage=(
                         self.stage if self.stage is not None and case.stage == "wip" else case.stage

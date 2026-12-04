@@ -11,7 +11,7 @@ from solouvm.update import DEFAULT_UPDATE_REPO
 
 Handler = Callable[[argparse.Namespace], int]
 SIM_COMMANDS = frozenset({
-    "gen", "build", "run", "regress", "check", "files", "list", "config", "validate",
+    "gen", "build", "run", "regress", "check", "files", "list", "plan", "config", "validate",
     "doctor", "cov merge", "cov report", "judge", "wave", "explain", "status", "log",
     "stop", "rerun", "report",
     "pkg list", "pkg sync", "pkg update",
@@ -73,23 +73,30 @@ def add_global_flags(parser: argparse.ArgumentParser, *, suppress: bool) -> None
     )
 
 
-def add_selection_flags(parser: argparse.ArgumentParser, *, include_full: bool = True) -> None:
+def add_selection_flags(
+    parser: argparse.ArgumentParser, *, include_full: bool = True, catalog: bool = False
+) -> None:
     """Register shared case/job selection options (cli.md §1.3)."""
-    parser.add_argument("--case", action="append", default=[], help="Case name glob pattern")
+    parser.add_argument("--case", action="append", default=[], help="Case name or alias glob pattern")
     parser.add_argument("--tag", action="append", default=[], help="Select cases with tag")
     parser.add_argument("--exclude-tag", action="append", default=[], help="Exclude cases with tag")
     if include_full:
         parser.add_argument("--stage", default=None, help="Comma-separated stages")
+        parser.add_argument("--build", default=None, help="Select cases using build mode")
+        parser.add_argument("--allow-empty", action="store_true", help="Return 0 when empty")
+        if catalog:
+            parser.add_argument("--owner", help="Select cases assigned to this owner")
+            for name in ("--seed", "--seeds", "--shard", "--shard-seed", "--order"):
+                parser.add_argument(name, nargs="?", const="", help=argparse.SUPPRESS)
+            return
         parser.add_argument("--seed", type=int, default=None, help="Single seed override")
         parser.add_argument("--seeds", default=None, help="Seed range/random spec override")
-        parser.add_argument("--build", default=None, help="Select cases using build mode")
         parser.add_argument("--shard", default=None, help="Shard selection I/N")
         parser.add_argument(
             "--shard-seed",
             default=None,
             help="Shared RNG key for deterministic random:N across shards",
         )
-        parser.add_argument("--allow-empty", action="store_true", help="Return 0 when empty")
         parser.add_argument(
             "--order",
             choices=("name", "duration"),
@@ -175,7 +182,12 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p = _add_sub(sub, "schema", "schema", handlers, common, "Show JSON schemas")
     p.add_argument("name", nargs="?", default=None, help="Schema name")
 
-    p = _add_sub(sub, "list", "list", handlers, common, "List planned jobs without running")
+    p = _add_sub(sub, "list", "list", handlers, common, "List cases and their source metadata")
+    add_selection_flags(p, catalog=True)
+
+    p = _add_sub(
+        sub, "plan", "plan", handlers, common, "Preview jobs (case × seed) without running"
+    )
     add_selection_flags(p)
 
     _add_sub(sub, "doctor", "doctor", handlers, common, "Check A and B environment readiness")
@@ -205,7 +217,7 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     add_selection_flags(p)
 
     p = _add_sub(sub, "build", "build", handlers, common, "Compile selected build modes")
-    p.add_argument("--case", action="append", default=[])
+    p.add_argument("--case", action="append", default=[], help="Case name or alias glob pattern")
     p.add_argument("--tag", action="append", default=[])
     p.add_argument("--exclude-tag", action="append", default=[])
     p.add_argument("--stage", default=None)
@@ -300,7 +312,8 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", dest="output_path", default=None)
 
     p = _add_sub(sub, "history", "history", handlers, common, "Show run or case history")
-    p.add_argument("case", nargs="?", default=None)
+    p.add_argument("case", nargs="?", default=None, help="Case name or alias")
+    p.add_argument("--case", dest="case_filter", help="Case name or alias")
 
     # Case records & triage
     p = _add_sub(sub, "notes", "notes", handlers, common, "Query bugs/todos/logs/notes")

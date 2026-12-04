@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import pty
+import re
 import select
+import shlex
+import shutil
 import stat
+import struct
 import subprocess
 import sys
+import termios
 import textwrap
 import threading
 import time
@@ -173,7 +179,10 @@ def test_build_reuses_ok_and_rebuild_forces_new_dir_and_fail_reports_line(tmp_pa
     assert "FAKE-ERROR" in exc.value.message
 
 
-def test_regress_mixed_build_failure_runs_healthy_mode_and_exits_2(tmp_path: Path) -> None:
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_regress_mixed_build_failure_runs_healthy_mode_and_exits_2(
+    tmp_path: Path, json_mode: bool,
+) -> None:
     root = _setup_project(
         tmp_path / "proj",
         case_body="""\
@@ -205,9 +214,13 @@ def test_regress_mixed_build_failure_runs_healthy_mode_and_exits_2(tmp_path: Pat
         """,
     )
     cfg, files, plan, prov = _make_plan(root, "r-mix")
-    results, payload, code = run_regression(
-        config=cfg, plan=plan, provider=prov, files=files, jobs=2
-    )
+    try:
+        ui.setup(json_mode=json_mode)
+        results, payload, code = run_regression(
+            config=cfg, plan=plan, provider=prov, files=files, jobs=2
+        )
+    finally:
+        ui.reset()
     assert code == 2
     assert payload is not None
     by_case = {r.case: r for r in results}
@@ -917,7 +930,162 @@ def test_run_regression_streams_build_and_sim_logs_without_duplication(
         ui.reset()
 
 
-def test_pty_live_build_and_regress_with_rich(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("cli_args", "fail_stage"),
+    [
+        (("run", "--case", "smoke"), ""),
+        (("run", "--case", "smoke"), "COMPILE"),
+        (("run", "--case", "smoke"), "SIM"),
+        (("run", "--case", "smoke", "--retry", "1"), "RETRY"),
+        (("run", "--case", "smoke"), "WAVE"),
+        (("build",), "COMPILE"),
+        (("regress",), ""),
+        (("regress", "--detach"), ""),
+        (("regress", "--detach"), "DETACH"),
+    ],
+)
+def test_cli_json_captures_launcher_output(
+    tmp_path: Path, cli_args: tuple[str, ...], fail_stage: str,
+) -> None:
+    root = _setup_project(tmp_path / "proj")
+    if fail_stage in {"RETRY", "WAVE"}:
+        _write(
+            root / "case.py",
+            'from solouvm import Case\n'
+            'CASES = [Case(name="smoke", opts=["+SOLOUVM_FAKE_MODE=uvm_error"])]\n',
+        )
+        wave_on_fail = "all" if fail_stage == "WAVE" else False
+        _write(
+            root / "solouvm.conf.py",
+            f"""\
+            CFG = {{
+                "simulators": [{{"name": "fake", "builtin": "fake"}}],
+                "top": "tb_top",
+                "regress": {{"retry_on": ["fail"], "wave_on_fail": {wave_on_fail!r}}},
+            }}
+            """,
+        )
+    bash = shutil.which("bash")
+    assert bash is not None
+    wrapper = _write(
+        root / "test-bin" / "bash",
+        f"""\
+        #!/bin/sh
+        case "$1" in
+            */launch.sh)
+                case " $* " in
+                    *" --detach "*) stage=DETACH ;;
+                    *" TRY=2 WAVE=1 "*) stage=WAVE ;;
+                    *" TRY=2 WAVE=0 "*) stage=RETRY ;;
+                    *" run/"*) stage=SIM ;;
+                    *) stage=COMPILE ;;
+                esac
+                printf 'TEST_LAUNCH_%s_STDOUT\\n' "$stage"
+                printf 'TEST_LAUNCH_%s_STDERR\\n' "$stage" >&2
+                if [ "$TEST_FAIL_STAGE" = "$stage" ]; then
+                    case "$stage" in
+                        COMPILE|RETRY|WAVE) exit 2 ;;
+                        *) exit 3 ;;
+                    esac
+                fi
+                ;;
+        esac
+        exec {shlex.quote(bash)} "$@"
+        """,
+    )
+    wrapper.chmod(0o755)
+    proc = subprocess.run(
+        [sys.executable, "-m", "solouvm", "-c", str(root), "--json", *cli_args],
+        cwd=root,
+        env={
+            **os.environ,
+            "PATH": f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}",
+            "PYTHONPATH": str(Path(__file__).resolve().parent.parent),
+            "TEST_FAIL_STAGE": fail_stage,
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    run_path = run_dir(root, resolve_run_id(root, None))
+    if "--detach" in cli_args and not fail_stage:
+        until = time.monotonic() + 10
+        while not (run_path / "launch.done").exists() and time.monotonic() < until:
+            time.sleep(0.05)
+        assert (run_path / "launch.done").is_file()
+
+    assert "TEST_LAUNCH_" not in proc.stdout, proc.stdout
+    assert "TEST_LAUNCH_" not in proc.stderr, proc.stderr
+    event_text, separator, envelope_text = proc.stdout.partition("\n{\n")
+    assert separator, proc.stdout
+    events = [json.loads(line) for line in event_text.splitlines()]
+    envelope = json.loads("{\n" + envelope_text)
+    assert events and all(event["schema"] == 1 and "event" in event for event in events)
+    assert envelope["schema"] == 1
+    assert envelope["command"] == cli_args[0]
+
+    log_path = run_path / "launcher.log"
+    if fail_stage:
+        assert proc.returncode == 2, proc.stdout
+        assert envelope["ok"] is False
+        assert envelope["error"]["code"] == "PROVIDER_FAILED"
+        assert str(log_path) in envelope["error"]["hint"]
+    else:
+        assert proc.returncode == 0, proc.stdout
+        assert envelope["ok"] is True
+
+    if "--detach" in cli_args:
+        stages = ("DETACH",)
+    elif fail_stage == "COMPILE":
+        stages = ("COMPILE",)
+    elif fail_stage in {"RETRY", "WAVE"}:
+        stages = ("COMPILE", "SIM", fail_stage)
+        assert not (run_path / "launch.done").exists()
+        assert not (run_path / "launch.pid").exists()
+    else:
+        stages = ("COMPILE", "SIM")
+    log_lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert [line for line in log_lines if line.startswith("TEST_LAUNCH_")] == [
+        f"TEST_LAUNCH_{stage}_{stream}"
+        for stage in stages
+        for stream in ("STDOUT", "STDERR")
+    ]
+
+
+def _replay_live_terminal(output: str, *, rows: int, cols: int) -> list[str]:
+    """Reconstruct the screen and scrollback from Rich's live cursor operations."""
+    screen = [[] for _ in range(rows)]
+    scrollback: list[list[str]] = []
+    row = col = 0
+    for match in re.finditer(r"\x1b\[[0-9;?]*[ -/]*[@-~]|.", output, re.DOTALL):
+        token = match[0]
+        if token == "\x1b[2K":
+            screen[row].clear()
+        elif token == "\x1b[1A":
+            row = max(0, row - 1)
+        elif token.startswith("\x1b"):
+            assert token[-1] in "mhl", repr(token)
+        elif token == "\r":
+            col = 0
+        else:
+            if token == "\n" or col == cols:
+                row += 1
+                col = 0
+            if row == rows:
+                scrollback.append(screen.pop(0))
+                screen.append([])
+                row -= 1
+            if token != "\n":
+                line = screen[row]
+                if col >= len(line):
+                    line.extend(" " for _ in range(col - len(line) + 1))
+                line[col] = token
+                col += 1
+    return ["".join(line).rstrip() for line in (*scrollback, *screen)]
+
+
+@pytest.mark.parametrize("rows", [12, 24])
+def test_pty_live_build_and_regress_with_rich(tmp_path: Path, rows: int) -> None:
     proj = _setup_project(tmp_path / "proj")
     comp_sh = proj / "pty_build.sh"
     sim_sh = proj / "pty_sim.sh"
@@ -964,20 +1132,46 @@ def test_pty_live_build_and_regress_with_rich(tmp_path: Path) -> None:
     )
 
     repo_root = Path(__file__).resolve().parent.parent
+    bash = shutil.which("bash")
+    assert bash is not None
+    bash_wrapper = _write(
+        proj / "test-bin" / "bash",
+        f"""\
+        #!/bin/sh
+        case "$1" in
+            */launch.sh)
+                case " $* " in
+                    *" run/"*) stage=SIM ;;
+                    *) stage=COMPILE ;;
+                esac
+                printf 'PTY_%s_LAUNCH_STDOUT\\n' "$stage"
+                printf 'PTY_%s_LAUNCH_STDERR\\n' "$stage" >&2
+                if [ "${{PTY_FAIL_STAGE:-}}" = "$stage" ]; then
+                    exit 3
+                fi
+                ;;
+        esac
+        exec {shlex.quote(bash)} "$@"
+        """,
+    )
+    bash_wrapper.chmod(0o755)
+    cols = 120
     env = {
         **os.environ,
+        "PATH": f"{bash_wrapper.parent}{os.pathsep}{os.environ['PATH']}",
         "PYTHONPATH": str(repo_root),
         "TERM": "xterm-256color",
-        "COLUMNS": "120",
-        "LINES": "40",
+        "COLUMNS": str(cols),
+        "LINES": str(rows),
     }
 
-    def _run_in_pty(*cli_args: str) -> tuple[int, str]:
+    def _run_in_pty(*cli_args: str, fail_stage: str = "") -> tuple[int, str]:
         master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         proc = subprocess.Popen(
             [sys.executable, "-m", "solouvm", "-c", str(proj), *cli_args],
             cwd=proj,
-            env=env,
+            env={**env, "PTY_FAIL_STAGE": fail_stage},
             stdin=slave,
             stdout=slave,
             stderr=slave,
@@ -1012,8 +1206,6 @@ def test_pty_live_build_and_regress_with_rich(tmp_path: Path) -> None:
                 os.close(master)
         return rc, b"".join(chunks).decode("utf-8", "replace")
 
-    import re
-
     ansi_re = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
     b_rc, b_out = _run_in_pty("build")
@@ -1024,14 +1216,43 @@ def test_pty_live_build_and_regress_with_rich(tmp_path: Path) -> None:
     assert "[info]  Generate" in b_plain
     assert "[info]  Sync" in b_plain
     assert "[info]  Compile" in b_plain
+    assert "PTY_COMPILE_LAUNCH_STDOUT" in b_plain
+    assert "PTY_COMPILE_LAUNCH_STDERR" in b_plain
+    build_screen = _replay_live_terminal(b_out, rows=rows, cols=cols)
+    assert not any("PTY_COMPILE_LAUNCH_" in line for line in build_screen)
+    compile_lines = [line for line in build_screen if line.startswith("[info]  Compile")]
+    assert len(compile_lines) == 1 and "compiled" in compile_lines[0], build_screen
 
     r_rc, r_out = _run_in_pty("regress")
     assert r_rc == 0, r_out
     r_plain = ansi_re.sub("", r_out)
     assert "PTY_SIM_TAIL [AXI_MON]" in r_plain
+    assert "PTY_SIM_LAUNCH_STDOUT" in r_plain
+    assert "PTY_SIM_LAUNCH_STDERR" in r_plain
+    run_screen = _replay_live_terminal(r_out, rows=rows, cols=cols)
+    assert not any("PTY_SIM_LAUNCH_" in line for line in run_screen)
+    simulate_lines = [line for line in run_screen if line.startswith("[info]  Simulate")]
+    assert len(simulate_lines) == 1 and "finished" in simulate_lines[0], run_screen
+    compile_idx = next(idx for idx, line in enumerate(run_screen) if "Compile" in line)
+    judge_idx = next(idx for idx, line in enumerate(run_screen) if "Judge" in line)
+    assert all(
+        left or right
+        for left, right in zip(run_screen[compile_idx:judge_idx], run_screen[compile_idx + 1:judge_idx])
+    ), run_screen
     sim_logs = list(run_dir(proj, resolve_run_id(proj, None)).glob("*/try1/sim.log"))
     assert len(sim_logs) == 1
     assert "PTY_SIM_LINE_1 [AXI_MON]" in sim_logs[0].read_text(encoding="utf-8").splitlines()
     assert "[info]  Compile   [build/default] cached" in r_plain
     for st in ("Generate", "Sync", "Compile", "Simulate", "Judge"):
         assert f"[info]  {st}" in r_plain
+
+    fail_rc, fail_out = _run_in_pty("regress", fail_stage="SIM")
+    assert fail_rc == 2, fail_out
+    fail_screen = _replay_live_terminal(fail_out, rows=rows, cols=cols)
+    assert any("│ [launcher] PTY_SIM_LAUNCH_STDERR" in line for line in fail_screen), fail_screen
+
+    verbose_rc, verbose_out = _run_in_pty("-v", "regress")
+    assert verbose_rc == 0, verbose_out
+    verbose_screen = _replay_live_terminal(verbose_out, rows=rows, cols=cols)
+    for marker in ("PTY_SIM_LAUNCH_STDOUT", "PTY_SIM_LAUNCH_STDERR"):
+        assert sum(marker in line for line in verbose_screen) == 1, verbose_screen

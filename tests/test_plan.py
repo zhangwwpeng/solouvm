@@ -69,6 +69,20 @@ def test_one_case_three_seeds(tmp_path: Path) -> None:
     assert [j.job_id for j in plan.jobs] == ["burst__1", "burst__2", "burst__3"]
 
 
+def test_plan_alias_keeps_canonical_job_identity(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    case = Case(name="long_name", alias="tb_000", seeds=[7])
+    plan = build_plan(
+        cases=[case], config=cfg, run_id="r1",
+        selection={"case": ["tb_000", "tb_*", "long_name"]},
+    )
+    assert len(plan.jobs) == 1
+    job = plan.jobs[0]
+    assert (job.case, job.job_id, job.dir) == (
+        "long_name", "long_name__7", ".solouvm/runs/r1/long_name__7",
+    )
+
+
 def test_two_cases_two_seeds_sorted_by_case_and_seed(tmp_path: Path) -> None:
     cfg = _make_config(tmp_path)
     cases = [
@@ -156,20 +170,21 @@ def test_case_glob_tag_exclude_tag_and_build() -> None:
 
 def test_planned_raises_on_stage_or_case() -> None:
     cases = [
-        Case(name="future", stage="planned"),
+        Case(name="future", stage="planned", alias="tb_future"),
         Case(name="active", stage="wip"),
     ]
     err1 = _raises("CASE_PLANNED", select_cases, cases, stage=["planned"])
     assert "future" in err1.message
     err2 = _raises("CASE_PLANNED", select_cases, cases, case=["future"])
     assert "future" in err2.message
+    _raises("CASE_PLANNED", select_cases, cases, case=["tb_future"])
     # Explicit stage without planned skips planned without error
     assert [c.name for c in select_cases(cases, stage=["wip"], case=["*"])] == ["active"]
 
 
 def test_deprecated_runs_with_warning() -> None:
     cases = [
-        Case(name="old", stage="deprecated", tags=("legacy",)),
+        Case(name="old", stage="deprecated", tags=("legacy",), alias="tb_old"),
         Case(name="current", stage="ready", tags=("fast",)),
     ]
     warnings_stage: list[str] = []
@@ -178,7 +193,7 @@ def test_deprecated_runs_with_warning() -> None:
     assert len(warnings_stage) == 1 and "old" in warnings_stage[0]
 
     warnings_case: list[str] = []
-    picked2 = select_cases(cases, case=["old"], on_warning=warnings_case.append)
+    picked2 = select_cases(cases, case=["tb_old"], on_warning=warnings_case.append)
     assert [c.name for c in picked2] == ["old"]
     assert len(warnings_case) == 1
 

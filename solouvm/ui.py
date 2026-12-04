@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import os
 import re
 import shlex
 import sys
@@ -77,6 +78,7 @@ _STAGE_DISPLAY_NAMES: dict[str, str] = {
 }
 _STAGE_NAME_WIDTH = 8
 _STAGE_DETAIL_WIDTH = 34
+_TAG_WIDTH = len("[error]") + 1
 _SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _LEVEL_PREFIX_RE = re.compile(r"^\[(?:info|warn|error|cmd|hook)\](?:\s|$)")
 _TAG_STYLES: dict[str, str] = {
@@ -264,23 +266,17 @@ class LiveRunner:
         if not ok and (header is not None or tail):
             if header is not None and _Text is not None:
                 h_idx, h_col, h_detail = header
-                htxt = _Text()
-                htxt.append("[error] ", style="bold red")
-                if h_idx:
-                    htxt.append(f"{h_idx} ", style="bold red")
-                if h_col:
-                    htxt.append(h_col, style="bold red")
-                if h_detail:
-                    htxt.append(f"  {h_detail}")
+                lines = _stage_lines("error", h_idx, h_col, h_detail)
                 with contextlib.suppress(OSError):
-                    live.console.print(htxt)
+                    live.console.print(_render_stage_lines("error", h_idx, h_col, lines))
             for p_style, prefix, text in tail:
                 if _Text is not None:
-                    ltxt = _Text()
-                    ltxt.append("  │ ", style="dim")
+                    margin = "  │ "
+                    line = _wrap_tagged(f"{margin}{prefix}", text) if prefix else f"{margin}{text}"
+                    ltxt = _Text(line)
+                    ltxt.stylize("dim", 0, len(margin))
                     if prefix:
-                        ltxt.append(prefix, style=p_style)
-                    ltxt.append(text)
+                        ltxt.stylize(p_style, len(margin), len(margin) + len(prefix.rstrip()))
                     with contextlib.suppress(OSError):
                         live.console.print(ltxt)
                 else:
@@ -310,13 +306,14 @@ class LiveRunner:
             if in_stage and header is not None:
                 h_idx, h_col, h_detail = header
                 htxt = _Text(no_wrap=True, overflow="ellipsis")
-                htxt.append("[info]  ", style="bold cyan")
+                htxt.append(_tag_prefix("info"), style=_TAG_STYLES["info"])
                 if h_idx:
                     htxt.append(f"{h_idx} ", style="bold cyan")
                 if h_col:
                     htxt.append(h_col, style="bold")
                 if h_detail:
                     htxt.append(f"  {h_detail}")
+                htxt.truncate(_MAX_LINE_WIDTH, overflow="ellipsis")
                 renderables.append(htxt)
             else:
                 renderables.append(_Text(""))
@@ -330,6 +327,8 @@ class LiveRunner:
                     if prefix:
                         ltxt.append(prefix, style=p_style)
                     ltxt.append(text)
+                    if prefix:
+                        ltxt.truncate(_MAX_LINE_WIDTH, overflow="ellipsis")
                     renderables.append(ltxt)
                 pad_rows = view_rows - used_rows
             else:
@@ -436,8 +435,9 @@ class LiveRunner:
             return
         live = self._live
         if live is not None:
-            for line in lines:
-                live.console.print(line, markup=False, highlight=False)
+            with live._lock:
+                for line in lines:
+                    live.console.print(line, markup=False, highlight=False)
         else:
             for line in lines:
                 print(line)
@@ -456,16 +456,12 @@ class LiveRunner:
         with self._lock:
             live = self._live
         if live is not None:
-            _print_echo_lines(live.console, lines, source=source)
+            with live._lock:
+                _print_echo_lines(live.console, lines, source=source)
         else:
             stream = _state.echo_stream
             out = stream if stream is not None else sys.stdout
-            for line in lines:
-                if not source and _LEVEL_PREFIX_RE.match(line):
-                    print(line, file=out)
-                else:
-                    prefix = f"[info] [{source}] " if source else "[info] "
-                    print(f"{prefix}{line}", file=out)
+            _print_echo_lines(None, lines, source=source, stream=out)
 
 
 def live_runner(initial_status: str = "") -> LiveRunner:
@@ -561,28 +557,23 @@ def _infer_caller_source() -> str:
     return ""
 
 
-def _print_echo_lines(con: Any, lines: Sequence[str], *, source: str) -> None:
+def _print_echo_lines(
+    con: Any, lines: Sequence[str], *, source: str, stream: Any = None
+) -> None:
     for line in lines:
-        if not source and _LEVEL_PREFIX_RE.match(line):
-            if _Text is not None:
-                eff_style, prefix, body = _split_tagged("info", line)
-                txt = _Text()
-                txt.append(prefix, style=eff_style)
-                if body:
-                    txt.append(body)
-                con.print(txt)
-            else:
-                con.print(line, markup=False, highlight=False)
-        elif _Text is not None:
-            txt = _Text()
-            txt.append("[info] ", style="bold cyan")
-            if source:
-                txt.append(f"[{source}] ", style="cyan")
-            txt.append(line)
-            con.print(txt)
+        label = f"[{source}]" if source else ""
+        message = f"{label} {line}".rstrip() if label else line
+        style, prefix, body = _split_tagged("info", message, parse_tag=not source)
+        wrapped = _wrap_tagged(prefix, body)
+        if con is not None and _Text is not None:
+            text = _render_tagged(wrapped, prefix, style)
+            if label:
+                text.stylize("cyan", len(prefix), len(prefix) + len(label))
+            con.print(text)
+        elif con is not None:
+            con.print(wrapped, markup=False, highlight=False)
         else:
-            prefix = f"[info] [{source}] " if source else "[info] "
-            con.print(f"{prefix}{line}", markup=False, highlight=False)
+            print(wrapped, file=stream)
 
 
 def echo(message: str, *, source: str | None = None) -> None:
@@ -605,12 +596,7 @@ def echo(message: str, *, source: str | None = None) -> None:
     else:
         stream = _state.echo_stream
         out = stream if stream is not None else sys.stdout
-        for line in lines:
-            if not eff_source and _LEVEL_PREFIX_RE.match(line):
-                print(line, file=out)
-            else:
-                prefix = f"[info] [{eff_source}] " if eff_source else "[info] "
-                print(f"{prefix}{line}", file=out)
+        _print_echo_lines(None, lines, source=eff_source, stream=out)
 
 
 def stage_start(
@@ -628,43 +614,32 @@ def stage_start(
     if _state.json_mode or _state.quiet or handled:
         return
     idx_tag, stage_col = _format_stage_cols(stage, index=index, total=total)
-    tag = _format_stage_tag(stage, index=index, total=total)
-    plain = f"[info]  {tag}  {detail}" if detail else f"[info]  {tag}"
-
-    def _build() -> Any:
-        txt = _Text()
-        txt.append("[info]  ", style="bold cyan")
-        if idx_tag:
-            txt.append(f"{idx_tag} ", style="bold cyan")
-        if stage_col:
-            txt.append(stage_col, style="bold")
-        if detail:
-            txt.append(f"  {detail}")
-        return txt
-
-    _print_rich_or_plain(plain, _build)
+    lines = _stage_lines("info", idx_tag, stage_col, detail)
+    _print_rich_or_plain(lines, lambda: _render_stage_lines("info", idx_tag, stage_col, lines))
 
 
-def _build_stage_line_renderable(
-    mark: str,
+def _stage_lines(tag: str, idx_tag: str, stage_col: str, body: str) -> str:
+    index = f"{idx_tag} " if idx_tag else ""
+    prefix = f"{_tag_prefix(tag)}{index}{stage_col}  "
+    return _wrap_tagged(prefix, body)
+
+
+def _render_stage_lines(
+    tag: str,
     idx_tag: str,
     stage_col: str,
-    msg_col: str,
-    dur_col: str,
-    *,
-    ok: bool,
+    lines: str,
+    duration: str = "",
 ) -> Any:
-    txt = _Text()
-    txt.append(mark, style="bold cyan" if ok else "bold red")
-    txt.append(" ")
+    prefix = _tag_prefix(tag)
+    end = len(prefix) + (len(idx_tag) + 1 if idx_tag else 0)
+    txt = _render_tagged(lines, prefix, _TAG_STYLES[tag])
     if idx_tag:
-        txt.append(f"{idx_tag} ", style="bold cyan")
+        txt.stylize(_TAG_STYLES[tag], len(prefix), end)
     if stage_col:
-        txt.append(stage_col, style="bold")
-    if msg_col or dur_col:
-        txt.append(f"  {msg_col}")
-    if dur_col:
-        txt.append(f"  {dur_col}", style="dim")
+        txt.stylize("bold", end, end + len(stage_col.rstrip()))
+    if duration:
+        txt.stylize("dim", len(lines) - len(duration.lstrip()), len(lines))
     return txt
 
 
@@ -681,23 +656,15 @@ def stage_done(
     if _state.json_mode or _state.quiet:
         return
     idx_tag, stage_col = _format_stage_cols(stage, index=index, total=total)
-    tag = _format_stage_tag(stage, index=index, total=total)
     msg = detail or ("done" if ok else "failed")
     msg_col = f"{msg:<{_STAGE_DETAIL_WIDTH}}" if len(msg) <= _STAGE_DETAIL_WIDTH else f"{msg}  "
     dur_col = _fmt_aligned_dur(duration_s)
-    mark = "[info] " if ok else "[error]"
+    tag = "info" if ok else "error"
     dur_part = f"  {dur_col}" if dur_col else ""
-    plain = f"{mark} {tag}  {msg_col}{dur_part}".rstrip()
+    plain = _stage_lines(tag, idx_tag, stage_col, f"{msg_col}{dur_part}")
 
     def _build() -> Any:
-        return _build_stage_line_renderable(
-            mark,
-            idx_tag,
-            stage_col,
-            msg_col,
-            dur_col,
-            ok=ok,
-        )
+        return _render_stage_lines(tag, idx_tag, stage_col, plain, dur_col)
 
     is_final = index is not None and total is not None and index >= total
     active = _state.active_live
@@ -721,8 +688,7 @@ def stage_info(
     if _state.json_mode or _state.quiet:
         return
     idx_tag, stage_col = _format_stage_cols(stage)
-    tag = _format_stage_tag(stage)
-    mark = "[info] " if ok else "[error]"
+    tag = "info" if ok else "error"
     dur_col = _fmt_aligned_dur(duration_s)
     if dur_col:
         msg_col = (
@@ -734,27 +700,18 @@ def stage_info(
     else:
         msg_col = detail
         dur_part = ""
-    body = f"{tag}  {msg_col}{dur_part}".rstrip() if (msg_col or dur_col) else tag.rstrip()
-    plain = f"{mark} {body}".rstrip()
+    detail_col = f"{msg_col}{dur_part}"
 
     active = _state.active_live
     if active is not None and active.is_collapsible_stage:
-        style = "bold cyan" if ok else "bold red"
-        active.add_stage_entries([(style, f"{mark} ", body)])
+        body = f"{stage_col}  {detail_col}".rstrip()
+        active.add_stage_entries([(_TAG_STYLES[tag], _tag_prefix(tag), body)])
         return
 
-    def _build() -> Any:
-        eff_col = stage_col if (msg_col or dur_col) else stage_col.rstrip()
-        return _build_stage_line_renderable(
-            mark,
-            idx_tag,
-            eff_col,
-            msg_col,
-            dur_col,
-            ok=ok,
-        )
-
-    _print_rich_or_plain(plain, _build)
+    plain = _stage_lines(tag, idx_tag, stage_col, detail_col)
+    _print_rich_or_plain(
+        plain, lambda: _render_stage_lines(tag, idx_tag, stage_col, plain, dur_col)
+    )
 
 
 def hook_notice(
@@ -774,27 +731,22 @@ def hook_notice(
         return
 
     if status == "start":
-        prefix_style, prefix, body = "bold yellow", "[hook] ", f"{phase}:{stage} ({path})"
+        prefix_style, body = "bold yellow", f"{phase}:{stage} ({path})"
     elif status == "log":
-        prefix_style, prefix, body = "dim", "[hook] ", f"[{phase}:{stage}] {detail}"
+        prefix_style, body = "dim", f"[{phase}:{stage}] {detail}"
     elif status == "done":
         dur = _fmt_dur(duration_s)
-        prefix_style, prefix, body = "green", "[hook] ", f"{phase}:{stage} ok{dur}"
+        prefix_style, body = "green", f"{phase}:{stage} ok{dur}"
     else:
-        prefix_style, prefix, body = "bold red", "[hook] ", f"{phase}:{stage} failed: {detail}"
-    plain = f"{prefix}{body}"
+        prefix_style, body = "bold red", f"{phase}:{stage} failed: {detail}"
+    prefix = _tag_prefix("hook")
 
     if active is not None and active.is_collapsible_stage:
         active.add_stage_entries([(prefix_style, prefix, body)])
         return
 
-    def _build() -> Any:
-        txt = _Text()
-        txt.append(prefix, style=prefix_style)
-        txt.append(body)
-        return txt
-
-    _print_rich_or_plain(plain, _build)
+    plain = _wrap_tagged(prefix, body)
+    _print_rich_or_plain(plain, lambda: _render_tagged(plain, prefix, prefix_style))
 
 
 def setup(
@@ -889,6 +841,16 @@ def _is_stderr_tty() -> bool:
     return bool(isatty())
 
 
+def stderr_shares_stdout_tty() -> bool:
+    """Return whether stderr is connected directly to the live display terminal."""
+    active = _state.active_live
+    stdout = active._live.console.file if active is not None and active._live else sys.stdout
+    try:
+        return os.ttyname(sys.stderr.fileno()) == os.ttyname(stdout.fileno())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 def _use_rich_stderr() -> bool:
     return Console is not None and not _state.json_mode and _is_stderr_tty()
 
@@ -919,18 +881,34 @@ def _format_tagged(tag: str, message: str) -> str:
     return f"[{tag}] {message}" if message else f"[{tag}]"
 
 
-def _split_tagged(tag: str, message: str) -> tuple[str, str, str]:
-    if _LEVEL_PREFIX_RE.match(message):
+def _tag_prefix(tag: str) -> str:
+    return f"[{tag}]".ljust(_TAG_WIDTH)
+
+
+def _split_tagged(
+    tag: str, message: str, *, parse_tag: bool = True
+) -> tuple[str, str, str]:
+    if parse_tag and _LEVEL_PREFIX_RE.match(message):
         tag_part, rest = message.split("]", 1)
-        existing = tag_part[1:]
-        eff_style = _TAG_STYLES.get(existing, _TAG_STYLES.get(tag, "bold cyan"))
-        if rest.startswith(" "):
-            return eff_style, f"[{existing}] ", rest[1:]
-        return eff_style, f"[{existing}]", rest
-    eff_style = _TAG_STYLES.get(tag, "bold cyan")
-    if message:
-        return eff_style, f"[{tag}] ", message
-    return eff_style, f"[{tag}]", ""
+        tag = tag_part[1:]
+        message = rest.lstrip(" \t")
+    return _TAG_STYLES[tag], _tag_prefix(tag), message
+
+
+def _wrap_tagged(prefix: str, body: str) -> str:
+    indent = " " * _display_width(prefix)
+    lines = body.splitlines() or [""]
+    return "\n".join(
+        line
+        for index, text in enumerate(lines)
+        for line in wrap_prefixed(prefix if index == 0 else indent, text, cont_indent=indent)
+    )
+
+
+def _render_tagged(text: str, prefix: str, style: str) -> Any:
+    renderable = _Text(text)
+    renderable.stylize(style, 0, len(prefix.rstrip()))
+    return renderable
 
 
 def _emit_tagged(
@@ -940,28 +918,22 @@ def _emit_tagged(
     style: str | None = None,
     stream: Any = None,
 ) -> None:
-    plain = _format_tagged(tag, message)
     eff_style, prefix, body = _split_tagged(tag, message)
     if style is not None and not _LEVEL_PREFIX_RE.match(message):
         eff_style = style
     active = _state.active_live
     if active is not None and active.is_collapsible_stage:
         active.add_stage_entries([(eff_style, prefix, body)])
-    elif active is not None and active._live is not None:
-        if _Text is not None:
-            txt = _Text()
-            txt.append(prefix, style=eff_style)
-            if body:
-                txt.append(body)
-            active._live.console.print(txt)
-        else:
-            active._live.console.print(plain, markup=False, highlight=False)
-    elif use_rich() and _Text is not None:
-        txt = _Text()
-        txt.append(prefix, style=eff_style)
-        if body:
-            txt.append(body)
-        _get_console().print(txt)
+        return
+    plain = _wrap_tagged(prefix, body)
+    if active is not None and active._live is not None:
+        con = active._live.console
+    else:
+        con = _get_console() if use_rich() else None
+    if con is not None and _Text is not None:
+        con.print(_render_tagged(plain, prefix, eff_style))
+    elif con is not None:
+        con.print(plain, markup=False, highlight=False)
     else:
         out = (
             stream
@@ -973,20 +945,32 @@ def _emit_tagged(
 
 def _emit_stderr_tagged(tag: str, message: str) -> None:
     text = _format_tagged(tag, message)
-    if _use_rich_stderr() and _Text is not None:
-        con = _get_err_console()
-        for line in text.splitlines() or [""]:
-            if not line.strip():
-                con.print("")
-                continue
-            eff_style, prefix, body = _split_tagged(tag, line)
-            txt = _Text()
-            txt.append(prefix, style=eff_style)
-            if body:
-                txt.append(body)
-            con.print(txt)
-    else:
+    if _state.json_mode:
         print(text, file=sys.stderr)
+        return
+
+    con = _get_err_console() if _use_rich_stderr() and _Text is not None else None
+    active = _state.active_live
+    live = (
+        active._live
+        if con is not None and active is not None and active.is_live and stderr_shares_stdout_tty()
+        else None
+    )
+    with contextlib.ExitStack() as scope:
+        if live is not None:
+            scope.enter_context(live._lock)
+            con.push_render_hook(live)
+            scope.callback(con.pop_render_hook)
+        for line in text.splitlines() or [""]:
+            if _LEVEL_PREFIX_RE.match(line):
+                style, prefix, body = _split_tagged(tag, line)
+                plain = _wrap_tagged(prefix, body)
+            else:
+                style, prefix, plain = "", "", _wrap_tagged("", line)
+            if con is not None:
+                con.print(_render_tagged(plain, prefix, style))
+            else:
+                print(plain, file=sys.stderr)
 
 
 def _strip_legacy_prefix(message: str, prefixes: tuple[str, ...]) -> str:
@@ -1027,15 +1011,14 @@ def summary(message: str) -> None:
         return
     if "\n" in message:
         lines = message.splitlines()
-        non_empty = [ln for ln in lines if ln.strip()]
-        if non_empty and all(_LEVEL_PREFIX_RE.match(ln) for ln in non_empty):
-            for ln in lines:
-                if ln.strip():
-                    _emit_tagged("info", ln)
-                else:
-                    _emit_stdout("")
-        else:
+        if not any(_LEVEL_PREFIX_RE.match(line) for line in lines):
             _emit_stdout(message)
+            return
+        for line in lines:
+            if _LEVEL_PREFIX_RE.match(line):
+                _emit_tagged("info", line)
+            else:
+                _emit_stdout(line)
     elif not message.strip():
         _emit_stdout(message)
     else:
@@ -1773,14 +1756,9 @@ def _print_waivers_and_hints(con: Any, payload: dict[str, object]) -> None:
     hints = payload.get("hints")
     if isinstance(hints, list) and hints:
         for hint in hints:
-            for idx, ln in enumerate(wrap_prefixed("[info] hint: ", str(hint))):
-                htxt = _Text()
-                if idx == 0:
-                    htxt.append("[info] hint: ", style="bold cyan")
-                    htxt.append(ln[len("[info] hint: ") :])
-                else:
-                    htxt.append(ln)
-                con.print(htxt)
+            prefix = _tag_prefix("info")
+            text = _wrap_tagged(prefix, f"hint: {hint}")
+            con.print(_render_tagged(text, prefix, _TAG_STYLES["info"]))
 
 
 def _print_compare(con: Any, compare: dict[str, object]) -> None:

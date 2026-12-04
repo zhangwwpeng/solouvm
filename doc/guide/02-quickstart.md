@@ -12,9 +12,9 @@ solouvm init
 实测输出：
 
 ```text
-initialized fake project (42 files)
-next: solouvm validate
-next: solouvm regress
+[info]  initialized fake project (42 files)
+[info]  next: solouvm validate
+[info]  next: solouvm regress
 ```
 
 `init` 会创建：
@@ -28,15 +28,19 @@ next: solouvm regress
 ```bash
 solouvm validate
 solouvm list
+solouvm plan --seed 1
 ```
 
 实测输出：
 
 ```text
-0 errors, 0 warnings
-JOB               CASE   SEED       BUILD    TAGS  STAGE
-smoke__299002437  smoke  299002437  default        wip
-1 jobs from 1 cases
+[info]  0 errors, 0 warnings
+CASE   ALIAS  GROUP  FILE       STAGE  TAGS  OWNER  BUGS
+smoke  -      -      case.py:4  wip    -     -         0
+[info]  1 cases
+JOB       CASE   ALIAS  SEED  BUILD    TAGS  STAGE
+smoke__1  smoke  -         1  default  -     wip
+[info]  1 jobs from 1 cases
 ```
 
 ## 3. 运行回归
@@ -45,17 +49,22 @@ smoke__299002437  smoke  299002437  default        wip
 solouvm regress --seed 1
 ```
 
-实测输出：
+实测输出节选：
 
 ```text
-[20261118-223739-892e] smoke__1 try1 finished (rc=0)
-Run: 20261118-223739-892e  (judged 2026-11-18T22:37:39+08:00)
-Summary: 1/1 passed (100.0%)  duration=0.014s
-Status: pass=1  xfail=0  skip=0  fail=0  timeout=0  killed=0  incomplete=0  error=0  xpass=0  false_pass=0
-Categories: design=0  execution=0  environment=0
+[info]  Simulate  smoke__1 try1 finished (rc=0)         0.01s
+[info]  Simulate  finished 1 job (j=4)                  0.16s
+[info]  Judge     evaluating 1 job
+[info]  Judge     1/1 passed                            0.01s
+Run: 20261203-204742-0ac5  (judged 2026-12-03T20:47:43+08:00)
+Simulator: fake
+Summary: 1/1 passed (100.0%)  duration=0.012s
+Status: pass=1
+Categories: -
 
 Slowest jobs (top 1):
-  - smoke__1: 0.014s (pass)
+JOB       DURATION  STATUS
+smoke__1    0.012s  pass
 ```
 
 产物全部落在 `.solouvm/`（默认已加入 `.gitignore`）：

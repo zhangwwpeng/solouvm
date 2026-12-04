@@ -66,7 +66,10 @@ class Transport(Protocol):
 
     def exec(self, argv: list[str], *, cwd: str, check: bool = True) -> int: ...
 
-    def spawn(self, argv: list[str], *, cwd: str) -> Process: ...
+    def spawn(
+        self, argv: list[str], *, cwd: str,
+        stdout: int | None = None, stderr: int | None = None,
+    ) -> Process: ...
 
     def read_lines(
         self,

@@ -102,9 +102,9 @@ def test_e2e_full_lifecycle_and_clean_triage(tmp_path: Path) -> None:
 
     assert _run_cli(tmp_path, "validate").returncode == 0
 
-    listed = _run_cli(tmp_path, "list", "--json")
-    assert listed.returncode == 0, listed.stderr
-    assert json.loads(listed.stdout)["data"]["total_jobs"] >= 1
+    preview = _run_cli(tmp_path, "plan", "--json")
+    assert preview.returncode == 0, preview.stderr
+    assert json.loads(preview.stdout)["data"]["total_jobs"] >= 1
 
     assert _run_cli(tmp_path, "gen").returncode == 0
     rdir = _latest_run_dir(tmp_path)

@@ -111,9 +111,9 @@ def test_full_five_stage_and_hook_order_with_b_hooks(
         assert f"[info]  {st}" in out
     assert "[1/5]" not in out
     assert "[ok]" not in out
-    assert "[hook] pre:gen (hooks/pre_hook_gen.py)" in out
-    assert "[hook] [pre:gen] hooked pre gen" in out
-    assert "[hook] post:judge ok" in out
+    assert "[hook]  pre:gen (hooks/pre_hook_gen.py)" in out
+    assert "[hook]  [pre:gen] hooked pre gen" in out
+    assert "[hook]  post:judge ok" in out
 
     # B-side job.pre / job.post executed inside sim.log
     sim_logs = list((proj / ".solouvm" / "runs" / "latest").glob("smoke__*/try1/sim.log"))
@@ -295,18 +295,20 @@ def test_hook_echo_persists_while_print_and_log_stay_stage_scoped(
     assert main(["-c", str(proj), "gen"]) == 0
     captured = capsys.readouterr()
     out, err = captured.out, captured.err
-    assert "[info] [hooks/pre_hook_gen.py] PERSIST_FROM_CTX_ECHO [ok]\n" in out
-    assert "[info] [hooks/pre_hook_gen.py] PERSIST_FROM_TOP_ECHO\n" in out
-    assert "[info] [hooks/pre_hook_gen.py] INFO_FROM_CTX\n" in out
-    assert "[info] [hooks/pre_hook_gen.py] INFO_FROM_TOP\n" in out
-    assert "[warn] [hooks/pre_hook_gen.py] WARN_FROM_CTX\n" in err
-    assert "[warn] [hooks/pre_hook_gen.py] WARN_FROM_TOP\n" in err
+    assert "[info]  [hooks/pre_hook_gen.py] PERSIST_FROM_CTX_ECHO [ok]\n" in out
+    assert "[info]  [hooks/pre_hook_gen.py] PERSIST_FROM_TOP_ECHO\n" in out
+    assert "[info]  [hooks/pre_hook_gen.py] INFO_FROM_CTX\n" in out
+    assert "[info]  [hooks/pre_hook_gen.py] INFO_FROM_TOP\n" in out
+    assert "[warn]  [hooks/pre_hook_gen.py] WARN_FROM_CTX\n" in err
+    assert "[warn]  [hooks/pre_hook_gen.py] WARN_FROM_TOP\n" in err
     assert "[error] [hooks/pre_hook_gen.py] ERR_FROM_CTX\n" in err
     assert "[error] [hooks/pre_hook_gen.py] ERR_FROM_TOP\n" in err
     assert "[pre:gen] PERSIST_FROM" not in out
     assert "[pre:gen] INFO_FROM" not in out
-    assert "[hook] [pre:gen] RAW_STAGE_PRINT" in out
-    assert "[hook] [pre:gen] CTX_STAGE_LOG" in out
+    assert "[hook]  [pre:gen] RAW_STAGE_PRINT" in out
+    assert "[hook]  [pre:gen] CTX_STAGE_LOG" in out
+    assert "[info]  generated run " in out
+    assert "[info]  next: make build\n[info]  next: make regress\n" in out
 
     # 2. JSON single-envelope and streaming modes silence echo & info cleanly
     assert main(["--json", "-c", str(proj), "gen"]) == 0

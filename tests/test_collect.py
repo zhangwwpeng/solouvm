@@ -317,10 +317,14 @@ def test_single_root_files_summary(root: Path, capsys: pytest.CaptureFixture[str
     write(root / "filelist.py", 'PRIORITY = 25\nFILES = ["+incdir+headers", "dut.sv"]\n')
     touch(root, "dut.sv", "headers/dut.svh")
     assert main(["-c", str(root), "files"]) == 0
-    lines = [line.split() for line in capsys.readouterr().out.splitlines()]
-    assert ["PKG", "KIND", "SOURCE", "PRIORITY", "USE#", "FILES", "INCDIR", "DEFINE", "LIB", "STATUS"] in lines
-    assert ["project", "-", "dir:.", "25", "(pkg)", "0", "1", "1", "0", "0", "ready"] in lines
-    assert ["rtl", "../../../../../dut.sv", "project", "25", "-"] in lines
+    raw_lines = capsys.readouterr().out.splitlines()
+    lines = [line.split() for line in raw_lines]
+    assert (
+        "PKG  project  kind=-  source=dir:.  priority=25 (pkg)  use#=0  "
+        "files=1  incdir=1  define=0  lib=0  status=ready"
+    ) in raw_lines
+    assert ["GROUP", "PATH", "PRIORITY", "NOTE"] in lines
+    assert ["rtl", "../../../../../dut.sv", "25", "-"] in lines
 
 
 @pytest.mark.parametrize("shell", ["bash", "zsh"])

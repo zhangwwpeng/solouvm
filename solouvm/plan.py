@@ -12,7 +12,6 @@ import tempfile
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from difflib import get_close_matches
-from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
 from solouvm.backends import BACKENDS, SIMULATOR_NAME
@@ -156,7 +155,7 @@ def select_cases(
         picked = [c for c in cases if c.stage in allowed_stages]
 
     if case_pats:
-        picked = [c for c in picked if any(fnmatch(c.name, pat) for pat in case_pats)]
+        picked = [c for c in picked if any(c.matches(pat) for pat in case_pats)]
     if tag_list:
         tag_set = set(tag_list)
         picked = [c for c in picked if any(t in tag_set for t in c.tags)]
@@ -193,7 +192,7 @@ def _empty_selection_error(
             code="SELECT_EMPTY",
             hint="use a smaller shard count or pass --allow-empty",
         )
-    all_names = [c.name for c in cases]
+    all_names = [name for c in cases for name in (c.name, c.alias) if name is not None]
     all_tags = sorted({t for c in cases for t in c.tags})
     if case_pats:
         suggestions: list[str] = []

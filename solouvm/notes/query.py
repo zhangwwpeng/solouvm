@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import date
 from difflib import get_close_matches
-from fnmatch import fnmatch
 from typing import TYPE_CHECKING
 
 from solouvm.collect.cases import collect_cases
@@ -139,7 +138,7 @@ def query_notes(
     open_todos = 0
 
     for case in case_list:
-        if case_pats and not any(fnmatch(case.name, pat) for pat in case_pats):
+        if case_pats and not any(case.matches(pat) for pat in case_pats):
             continue
         if tag_list and not any(t in tag_list for t in case.tags):
             continue

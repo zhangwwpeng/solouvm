@@ -11,6 +11,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
@@ -61,7 +62,7 @@ if TYPE_CHECKING:
     from solouvm.backends.base import Backend
     from solouvm.collect.files import FileList
     from solouvm.config.schema import Config
-    from solouvm.providers.base import Provider, Transport
+    from solouvm.providers.base import Process, Provider, Transport
 
 __all__ = [
     "build",
@@ -79,6 +80,9 @@ __all__ = [
 
 _SOLOUVM_VERSION = __version__
 _SAFE_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z", re.ASCII)
+_LAUNCHER_ESCAPE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*?(?:\x07|\x1b\\))|[\x00-\x08\x0b-\x1f\x7f]"
+)
 
 
 def _backend_for(config: Config) -> Backend:
@@ -1159,51 +1163,54 @@ def _run_build_phase(
 
     live.update(monitor.footer_text())
     stopped_early = False
-    proc = provider.transport.spawn(launch_cmd, cwd=".")
-    rc = 0
-    try:
-        while proc.poll() is None:
-            if deadline is not None and time.monotonic() >= deadline:
-                ui.warning(budget_msg)
-                stopped_early = True
-                break
-            monitor.poll(live, flush=False)
-            live.update(monitor.footer_text())
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+    with _launcher_process(
+        provider.transport, launch_cmd, live, run_dir(root, plan.run_id),
+    ) as (proc, drain_launcher):
+        rc = 0
+        try:
+            while proc.poll() is None:
+                if deadline is not None and time.monotonic() >= deadline:
                     ui.warning(budget_msg)
                     stopped_early = True
                     break
-                time.sleep(min(poll_interval, remaining))
-            else:
-                time.sleep(poll_interval)
+                drain_launcher()
+                monitor.poll(live, flush=False)
+                live.update(monitor.footer_text())
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        ui.warning(budget_msg)
+                        stopped_early = True
+                        break
+                    time.sleep(min(poll_interval, remaining))
+                else:
+                    time.sleep(poll_interval)
 
-        if stopped_early:
+            if stopped_early:
+                _stop_b_processes(config=config, provider=provider, run_id=plan.run_id)
+                proc.terminate()
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=10)
+            else:
+                rc = proc.wait()
+                monitor.poll(live, flush=True)
+                live.update(monitor.footer_text())
+        except KeyboardInterrupt:
             _stop_b_processes(config=config, provider=provider, run_id=plan.run_id)
-            proc.terminate()
+            with contextlib.suppress(OSError):
+                proc.terminate()
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                 proc.wait(timeout=10)
-        else:
-            rc = proc.wait()
-            monitor.poll(live, flush=True)
-            live.update(monitor.footer_text())
-    except KeyboardInterrupt:
-        _stop_b_processes(config=config, provider=provider, run_id=plan.run_id)
-        with contextlib.suppress(OSError):
-            proc.terminate()
-        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            proc.wait(timeout=10)
-        raise
-    finally:
-        if not keep_launch_pid:
-            with contextlib.suppress(Exception):
-                _rm_path(
-                    provider,
-                    root,
-                    f".solouvm/runs/{plan.run_id}/launch.pid",
-                    local_only=False,
-                )
+            raise
+        finally:
+            if not keep_launch_pid:
+                with contextlib.suppress(Exception):
+                    _rm_path(
+                        provider,
+                        root,
+                        f".solouvm/runs/{plan.run_id}/launch.pid",
+                        local_only=False,
+                    )
     return rc, stopped_early, False
 
 
@@ -1347,7 +1354,7 @@ def build(
                 extra={"modes": selected_modes},
                 emit_json_events=True,
             )
-            rc, _stopped, all_cached = _run_build_phase(
+            rc, stopped, all_cached = _run_build_phase(
                 config=config,
                 plan=plan,
                 provider=provider,
@@ -1359,6 +1366,16 @@ def build(
                 prefix_always=False,
                 keep_launch_pid=False,
             )
+            run_path = run_dir(root, plan.run_id)
+            if (
+                ui.is_json_mode()
+                and not stopped
+                and _launcher_failed(provider.transport, run_path, rc)
+            ):
+                raise InfraError(
+                    f"launch.sh exited unexpectedly with code {rc}",
+                    hint=_launcher_failure_hint(run_path),
+                )
             _check_build_outputs(
                 config=config,
                 plan=plan,
@@ -1510,6 +1527,129 @@ def _live_summary(
     }
 
 
+def _add_launcher_log_hint(exc: InfraError, capture: Path) -> None:
+    if not exc.hint:
+        exc.hint = f"check {capture}"
+    elif str(capture) not in exc.hint:
+        exc.hint = f"{exc.hint}. Also check {capture}"
+
+
+def _spawn_logged_launcher(transport: Transport, argv: list[str], run_path: Path) -> Process:
+    capture = run_path / "launcher.log"
+    try:
+        with capture.open("ab") as child_output:
+            fd = child_output.fileno()
+            return transport.spawn(argv, cwd=".", stdout=fd, stderr=fd)
+    except TypeError as exc:
+        raise InfraError(
+            f"could not spawn launcher with output redirection: {exc}",
+            hint=f"check {capture}",
+        ) from exc
+    except OSError as exc:
+        raise InfraError(f"could not capture launcher output: {exc}", file=capture) from exc
+    except InfraError as exc:
+        _add_launcher_log_hint(exc, capture)
+        raise
+
+
+def _launcher_failure_hint(run_path: Path) -> str:
+    make_log = f".solouvm/runs/{run_path.name}/launch.log"
+    if ui.is_json_mode():
+        return f"check {run_path / 'launcher.log'} and {make_log}"
+    return f"check {make_log}"
+
+
+def _launcher_failed(transport: Transport, run_path: Path, rc: int) -> bool:
+    if rc == 2 and ui.is_json_mode():
+        try:
+            return not transport.exists(f".solouvm/runs/{run_path.name}/launch.done")
+        except InfraError as exc:
+            _add_launcher_log_hint(exc, run_path / "launcher.log")
+            raise
+    return rc not in (0, 2)
+
+
+def _clear_json_launch_state(transport: Transport, run_path: Path) -> None:
+    markers = ("launch.pid", "launch.done")
+    try:
+        for marker in markers:
+            (run_path / marker).unlink(missing_ok=True)
+    except OSError as exc:
+        raise InfraError(f"could not clear previous launcher state: {exc}") from exc
+
+    if type(transport) is LocalTransport:
+        return
+
+    argv = ["rm", "-f", *(f".solouvm/runs/{run_path.name}/{marker}" for marker in markers)]
+    rc = _spawn_logged_launcher(transport, argv, run_path).wait()
+    if rc != 0:
+        raise InfraError(
+            f"could not clear previous launcher state (exit code {rc})",
+            hint=_launcher_failure_hint(run_path),
+        )
+
+
+@contextlib.contextmanager
+def _launcher_process(
+    transport: Transport,
+    argv: list[str],
+    live: ui.LiveRunner,
+    run_path: Path,
+) -> Iterator[tuple[Process, Callable[[], None]]]:
+    """Capture launcher output for JSON diagnostics or the live view."""
+    if ui.is_json_mode():
+        proc = _spawn_logged_launcher(transport, argv, run_path)
+        try:
+            yield proc, lambda: None
+        except InfraError as exc:
+            _add_launcher_log_hint(exc, run_path / "launcher.log")
+            raise
+        return
+
+    if live.is_live:
+        try:
+            inspect.signature(transport.spawn).bind(argv, cwd=".", stdout=None, stderr=None)
+        except (TypeError, ValueError):
+            ui.warning(
+                f"{type(transport).__name__}.spawn does not support output redirection; "
+                "launcher output may disrupt the live display"
+            )
+        else:
+            with tempfile.TemporaryDirectory() as directory:
+                capture = Path(directory) / "launcher.log"
+                with capture.open("wb") as child_output:
+                    fd = child_output.fileno()
+                    proc = transport.spawn(
+                        argv, cwd=".", stdout=fd,
+                        stderr=fd if ui.stderr_shares_stdout_tty() else None,
+                    )
+                with capture.open("rb") as diagnostics:
+
+                    def drain(*, flush: bool = False) -> None:
+                        lines: list[str] = []
+                        while raw := diagnostics.readline():
+                            if not flush and not raw.endswith(b"\n"):
+                                diagnostics.seek(-len(raw), os.SEEK_CUR)
+                                break
+                            text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                            text = _LAUNCHER_ESCAPE_RE.sub("", text)
+                            if text.strip():
+                                lines.append(f"[launcher] {text}")
+                            if len(lines) == 128:
+                                live.log_batch(lines)
+                                lines.clear()
+                        live.log_batch(lines)
+
+                    try:
+                        yield proc, drain
+                    finally:
+                        with contextlib.suppress(OSError):
+                            drain(flush=True)
+            return
+
+    yield transport.spawn(argv, cwd="."), lambda: None
+
+
 def _launch_make(
     *,
     config: Config,
@@ -1545,6 +1685,7 @@ def _launch_make(
     assigns.update(provider.launcher.make_vars(plan))
     make_cmd = ["make", "-f", run_mk_rel, "-k", f"-j{n_jobs}", *_make_assigns(assigns), *targets]
     launch_cmd = ["bash", ".solouvm/gen/bin/launch.sh", "--run-id", plan.run_id]
+    run_path = run_dir(Path(config.root), plan.run_id)
     if detach:
         if eff_deadline is not None:
             remaining = eff_deadline - time.monotonic()
@@ -1556,7 +1697,15 @@ def _launch_make(
             launch_cmd.extend(["--budget", f"{remaining:g}"])
         launch_cmd.append("--detach")
         launch_cmd.extend(["--", *make_cmd])
-        provider.transport.exec(launch_cmd, cwd=".", check=True)
+        if ui.is_json_mode():
+            rc = _spawn_logged_launcher(provider.transport, launch_cmd, run_path).wait()
+            if rc != 0:
+                raise InfraError(
+                    f"launch.sh failed to submit a detached run (exit code {rc})",
+                    hint=_launcher_failure_hint(run_path),
+                )
+        else:
+            provider.transport.exec(launch_cmd, cwd=".", check=True)
         return False
 
     if eff_deadline is not None and time.monotonic() >= eff_deadline:
@@ -1710,12 +1859,16 @@ def _launch_make(
         build_monitor.footer_text() if build_monitor is not None else f"running {plan.run_id}"
     )
     budget_msg = f"regression budget ({budget_desc}) exceeded; stopping run {plan.run_id}"
-    with ui.live_runner(init_footer) as live:
-        if build_monitor is not None:
-            build_monitor.announce_cached(live)
-        proc = provider.transport.spawn(launch_cmd, cwd=".")
+    if ui.is_json_mode():
+        _clear_json_launch_state(provider.transport, run_path)
+    with ui.live_runner(init_footer) as live, _launcher_process(
+        provider.transport, launch_cmd, live, run_path,
+    ) as (proc, drain_launcher):
         try:
+            if build_monitor is not None:
+                build_monitor.announce_cached(live)
             while proc.poll() is None:
+                drain_launcher()
                 poll_timeout: float | None = None
                 if eff_deadline is not None:
                     remaining = eff_deadline - time.monotonic()
@@ -1787,12 +1940,11 @@ def _launch_make(
                 final_map = _parse_facts_map(raw_facts, run_id=plan.run_id)
                 _drain_sim_logs(live, final_map, force_flush=True)
                 _emit_finished_delta(final_map)
-                if rc not in (0, 2):
-                    # make -k returns 2 on build failure; non-2 indicates launcher failure
+                if _launcher_failed(provider.transport, run_path, rc):
                     raise InfraError(
                         f"launch.sh exited unexpectedly with code {rc}",
                         code="PROVIDER_FAILED",
-                        hint=f"check .solouvm/runs/{plan.run_id}/launch.log",
+                        hint=_launcher_failure_hint(run_path),
                     )
         except KeyboardInterrupt:
             _stop_b_processes(config=config, provider=provider, run_id=plan.run_id)
@@ -2237,11 +2389,12 @@ def run_regression(
                     budget_label=eff_budget,
                     keep_launch_pid=True,
                 )
-                if not build_stopped and build_rc not in (0, 2):
+                run_path = run_dir(root, plan.run_id)
+                if not build_stopped and _launcher_failed(provider.transport, run_path, build_rc):
                     raise InfraError(
                         f"launch.sh exited unexpectedly with code {build_rc}",
                         code="PROVIDER_FAILED",
-                        hint=f"check .solouvm/runs/{plan.run_id}/launch.log",
+                        hint=_launcher_failure_hint(run_path),
                     )
                 for mode in mon_modes:
                     key = plan.builds.get(mode)
@@ -2295,19 +2448,20 @@ def run_regression(
                         st_run["detail"] = "skipped (compile failed)"
                         st_run["ok"] = False
                     else:
-                        with contextlib.suppress(Exception):
-                            _rm_path(
-                                provider,
-                                root,
-                                f".solouvm/runs/{plan.run_id}/launch.pid",
-                                local_only=False,
-                            )
-                            _rm_path(
-                                provider,
-                                root,
-                                f".solouvm/runs/{plan.run_id}/launch.done",
-                                local_only=False,
-                            )
+                        if not ui.is_json_mode():
+                            with contextlib.suppress(Exception):
+                                _rm_path(
+                                    provider,
+                                    root,
+                                    f".solouvm/runs/{plan.run_id}/launch.pid",
+                                    local_only=False,
+                                )
+                                _rm_path(
+                                    provider,
+                                    root,
+                                    f".solouvm/runs/{plan.run_id}/launch.done",
+                                    local_only=False,
+                                )
                         hooks.run_hook(
                             phase="pre",
                             stage="run",

@@ -39,6 +39,53 @@ def test_version_text_and_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert payload["data"] == {"version": VERSION}
 
 
+@pytest.mark.parametrize(
+    ("argv", "operation", "inline", "summary", "path_key", "result"),
+    [
+        (
+            ["cov", "merge"], "cov_merge", "merged fake coverage from 1 job(s) to ",
+            "merged fake coverage from 1 job(s)", "merged_dir",
+            {"simulator": "fake", "job_count": 1},
+        ),
+        (
+            ["cov", "report"], "cov_report", "fake coverage report in ",
+            "fake coverage report generated", "report_dir", {"simulator": "fake"},
+        ),
+        (
+            ["update"], "run_update", "updated solouvm to 1.2.3 (abcdef0) at ",
+            "updated solouvm to 1.2.3 (abcdef0)", "bin_path",
+            {"version": "1.2.3", "commit": "abcdef0"},
+        ),
+    ],
+)
+def test_summary_path_splits_after_column_100(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    argv, operation, inline, summary, path_key, result,
+) -> None:
+    project = _make_project(tmp_path)
+    if argv[0] == "cov":
+        assert main(["-c", str(project), "gen"]) == 0
+        capsys.readouterr()
+    data = dict(result)
+    monkeypatch.setattr(f"solouvm.cli.{operation}", lambda **_kwargs: data)
+    path = "/" + "x" * (91 - len(inline))
+
+    data[path_key] = path
+    assert main(["-c", str(project), *argv]) == 0
+    assert capsys.readouterr().out == f"[info]  {inline}{path}\n"
+
+    data[path_key] = path + "x"
+    assert main(["-c", str(project), *argv]) == 0
+    assert capsys.readouterr().out == (
+        f"[info]  {summary}\n[info]  {path_key}: {data[path_key]}\n"
+    )
+    assert main(["-c", str(project), "--quiet", *argv]) == 0
+    assert capsys.readouterr().out == f"[info]  {summary}\n"
+
+    assert main(["-c", str(project), "--json", *argv]) == 0
+    assert json.loads(capsys.readouterr().out)["data"] == data
+
+
 def test_runtime_requires_binding_and_reentrant_json_preserves_outer_state(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -78,11 +125,11 @@ def test_empty_args_and_unknown_subcommand(capsys: pytest.CaptureFixture[str]) -
 @pytest.mark.parametrize(
     "make_argv",
     [
-        lambda p: ["--json", "-c", str(p), "list"],
-        lambda p: ["list", "--json", "-c", str(p)],
+        lambda p: ["--json", "-c", str(p), "plan"],
+        lambda p: ["plan", "--json", "-c", str(p)],
     ],
 )
-def test_list_global_flags_before_and_after(
+def test_plan_global_flags_before_and_after(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     make_argv,
@@ -93,39 +140,163 @@ def test_list_global_flags_before_and_after(
     payload = json.loads(out)
     assert list(payload.keys()) == ["schema", "command", "ok", "data", "truncated", "next"]
     assert payload["schema"] == 1
-    assert payload["command"] == "list"
+    assert payload["command"] == "plan"
     assert payload["ok"] is True
     assert payload["truncated"] is None
     assert payload["data"]["total_jobs"] >= 1
 
 
-def test_list_text_columns_no_ansi(
+def test_plan_text_columns_no_ansi(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     proj = _make_project(tmp_path)
     monkeypatch.chdir(proj)
-    assert main(["list"]) == 0
+    assert main(["plan"]) == 0
     out = capsys.readouterr().out
     assert "\x1b[" not in out
-    for col in ("JOB", "CASE", "SEED", "BUILD", "TAGS", "STAGE"):
+    for col in ("JOB", "CASE", "ALIAS", "SEED", "BUILD", "TAGS", "STAGE"):
         assert col in out
 
 
-def test_list_limit_truncation_and_zero(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_plan_limit_truncation_and_zero(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     extra = 'CASES.extend([Case(name=f"c{i}", uvm_test="axi_smoke_test") for i in range(6)])\n'
     proj = _make_project(tmp_path, extra)
 
-    assert main(["-c", str(proj), "list", "--limit", "2", "--json"]) == 0
+    assert main(["-c", str(proj), "plan", "--limit", "2", "--json"]) == 0
     p1 = json.loads(capsys.readouterr().out)
     assert len(p1["data"]["jobs"]) == 2
     assert p1["truncated"]["omitted"] == p1["data"]["total_jobs"] - 2
 
-    assert main(["-c", str(proj), "list", "--limit", "0", "--json"]) == 0
+    assert p1["truncated"]["more"] == "solouvm plan --limit 0"
+    assert main(["-c", str(proj), "plan", "--limit", "0", "--json"]) == 0
     p2 = json.loads(capsys.readouterr().out)
     assert p2["truncated"] is None
     assert len(p2["data"]["jobs"]) == p2["data"]["total_jobs"]
+
+
+def test_list_case_catalog(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    proj = _make_project(tmp_path)
+    (proj / "case.py").write_text(
+        textwrap.dedent("""\
+            from solouvm import Bug, Case, Suite
+            CASES = [
+                Case("z_future", stage="planned"),
+                Suite("nightly", tags=("nightly",), owner="owner-a", stage="ready", cases=[
+                    Case("a_grouped", tags=("fast",), seeds="random:4", alias="tb_000", notes=[
+                        Bug(1, "open", found="2026-11-30"),
+                        Bug(2, "fixed", status="fixed", found="2026-11-30", fixed="2026-12-01"),
+                        Bug(3, "verified", status="verified", found="2026-11-30",
+                            fixed="2026-12-01",
+                            verified="2026-12-02"),
+                    ]),
+                ]),
+                Case("m_retired", stage="deprecated", tags=("slow",)),
+                Case("y_" + "dynamic"),
+            ]
+        """),
+        encoding="utf-8",
+    )
+    argv = ["-c", str(proj), "list"]
+    assert main(argv) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].split() == ["CASE", "ALIAS", "GROUP", "FILE", "STAGE", "TAGS", "OWNER", "BUGS"]
+    assert lines[1].split() == [
+        "a_grouped", "tb_000", "nightly", "case.py:5", "ready", "nightly,fast", "owner-a", "2",
+    ]
+    assert lines[3].split() == ["y_dynamic", "-", "-", "case.py", "wip", "-", "-", "0"]
+    assert lines[0].index("BUGS") + len("BUGS") == len(lines[1]) == len(lines[3])
+    assert main([*argv, "--json", "--limit", "2"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["command"] == "list"
+    assert payload["next"] == ["solouvm plan", "solouvm gen"]
+    assert payload["truncated"] == {"omitted": 2, "more": "solouvm list --limit 0"}
+    assert payload["data"]["total_cases"] == 4
+    assert payload["data"]["cases"] == [
+        {
+            "name": "a_grouped", "alias": "tb_000", "group": ["nightly"], "file": "case.py", "line": 5,
+            "stage": "ready", "tags": ["nightly", "fast"], "owner": "owner-a",
+            "bugs": {"open": 1, "fixed": 1, "total": 2},
+        },
+        {
+            "name": "m_retired", "alias": None, "group": [], "file": "case.py", "line": 13,
+            "stage": "deprecated", "tags": ["slow"], "owner": None,
+            "bugs": {"open": 0, "fixed": 0, "total": 0},
+        },
+    ]
+    assert main([*argv, "--json", "--stage", "planned", "--case", "z_*"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["cases"][0]["name"] == "z_future"
+    assert main([
+        *argv, "--json", "--tag", "nightly", "--tag", "slow", "--exclude-tag", "slow",
+        "--stage", "ready,deprecated", "--build", "default", "--owner", "owner-a",
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["total_cases"] == 1
+    for pattern in ("tb_000", "tb_*"):
+        assert main([*argv, "--case", pattern, "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["data"]["cases"] == payload["data"]["cases"][:1]
+
+    plan_argv = ["-c", str(proj), "plan", "--case", "tb_000", "--seed", "7"]
+    assert main(plan_argv) == 0
+    plan_text = capsys.readouterr().out
+    assert "\x1b[" not in plan_text
+    assert plan_text.splitlines()[0].split() == ["JOB", "CASE", "ALIAS", "SEED", "BUILD", "TAGS", "STAGE"]
+    assert plan_text.splitlines()[1].split()[:4] == ["a_grouped__7", "a_grouped", "tb_000", "7"]
+    assert main([*plan_argv, "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert json.loads(captured.out)["data"]["jobs"] == [{
+        "job_id": "a_grouped__7", "case": "a_grouped", "alias": "tb_000",
+        "seed": 7, "build": "default", "tags": ["nightly", "fast"], "stage": "ready",
+    }]
+
+    assert main([*argv, "--json", "--owner", "missing"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "SELECT_EMPTY"
+    assert main([*argv, "--json", "--owner", "missing", "--allow-empty"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"] == {"total_cases": 0, "cases": []}
+    assert not (proj / ".solouvm").exists()
+
+
+def test_history_case_alias(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    proj = _make_project(tmp_path, 'CASES.append(Case("long_name", alias="tb_000"))')
+    run = proj / ".solouvm" / "runs" / "r1"
+    run.mkdir(parents=True)
+    (run / "results.json").write_text(json.dumps({
+        "judged_at": "2026-12-03T00:00:00+00:00",
+        "jobs": [
+            {"case": "long_name", "job_id": "long_name__7", "seed": 7, "status": "pass"},
+            {"case": "removed", "job_id": "removed__1", "seed": 1, "status": "pass"},
+        ],
+    }), encoding="utf-8")
+
+    argv = ["-c", str(proj), "history", "--json"]
+    assert main([*argv, "long_name"]) == 0
+    canonical = json.loads(capsys.readouterr().out)
+    assert main([*argv, "--case", "tb_000"]) == 0
+    assert json.loads(capsys.readouterr().out) == canonical
+    assert canonical["data"]["case"] == "long_name"
+    assert canonical["data"]["entries"][0]["job_id"] == "long_name__7"
+    assert main([*argv, "removed"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["entries"][0]["job_id"] == "removed__1"
+    assert main([*argv, "--case", "unknown"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "CASE_INVALID"
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [("--seed", "1"), ("--seeds", "1-5"), ("--shard", "1/2"),
+     ("--shard-seed", "key"), ("--order", "duration")],
+)
+def test_list_rejects_job_options(
+    flag: str, value: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["list", flag, value, "--json"]) == 2
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == "CFG_INVALID"
+    assert flag in error["message"]
+    assert "solouvm plan" in error["hint"]
 
 
 def test_files_marks_outside_root(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -179,6 +350,7 @@ def test_validate_and_json_error_envelope(
     "argv",
     [
         ["list"],
+        ["plan"],
         ["notes"],
         ["help"],
         ["schema"],
@@ -257,6 +429,24 @@ def test_ops_and_records_cli_smoke(
 
     assert (proj / "out_docs" / "index.md").is_file()
     assert (proj / "out_docs" / "smoke.md").is_file()
+
+
+def test_record_commands_resolve_case_alias(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    proj = _make_project(tmp_path, 'CASES.append(Case("long_name", alias="tb_000"))')
+    argv = ["-c", str(proj), "--json"]
+    for cmd, field, expected in (
+        (["bug", "add", "tb_000", "--title", "clock glitch"], "ref", "long_name#1"),
+        (["bug", "update", "tb_000#1", "--status", "fixed"], "ref", "long_name#1"),
+        (["note", "add", "tb_000", "--text", "waveform checked"], "case", "long_name"),
+        (["todo", "add", "tb_000", "--title", "add seed"], "ref", "long_name#2"),
+        (["todo", "done", "tb_000#2"], "ref", "long_name#2"),
+        (["notes", "--next-id", "tb_000"], "case", "long_name"),
+    ):
+        assert main([*argv, *cmd]) == 0
+        assert json.loads(capsys.readouterr().out)["data"][field] == expected
+    assert main([*argv, "notes", "--case", "tb_*", "--status", "all"]) == 0
+    rows = json.loads(capsys.readouterr().out)["data"]["rows"]
+    assert rows and all(row["case"] == "long_name" for row in rows)
 
 
 def test_cli_report_text_html_output_and_compare(
@@ -382,7 +572,7 @@ def test_cli_shard_seed_reconstructs_random_plan(
     proj = _make_project(tmp_path, extra)
 
     assert (
-        main(["--json", "-c", str(proj), "list", "--seeds", "random:4", "--shard-seed", "s1"])
+        main(["--json", "-c", str(proj), "plan", "--seeds", "random:4", "--shard-seed", "s1"])
         == 0
     )
     full = json.loads(capsys.readouterr().out)
@@ -391,7 +581,7 @@ def test_cli_shard_seed_reconstructs_random_plan(
             "--json",
             "-c",
             str(proj),
-            "list",
+            "plan",
             "--seeds",
             "random:4",
             "--shard-seed",
@@ -406,7 +596,7 @@ def test_cli_shard_seed_reconstructs_random_plan(
             "--json",
             "-c",
             str(proj),
-            "list",
+            "plan",
             "--seeds",
             "random:4",
             "--shard-seed",

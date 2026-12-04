@@ -75,6 +75,26 @@ def _source_label(row: dict) -> str:
     return label
 
 
+def _emit_line(line: str = "") -> None:
+    if not ui.is_json_mode() and not ui.is_quiet():
+        print(line)
+
+
+def _pkg_header(row: dict[str, object]) -> str:
+    return "  ".join([
+        f"PKG  {row['pkg']}",
+        f"kind={row['kind'] or '-'}",
+        f"source={_source_label(row)}",
+        f"priority={row['priority']} ({row['priority_source']})",
+        f"use#={row['use_index']}",
+        f"files={row['files']}",
+        f"incdir={row['incdirs']}",
+        f"define={row['defines']}",
+        f"lib={row['libs']}",
+        f"status={row['status']}",
+    ])
+
+
 class _DiagnosticError(ConfigError):
     def __init__(self, exc: PkgInputError, root: Path) -> None:
         super().__init__(exc.message, file=exc.file, hint=exc.hint)
@@ -146,24 +166,76 @@ def show_pkg_files(config: Config, args: argparse.Namespace, *, limit: int) -> i
             "excluded": shown[len(entries):], "directives": serialized_directives,
         }, truncated=truncated)
         return 0
-    columns = ("files", "incdirs", "defines", "libs", "status")
-    ui.compact_table(
-        ["PKG", "KIND", "SOURCE", "PRIORITY", "USE#", "FILES", "INCDIR", "DEFINE", "LIB", "STATUS"],
-        [[str(row["pkg"]), str(row["kind"] or "-"), _source_label(row),
-          f"{row['priority']} ({row['priority_source']})", str(row["use_index"]),
-          *(str(row[key]) for key in columns)] for row in summary],
-    )
-    ui.compact_table(
-        ["GROUP", "PATH", "PKG", "PRIORITY", "NOTE"],
-        [[str(row[key]) for key in ("group", "path", "pkg", "priority", "note")] for row in shown],
-    )
-    for key, flag in (("incdirs", args.incdirs), ("defines", args.defines), ("libs", args.libs)):
-        if flag or (args.verbose and key != "libs"):
+    enabled_directives = [
+        key for key, flag in (("incdirs", args.incdirs), ("defines", args.defines), ("libs", args.libs))
+        if flag or (args.verbose and key != "libs")
+    ]
+    explicit_directives = {
+        key for key, flag in (("incdirs", args.incdirs), ("defines", args.defines), ("libs", args.libs))
+        if flag
+    }
+    rows_by_pkg: dict[str, list[dict[str, object]]] = {str(row["pkg"]): [] for row in summary}
+    for row in shown:
+        rows_by_pkg.setdefault(str(row["pkg"]), []).append(row)
+    total_rows_by_pkg = Counter(str(row["pkg"]) for row in all_rows)
+    directives_by_pkg: dict[str, dict[str | None, list[dict[str, object]]]] = {
+        key: {} for key in enabled_directives
+    }
+    for key in enabled_directives:
+        for row in serialized_directives[key]:
+            owner = None if row["pkg"] is None else str(row["pkg"])
+            directives_by_pkg[key].setdefault(owner, []).append(row)
+
+    if not summary:
+        _emit_line("(no packages)")
+    for row in summary:
+        pkg_name = str(row["pkg"])
+        _emit_line(_pkg_header(row))
+        pkg_rows = rows_by_pkg.get(pkg_name, [])
+        if pkg_rows:
             ui.compact_table(
-                [key.upper(), "PKG", "GROUP"],
-                [[str(row.get("path", row["value"])), str(row["pkg"] or "config"), str(row["group"])]
-                 for row in serialized_directives[key]],
+                ["GROUP", "PATH", "PRIORITY", "NOTE"],
+                [[str(item[col]) for col in ("group", "path", "priority", "note")] for item in pkg_rows],
+                max_width=0,
             )
+        elif total_rows_by_pkg[pkg_name] > 0:
+            _emit_line(f"({total_rows_by_pkg[pkg_name]} file(s) omitted by --limit)")
+            _emit_line()
+        else:
+            _emit_line("(no files)")
+            _emit_line()
+        for key in enabled_directives:
+            pkg_directives = directives_by_pkg[key].get(pkg_name, [])
+            if pkg_directives:
+                ui.compact_table(
+                    [key.upper(), "GROUP"],
+                    [[str(item.get("path", item["value"])), str(item["group"])] for item in pkg_directives],
+                    max_width=0,
+                )
+
+    config_directives = {
+        key: directives_by_pkg[key].get(None, [])
+        for key in enabled_directives
+        if directives_by_pkg[key].get(None)
+    }
+    if config_directives:
+        _emit_line("  ".join([
+            "PKG  config",
+            "kind=config",
+            f"incdir={directive_counts['incdirs'][None]}",
+            f"define={directive_counts['defines'][None]}",
+            f"lib={directive_counts['libs'][None]}",
+        ]))
+        for key, items in config_directives.items():
+            ui.compact_table(
+                [key.upper(), "GROUP"],
+                [[str(item.get("path", item["value"])), str(item["group"])] for item in items],
+                max_width=0,
+            )
+    for key in enabled_directives:
+        if key in explicit_directives and not serialized_directives[key]:
+            _emit_line(f"(no {key})")
+            _emit_line()
     if truncated:
         ui.info(f"{truncated['omitted']} more files (solouvm files --limit 0)")
     return 0
