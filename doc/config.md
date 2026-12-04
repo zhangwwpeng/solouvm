@@ -301,6 +301,53 @@ CFG = {
 
 编译键记录原始 `compile_opts`。通过 `{root}` 等占位符引用清单外文件时，该文件内容不会仅凭参数引用被追踪。应将文件纳入受跟踪的输入，或在修改后显式重编。若升级前已用相同的原始参数编译过，而其中的裸花括号在升级后开始展开，首次使用时显式重编，以免复用旧产物。
 
+#### 复用项目参数
+
+占位符采用固定白名单，只表达加载期未知的执行目录、job 标识与包状态，不支持自定义占位符名字。复用项目常量或按环境切换参数时，直接在 Python 配置里用变量与表达式求值：
+
+```python
+import os
+from solouvm import use
+
+UVM_VER = "uvm-1.2"
+PROFILE_DIR = os.environ.get("PROFILE_DIR", "profiles/default")
+
+CFG = {
+    "simulators": [
+        {
+            "name": "vcs",
+            "builtin": "vcs",
+            "use": [use(UVM_VER), use("project")],
+            "builds": {
+                "default": {
+                    "compile_opts": [
+                        "-f", f"{{root}}/{PROFILE_DIR}/build options.f",
+                        f"{{root}}/.solouvm/packages/{UVM_VER}/dpi/uvm_dpi.cc",
+                    ],
+                },
+            },
+        },
+    ],
+    # ...
+}
+```
+
+- 在 Python f-string 中，用双花括号 `{{root}}` 产出字符串字面值 `{root}`，随后交由 solouvm 按运行目录展开。
+- 路径含空格时（如上例 `build options.f`）仍作为列表中的单个 argv 元素传递，生成器会自动加 shell 引号保护，无需手动套引号。
+- Python 求值后的最终字符串直接写入 `compile_opts` 并参与编译键计算；但如前所述，参数引用的清单外文件内容不会自动计入编译键。
+
+不同诉求按通道分工选用：
+
+| 通道 | 适用场景 |
+|------|----------|
+| Python 表达式（顶层变量、f-string、共享模块） | 同文件或跨配置复用常量、版本号、路径片段，或在 `solouvm.conf.py` / `case.py` 中做条件拼接 |
+| A 端环境变量（`os.environ.get` 或 §2.11 A 端字段 `${VAR}`） | 命令行或 CI 临时切换版本、配置目录、主机与本地工具路径 |
+| `setup` / `run.env` / `Case.env` | 向 B 端工具、VIP、TB 传递运行期环境变量（`$VAR` / `${VAR}` 在 B 端展开，支持 `LOCAL` 按键合并） |
+| `simulators[].overrides.*` | 替换整条编译、运行、覆盖率或波形命令模板（需要自定义命令结构或显式 `bash -c` 时） |
+| wrapper 脚本（如 `scripts/vcs_build.sh`） | 需要多步构建逻辑或在 B 端现场检查环境后再拼装仿真器参数 |
+| 包 `OPTIONS` / 内联 `options` 的 `{pkg_root}` | 包自身编译选项引用本包内 DPI、头文件或脚本，自动按执行目录算相对路径并兼容外部包 `b_path` |
+| `job.pre` / `job.post` | B 端每个 job 运行前后的环境准备、生成或链接运行期配置文件及清理 |
+
 ### 2.8 `providers`
 
 一个命名 provider 是 transport、launcher、sync 的组合，外加环境准备（见 [architecture.md](architecture.md) §6）。
@@ -406,6 +453,57 @@ LOCAL = {
 `solouvm config` 会打印合并后的结果及每个值的来源（C-08）。按用户文件的来源显示为 `local.<user>`，如 `local.alice`。
 
 在 `files()`、`cases()` 和 A 端 hook 中调用 `solouvm.current_simulator()` 可读到已选实例。`solouvm.current_backend()` 返回对应后端。`CFG`、`LOCAL` 顶层尚在构造选择所需的数据，调用访问口会报 `CFG_INVALID`。
+
+### 3.1 多人覆盖
+
+配置合并采用 `deep_merge`：字典按 key 递归合并，**列表与标量整体替换**。由于 `solouvm.conf.py` 与 `LOCAL` 各自作为独立模块执行，`LOCAL` 无法反向修改 `solouvm.conf.py` 构造列表时用过的 Python 变量；若要覆盖 `compile_opts`、`run_opts` 或 `run.opts`，必须提供完整列表。
+
+团队多人只需调整列表中的局部参数时，建议把列表构造抽成项目根目录的共享 Python helper（配置文件加载时项目根已加入 `sys.path`），在各层调用它生成完整列表，避免整份复制导致配置漂移：
+
+```python
+# sim_opts.py（入库）
+def vcs_run_opts(cfg_file: str = "{root}/tb/env/axi_config.cfg") -> list[str]:
+    return [
+        "+UVM_VERBOSITY=UVM_LOW",
+        f"+validation_cfg_filename={cfg_file}",
+    ]
+```
+
+```python
+# solouvm.conf.py（入库）
+from sim_opts import vcs_run_opts
+
+CFG = {
+    "simulators": [
+        {
+            "name": "vcs",
+            "builtin": "vcs",
+            "builds": {"default": {"run_opts": vcs_run_opts()}},
+        },
+    ],
+    # ...
+}
+```
+
+```python
+# solouvm.local.alice.py（可入库，按用户名自动加载）
+from sim_opts import vcs_run_opts
+
+LOCAL = {
+    "simulators": [
+        {
+            "name": "vcs",
+            "builds": {
+                "default": {
+                    "run_opts": vcs_run_opts("{root}/tb/env/axi_alice.cfg"),
+                },
+            },
+        },
+    ],
+}
+```
+
+分层生效顺序固定为：内置默认值 → `solouvm.conf.py` → `solouvm.local.<user>.py`（团队成员按用户名共享，可用 `SOLOUVM_USER` 切换或置空跳过）→ `solouvm.local.py`（个人不入库覆盖）→ 命令行覆盖。若某个人只需临时再覆写一次，在 `solouvm.local.py` 中调用同一 helper 即可覆盖 `solouvm.local.<user>.py`。
 
 ## 4. `filelist.py`
 
