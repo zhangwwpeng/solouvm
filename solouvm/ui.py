@@ -982,7 +982,7 @@ def _emit_tagged(
 def _emit_stderr_tagged(tag: str, message: str) -> None:
     text = _format_tagged(tag, message)
     if _state.json_mode:
-        print(text, file=sys.stderr)
+        print(text, file=sys.stderr, flush=True)
         return
 
     con = _get_err_console() if _use_rich_stderr() and _Text is not None else None
@@ -1006,7 +1006,7 @@ def _emit_stderr_tagged(tag: str, message: str) -> None:
             if con is not None:
                 con.print(_render_tagged(plain, prefix, style))
             else:
-                print(plain, file=sys.stderr)
+                print(plain, file=sys.stderr, flush=True)
 
 
 def _strip_legacy_prefix(message: str, prefixes: tuple[str, ...]) -> str:
@@ -1021,7 +1021,7 @@ def raw(message: str, *, respect_quiet: bool = False, stderr: bool = False) -> N
     if _state.json_mode or (respect_quiet and _state.quiet):
         return
     if stderr:
-        print(message, file=sys.stderr)
+        print(message, file=sys.stderr, flush=True)
     else:
         _emit_stdout(message)
 

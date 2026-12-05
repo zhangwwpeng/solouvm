@@ -293,7 +293,7 @@ def test_generate_check_dotf_skips_missing_default_uvm_home(
 # ------------------------------------------------------------------ stub slang: JSON & text
 
 
-def test_slang_json_pass_and_fail(tmp_path: Path) -> None:
+def test_slang_json_pass_and_fail(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     proj = tmp_path / "proj"
     files = _make_stub_project(proj)
 
@@ -369,6 +369,9 @@ def test_slang_json_pass_and_fail(tmp_path: Path) -> None:
         message="use of undeclared identifier 'addr_nxt'",
     )
     assert res_fail.diagnostics[1].file == "tb/pkg/axi_env_pkg.sv"
+    logs = capsys.readouterr().out
+    assert "slang output" not in logs
+    assert diag_payload not in logs
 
 
 def test_slang_text_fallback_and_formats(tmp_path: Path) -> None:
@@ -416,44 +419,72 @@ def test_slang_text_fallback_and_formats(tmp_path: Path) -> None:
     assert bad_fmt.value.code == "CFG_INVALID"
 
 
-@pytest.mark.parametrize("execution", ["local", "remote_capture", "remote_files"])
+_SETUP_EXECUTIONS = ["local", "remote_capture", "remote_combined", "remote_files"]
+
+
+def _setup_provider(
+    root: Path, execution: str, setup: str, monkeypatch: pytest.MonkeyPatch
+) -> Provider:
+    if execution == "local":
+        return _local_provider(root, setup=setup)
+
+    remote_root = root.parent / "remote"
+
+    def execute(argv: list[str], cwd: str, target: Path) -> int:
+        return subprocess.run(argv, cwd=target / cwd, check=False).returncode
+
+    transport = _StubRemoteTransport(remote_root, handler=execute)
+    if execution == "remote_capture":
+
+        def capture(argv: list[str], *, cwd: str, check: bool) -> tuple[int, str, str]:
+            proc = subprocess.run(
+                argv, cwd=remote_root / cwd, capture_output=True, text=True, check=check
+            )
+            return proc.returncode, proc.stdout, proc.stderr
+
+        monkeypatch.setattr(transport, "exec_capture", capture, raising=False)
+    elif execution == "remote_combined":
+
+        def combined(argv: list[str], *, cwd: str, check: bool) -> tuple[int, str]:
+            proc = subprocess.run(
+                argv,
+                cwd=remote_root / cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                check=check,
+            )
+            return proc.returncode, proc.stdout
+
+        monkeypatch.setattr(transport, "exec_output", combined, raising=False)
+    return Provider(
+        name="farm",
+        transport=transport,
+        launcher=MakeLauncher(),
+        sync=_StubRemoteSync(remote_root),
+        setup=setup,
+    )
+
+
+@pytest.mark.parametrize("execution", _SETUP_EXECUTIONS)
+@pytest.mark.parametrize("setup_stream", ["stdout", "stderr"])
 def test_check_setup_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     execution: str,
+    setup_stream: str,
 ) -> None:
     proj = tmp_path / "proj"
     files = _make_stub_project(proj)
     invoked = tmp_path / "invoked"
     stub = _write_exec(tmp_path / "slang", f"#!/bin/bash\ntouch {invoked}\necho '[]'\n")
-    setup = "echo 'setup stdout'; echo 'error: setup stderr' >&2; exit 23"
+    output_loop = 'for line in {1..30}; do echo "setup line $line"; done'
+    setup = f"{output_loop}; exit 23"
+    if setup_stream == "stderr":
+        setup = f"echo 'setup before error'; {output_loop} >&2; exit 23"
     cfg = _make_config(proj, check=CheckConfig(slang=str(stub), where=execution.split("_")[0]))
-    if execution == "local":
-        provider = _local_provider(proj, setup=setup)
-    else:
-        remote_root = tmp_path / "remote"
-
-        def execute(argv: list[str], cwd: str, root: Path) -> int:
-            return subprocess.run(argv, cwd=root / cwd, check=False).returncode
-
-        transport = _StubRemoteTransport(remote_root, handler=execute)
-        if execution == "remote_capture":
-
-            def capture(argv: list[str], *, cwd: str, check: bool) -> tuple[int, str, str]:
-                proc = subprocess.run(
-                    argv, cwd=remote_root / cwd, capture_output=True, text=True, check=check
-                )
-                return proc.returncode, proc.stdout, proc.stderr
-
-            monkeypatch.setattr(transport, "exec_capture", capture, raising=False)
-        provider = Provider(
-            name="farm",
-            transport=transport,
-            launcher=MakeLauncher(),
-            sync=_StubRemoteSync(remote_root),
-            setup=setup,
-        )
+    provider = _setup_provider(proj, execution, setup, monkeypatch)
     monkeypatch.setattr(cli, "_load_project", lambda args: cfg)
     monkeypatch.setattr(cli, "_collect_execution_files", lambda args: (cfg, provider, files))
 
@@ -466,8 +497,50 @@ def test_check_setup_failure(
     assert payload["error"]["code"] == "CHECK_SETUP_FAILED"
     assert repr(setup) in payload["error"]["message"]
     assert "exit code 23" in payload["error"]["message"]
-    assert payload["error"]["message"].endswith("\nerror: setup stderr")
+    assert payload["error"]["message"].splitlines()[1:] == [
+        f"setup line {line}" for line in range(6, 31)
+    ]
     assert not invoked.exists()
+
+
+@pytest.mark.parametrize("execution", _SETUP_EXECUTIONS)
+@pytest.mark.parametrize("redirect", ["", "; exec 2>&1", "; exec 1>&2"])
+def test_check_setup_success_isolates_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    execution: str,
+    redirect: str,
+) -> None:
+    proj = tmp_path / "proj"
+    files = _make_stub_project(proj)
+    diagnostic = '[{"severity":"warning","message":"slang warning"}]'
+    if redirect == "; exec 1>&2":
+        diagnostic = "../../../tb/tb_top.sv:1:1: warning: slang warning"
+    stub = _write_exec(
+        tmp_path / "slang",
+        f"#!/bin/bash\ntest \"$SETUP_DONE\" = yes || exit 42\necho '{diagnostic}'\n",
+    )
+    setup = (
+        "export SETUP_DONE=yes; "
+        "printf 'setup stdout\\n../../../tb.sv:1:1: error: from setup stdout\\n'; "
+        "printf 'setup stderr\\n../../../tb.sv:2:1: error: from setup stderr\\n' >&2" + redirect
+    )
+    cfg = _make_config(proj, check=CheckConfig(slang=str(stub), where=execution.split("_")[0]))
+    provider = _setup_provider(proj, execution, setup, monkeypatch)
+    monkeypatch.setattr(cli, "_load_project", lambda args: cfg)
+    monkeypatch.setattr(cli, "_collect_execution_files", lambda args: (cfg, provider, files))
+
+    assert cli.main(["-v", "check", "--format", "json"]) == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["error_count"] == 0
+    assert payload["warning_count"] == 1
+    assert payload["diagnostics"][0]["message"] == "slang warning"
+    assert "slang warning" in captured.err
+    assert "setup stdout" not in captured.err
+    assert "setup stderr" not in captured.err
+    assert "__solouvm_slang_" not in captured.err
 
 
 @pytest.mark.parametrize(
@@ -479,6 +552,7 @@ def test_check_setup_failure(
         (["-v", "--quiet"], [], 1, False, False),
         (["-v", "--json"], [], 1, False, False),
         (["-v"], ["--format", "json"], 0, True, True),
+        (["-v"], ["--format", "gcc"], 0, True, True),
     ],
 )
 def test_check_execution_log(
@@ -511,11 +585,20 @@ def test_check_execution_log(
     captured = capsys.readouterr()
     logs = captured.err if check_flags else captured.out
     assert ("check: slang on local (4 files)" in logs) == show_start
-    assert ("raw line 30" in logs) == show_raw
-    assert "raw line 5\n" not in logs
+    assert [line for line in logs.splitlines() if line.startswith("raw line ")] == (
+        [f"raw line {line}" for line in range(6, 31)] if show_raw else []
+    )
     assert "setup chatter" not in captured.out + captured.err
-    if check_flags:
+    if "--quiet" in flags or "--json" in flags:
+        assert captured.err == ""
+    if "--json" in flags:
+        payload = json.loads(captured.out)
+        assert payload["command"] == "check"
+        assert payload["data"]["error_count"] == 1
+    if "json" in check_flags:
         assert json.loads(captured.out)["error_count"] == 0
+    if "gcc" in check_flags:
+        assert not captured.out.strip()
 
 
 # ------------------------------------------------------------------ where & CHECK_UNAVAILABLE

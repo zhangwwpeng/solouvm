@@ -794,11 +794,14 @@ def _slang_output(setup: str, marker: str, rc: int, stdout: str, stderr: str) ->
         return stdout, stderr
 
     ready = f"{marker}ready"
-    if ready in stdout or ready in stderr:
-        return stdout.rpartition(ready)[2], stderr.rpartition(ready)[2]
+    _, stdout_ready, slang_stdout = stdout.rpartition(ready)
+    _, stderr_ready, slang_stderr = stderr.rpartition(ready)
+    if stdout_ready or stderr_ready:
+        return slang_stdout if stdout_ready else "", slang_stderr if stderr_ready else ""
 
     if marker in stdout or marker in stderr:
-        detail = (stderr or stdout).partition(marker)[2]
+        setup_stderr = stderr.rpartition(marker)[2]
+        detail = setup_stderr if setup_stderr.strip() else stdout.rpartition(marker)[2]
         tail = "\n".join(detail.splitlines()[-25:])
         raise InfraError(
             f"provider.setup {setup!r} stopped before slang (exit code {rc})"
@@ -922,15 +925,15 @@ def run_slang(
     duration_s = time.monotonic() - start
 
     stdout, stderr = _slang_output(provider.setup, marker, rc, stdout, stderr)
-    if rc != 0 or ui.verbosity():
+    diagnostics = parse_slang_diagnostics(stdout, stderr, root, check_rel=check_rel)
+    error_count = sum(1 for d in diagnostics if d.severity == "error")
+    warning_count = sum(1 for d in diagnostics if d.severity == "warning")
+
+    if ui.verbosity() or (rc != 0 and error_count == 0):
         tail = (stdout.splitlines() + stderr.splitlines())[-25:]
         if tail:
             ui.info("slang output", stderr=log_to_stderr)
             ui.raw("\n".join(tail), respect_quiet=True, stderr=log_to_stderr)
-
-    diagnostics = parse_slang_diagnostics(stdout, stderr, root, check_rel=check_rel)
-    error_count = sum(1 for d in diagnostics if d.severity == "error")
-    warning_count = sum(1 for d in diagnostics if d.severity == "warning")
 
     if rc != 0 and error_count == 0:
         combined = "\n".join(part for part in (stderr, stdout) if part.strip())
