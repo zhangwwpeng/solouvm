@@ -13,7 +13,7 @@ import time
 import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -64,6 +64,7 @@ class _UIState:
     active_live: LiveRunner | None = None
     echo_stream: Any = None
     echo_source: str | None = None
+    traced_commands: set[str] = field(default_factory=set)
 
 
 _state = _UIState()
@@ -806,6 +807,7 @@ def setup(
     _state.limit = int(limit)
     _state.console = None if (Console is None or _state.json_mode) else Console(highlight=False)
     _state.err_console = None
+    _state.traced_commands.clear()
 
 
 def reset() -> None:
@@ -820,6 +822,7 @@ def reset() -> None:
     _state.active_live = None
     _state.echo_stream = None
     _state.echo_source = None
+    _state.traced_commands.clear()
 
 
 def set_log_file(path: str | Path | None) -> None:
@@ -1106,12 +1109,21 @@ def error(message: str, *, source: str | None = None) -> None:
     _emit_stderr_tagged("error", text)
 
 
-def command_log(cmd: str | Sequence[str]) -> None:
-    """Trace an external command when ``-vv`` (``verbose >= 2``) is active (Z-07)."""
+def command_log(cmd: str | Sequence[str], *, dedupe: bool = False) -> None:
+    """Trace an external command when ``-vv`` (``verbose >= 2``) is active (Z-07).
+
+    ``dedupe`` collapses repeated read-only polling commands (log tails, status
+    probes) so a long run does not repeat the same ``[cmd]`` line every poll.
+    The ``.solouvm/solouvm.log`` debug log still records every invocation.
+    """
     if _state.verbose < 2:
         return
     cmd_str = cmd if isinstance(cmd, str) else shlex.join([str(part) for part in cmd])
-    _emit_stderr_tagged("cmd", cmd_str)
+    repeated = dedupe and cmd_str in _state.traced_commands
+    if dedupe:
+        _state.traced_commands.add(cmd_str)
+    if not repeated:
+        _emit_stderr_tagged("cmd", cmd_str)
     if _state.log_file is not None:
         timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
         _state.log_file.parent.mkdir(parents=True, exist_ok=True)

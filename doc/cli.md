@@ -26,7 +26,7 @@ solouvm [全局参数] <命令> [命令参数]
 | 参数 | 说明 |
 |------|------|
 | `-c, --config PATH` | 配置文件或其所在目录；默认向上查找 `solouvm.conf.py` |
-| `-v` / `-vv` | `-v` 把仿真输出同时打到终端；`-vv` 再打印 solouvm 执行的每条外部命令（Z-07） |
+| `-v` / `-vv` | `-v` 把仿真输出同时打到终端；`-vv` 再打印 solouvm 执行的每条外部命令（重复的只读轮询命令只在首次打印，完整记录仍写入 `.solouvm/solouvm.log`）（Z-07） |
 | `-q, --quiet` | 只输出错误与最终摘要 |
 | `--no-hooks` | 跳过全部 A 端 hook（`pre_hook_<阶段>.py` / `post_hook_<阶段>.py`，W-03） |
 | `--provider NAME` | 临时指定 provider（H-01a） |

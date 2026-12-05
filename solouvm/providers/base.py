@@ -125,14 +125,14 @@ class Provider:
     setup: str = ""
 
 
-def log_command(cmd: Sequence[str] | str) -> None:
+def log_command(cmd: Sequence[str] | str, *, dedupe: bool = False) -> None:
     """Trace an external command via ``solouvm.ui.command_log`` when ``ui`` is loaded."""
     ui_mod = sys.modules.get("solouvm.ui")
     if ui_mod is None:
         return
     fn = getattr(ui_mod, "command_log", None)
     if callable(fn):
-        fn(cmd)
+        fn(cmd, dedupe=dedupe)
 
 
 def log_child_output(text: str, *, source: str = "exec") -> None:

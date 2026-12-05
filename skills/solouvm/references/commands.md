@@ -3,7 +3,7 @@
 ## Global Flags (accepted before or after subcommands)
 
 - `-c, --config PATH`: config file or project root (searches parent dirs when omitted)
-- `-v / -vv`: stream logs (`-v`), trace external commands to `.solouvm/solouvm.log` (`-vv`)
+- `-v / -vv`: stream logs (`-v`), trace external commands (`-vv`; repeated read-only polling commands print once, full record in `.solouvm/solouvm.log`)
 - `-q, --quiet`: suppress info, print only errors and final summary
 - `--json`: emit schema-1 JSON envelope (`schema`, `command`, `ok`, `data`, `truncated`, `next`)
 - `--limit N`: row/line limit (default `50`, `0` disables truncation); for `triage packet`, sets character budget

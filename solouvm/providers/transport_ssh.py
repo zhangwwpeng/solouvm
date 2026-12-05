@@ -119,9 +119,10 @@ class SshTransport:
         *,
         op: str,
         timeout: float | None,
+        dedupe: bool = False,
         **kwargs: Any,
     ) -> subprocess.CompletedProcess[Any]:
-        log_command(full_argv)
+        log_command(full_argv, dedupe=dedupe)
         if "input" not in kwargs and "stdin" not in kwargs:
             kwargs["stdin"] = subprocess.DEVNULL
         try:
@@ -326,7 +327,7 @@ class SshTransport:
             allowed_rc = (0,)
 
         full_argv = [*self._ssh_base(compress=True), remote_cmd]
-        log_command(full_argv)
+        log_command(full_argv, dedupe=True)
         try:
             proc = subprocess.Popen(
                 full_argv,
@@ -414,6 +415,7 @@ class SshTransport:
             full_argv,
             op="line_count",
             timeout=eff_timeout,
+            dedupe=True,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -456,6 +458,7 @@ class SshTransport:
             full_argv,
             op="read_many",
             timeout=eff_timeout,
+            dedupe=True,
             capture_output=True,
         )
         if proc.returncode != 0:
@@ -552,6 +555,7 @@ class SshTransport:
             full_argv,
             op="exists",
             timeout=eff_timeout,
+            dedupe=True,
             capture_output=True,
         )
         if proc.returncode == 0:
