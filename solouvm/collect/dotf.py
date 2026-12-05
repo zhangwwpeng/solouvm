@@ -102,13 +102,17 @@ def join_base(base: Path, token: str) -> str:
 
 
 def _tokens(path: Path) -> list[str]:
-    tokens: list[str] = []
+    return [token for token, _ in located_tokens(path)]
+
+
+def located_tokens(path: Path) -> list[tuple[str, int]]:
+    tokens: list[tuple[str, int]] = []
     for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = _COMMENT_RE.sub("", raw).strip()
         if not line or line.startswith("#"):
             continue
         try:
-            tokens += shlex.split(line)
+            tokens.extend((token, number) for token in shlex.split(line))
         except ValueError as exc:
             raise ConfigError(
                 f"cannot parse .f line: {exc}", code="CFG_INVALID", file=path, line=number

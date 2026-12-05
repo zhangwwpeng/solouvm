@@ -816,8 +816,11 @@ def test_pkg_doctor_reports_b_path_and_strict_a_errors(
     assert not config["ok"] and "unreadable on A" in config["detail"]
     assert "solouvm.local.py" in config["hint"]
     (tmp_path / "mirror_b").rename(tmp_path / "relocated_mirror")
-    error = _run(root, capsys, "doctor", code=2)
-    assert error["code"] == "CFG_INVALID" and "unreadable on A" in error["message"]
+    failed = _run(root, capsys, "doctor", code=2)
+    assert failed["failed_layer"] == "control_host"
+    config = next(item for item in failed["checks"] if item["name"] == "config")
+    assert config["required"] and not config["ok"] and "unreadable on A" in config["detail"]
+    assert "solouvm.local.py" in config["hint"]
 
 
 def test_pkg_cli_rejects_library_request(

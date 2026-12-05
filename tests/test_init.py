@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import os
+import runpy
 import subprocess
 from collections import defaultdict
 from pathlib import Path
@@ -9,15 +12,22 @@ from pathlib import Path
 import pytest
 
 from solouvm.backends import fake_sim_source, get_backend
+from solouvm.cli import main
 from solouvm.cli_parser import build_parser
 from solouvm.collect.cases import collect_cases
 from solouvm.collect.files import collect_files, load_filelist
+from solouvm.collect.pkg import resolve_pkgs
 from solouvm.config.load import load_config
 from solouvm.errors import ConfigError
 from solouvm.gen.filelist import write_filelists
 from solouvm.gen.makefile import render_entry_makefile, render_run_mk
 from solouvm.gen.scripts import render_run_job
-from solouvm.init import GITIGNORE_ENTRIES, SUPPORTED_AGENTS_FRAMEWORKS, init_project
+from solouvm.init import (
+    GITIGNORE_ENTRIES,
+    SUPPORTED_AGENTS_FRAMEWORKS,
+    init_from_existing,
+    init_project,
+)
 from solouvm.judge.facts import read_facts
 from solouvm.judge.rules import decide
 from solouvm.judge.scan import scan
@@ -32,6 +42,191 @@ def _snapshot_tree(root: Path) -> dict[str, bytes]:
         for p in sorted(root.rglob("*"))
         if p.is_file()
     }
+
+
+def _existing_args(root: Path) -> list[str]:
+    return [
+        "-c", str(root), "--no-hooks", "--json", "init", "--from-existing",
+        "--dotf", "sim/rtl.f", "--top-dotf", "sim/top.f", "--dotf-mode", "F",
+        "--top", "tb_top", "--uvm-test", "existing_smoke",
+        "--compile-opts=-DTEST='hello world'", "--sim-opts=+UVM_VERBOSITY=UVM_HIGH",
+    ]
+
+
+def _existing_project(root: Path) -> None:
+    (root / "rtl").mkdir()
+    (root / "sim").mkdir()
+    (root / "rtl" / "design_pkg.sv").write_text("package design_pkg; endpackage\n")
+    (root / "sim" / "rtl.f").write_text("-F nested.f\n")
+    (root / "sim" / "nested.f").write_text("../rtl/design_pkg.sv\n")
+    (root / "sim" / "top.f").write_text("-F nested-top.f\n")
+    (root / "sim" / "nested-top.f").write_text("tb_top.sv\nbinds.sv\n")
+    (root / "sim" / "tb_top.sv").write_text("module tb_top; import design_pkg::*; endmodule\n")
+    (root / "sim" / "binds.sv").write_text("module monitor; endmodule\nbind tb_top monitor m();\n")
+    (root / "Makefile").write_bytes(b"existing:\r\n\t@true\r\n")
+
+
+def test_init_from_existing_cli_preserves_makefile_and_group_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    _existing_project(tmp_path)
+    (tmp_path / ".gitignore").symlink_to("missing-ignore")
+    nested = tmp_path / "sim" / "nested.f"
+    nested.write_text("# variable in a nested .f\n$ONBOARD_RTL/design_pkg.sv\n")
+    monkeypatch.setenv("ONBOARD_RTL", str(tmp_path / "rtl"))
+    original = _snapshot_tree(tmp_path)
+
+    assert main(_existing_args(tmp_path)) == 0
+    monkeypatch.delenv("ONBOARD_RTL")
+    current = _snapshot_tree(tmp_path)
+    assert {name: current[name] for name in original} == original
+    assert set(current) - set(original) == {
+        "solouvm.conf.py", "filelist.py", "case.py", "tbspec.py",
+    }
+    assert (tmp_path / ".gitignore").is_symlink()
+    cfg = load_config(tmp_path)
+    assert cfg.builds["default"].compile_opts == ["-DTEST=hello world"]
+    assert cfg.run.opts == ["+UVM_VERBOSITY=UVM_HIGH"]
+    smoke, = collect_cases(cfg)
+    assert smoke.uvm_test == "existing_smoke"
+    assert smoke.seeds == [1]
+    assert load_tbspec(tmp_path).envs == ()
+    assert [(entry.group, entry.pkg_path) for entry in resolve_pkgs(cfg).entries] == [
+        ("rtl", "rtl/design_pkg.sv"), ("top", "sim/tb_top.sv"), ("top", "sim/binds.sv"),
+    ]
+    cli = ["--no-hooks", "-c", str(tmp_path), "--json"]
+    capsys.readouterr()
+    assert main([*cli, "validate"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["error_count"] == 0
+    assert main([*cli, "plan", "--seed", "1"]) == 0
+    assert [job["job_id"] for job in json.loads(capsys.readouterr().out)["data"]["jobs"]] == [
+        "smoke__1"
+    ]
+    assert main([*cli, "regress", "--case", "smoke", "--seed", "1"]) == 0
+    assert main(_existing_args(tmp_path)) == 2
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ("-F rtl.f", "cyclic"),
+        ("../../outside.sv", "escapes pkg root"),
+        ("$MISSING_ONBOARD_RTL/design.sv", "undefined environment variable"),
+        ("-y vendor", "unsupported -y"),
+        ("-sverilog", "unsupported option"),
+    ],
+)
+def test_init_from_existing_preflight_error_reports_file_and_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    entry: str, message: str,
+) -> None:
+    _existing_project(tmp_path)
+    monkeypatch.delenv("MISSING_ONBOARD_RTL", raising=False)
+    (tmp_path / "sim" / "nested.f").write_text(f"# preflight\n{entry}\n")
+    original = _snapshot_tree(tmp_path)
+    assert main(_existing_args(tmp_path)) == 2
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["file"].endswith("/sim/nested.f")
+    assert error["line"] == 2
+    assert message in error["message"]
+    assert _snapshot_tree(tmp_path) == original
+
+
+@pytest.mark.parametrize("in_dotf", [False, True])
+def test_existing_pkg_splits_compound_defines(tmp_path: Path, in_dotf: bool) -> None:
+    init_project(root=tmp_path, bare=True)
+    (tmp_path / "design.sv").write_text("module design; endmodule\n")
+    entries = ["+define+FOO+BAR=1", "design.sv"]
+    if in_dotf:
+        (tmp_path / "design.f").write_text("\n".join(entries) + "\n")
+        entries = ["-f design.f"]
+    (tmp_path / "filelist.py").write_text(f"FILES = {entries!r}\n")
+    resolution = resolve_pkgs(load_config(tmp_path))
+    assert [directive.value for directive in resolution.directives["defines"]] == ["FOO", "BAR=1"]
+
+
+def test_init_from_existing_normalizes_paths_from_symlink_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    _existing_project(root)
+    alias = tmp_path / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+    (root / "rtl" / "inc").mkdir()
+    (root / "rtl" / "cells.v").write_text("module cells; endmodule\n")
+    (root / "rtl" / "logic.sv").write_text("module logic_dut; endmodule\n")
+    (root / "rtl" / "sub").mkdir()
+    (root / "sim" / "rtl-link").symlink_to("../rtl/sub", target_is_directory=True)
+    (root / "sim" / "nested.f").write_text(
+        "+define+FOO+BAR=1\n+incdir+$ONBOARD_INC\n-v ../rtl/cells.v\n"
+        "rtl-link/../design_*.sv\n../rtl/logic.sv\n"
+    )
+    monkeypatch.setenv("ONBOARD_INC", str(alias / "sim" / "rtl-link" / ".." / "inc"))
+    init_from_existing(
+        root=alias, simulator="fake", dotf=[str(root.resolve() / "sim" / "rtl.f")],
+        top_dotf=["sim/top.f"], dotf_mode="F", top="tb_top", uvm_test="existing_smoke",
+        compile_opts="", sim_opts="", seed=1,
+    )
+    monkeypatch.delenv("ONBOARD_INC")
+    groups = runpy.run_path(str(root / "filelist.py"))["FILES"]
+    assert groups["rtl"] == [
+        "+define+FOO+BAR=1", "+incdir+rtl/inc", "-v rtl/cells.v",
+        "'rtl/design_*.sv'", "rtl/logic.sv",
+    ]
+    resolution = resolve_pkgs(load_config(root))
+    assert [entry.pkg_path for entry in resolution.entries if entry.group == "rtl"] == [
+        "rtl/design_pkg.sv", "rtl/logic.sv",
+    ]
+    assert [directive.value for directive in resolution.directives["defines"]] == ["FOO", "BAR=1"]
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_init_from_existing_warns_and_skips_empty_expanded_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    json_mode: bool,
+) -> None:
+    _existing_project(tmp_path)
+    (tmp_path / "sim" / "rtl.f").write_text("-F $EMPTY_SUB_F\n")
+    (tmp_path / "sim" / "empty.f").write_text("# no entries\n")
+    monkeypatch.setenv("EMPTY_SUB_F", "empty.f")
+    args = _existing_args(tmp_path)
+    if not json_mode:
+        args.remove("--json")
+    assert main(args) == 0
+    captured = capsys.readouterr()
+    if json_mode:
+        assert any(
+            msg.startswith("warning: skipping empty group 'rtl'")
+            for msg in json.loads(captured.out)["data"]["preflight"]
+        )
+    else:
+        assert "[warn]" in captured.err
+        assert "skipping empty group 'rtl'" in captured.err
+    groups = runpy.run_path(str(tmp_path / "filelist.py"))["FILES"]
+    assert "rtl" not in groups
+    assert groups["top"] == ["-F sim/top.f"]
+
+
+def test_init_from_existing_rolls_back_exclusive_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _existing_project(tmp_path)
+    original = _snapshot_tree(tmp_path)
+    real_link = os.link
+
+    def link(source: Path, destination: Path) -> None:
+        if destination.name == "filelist.py":
+            destination.symlink_to("concurrent-file")
+            raise FileExistsError(str(destination))
+        real_link(source, destination)
+
+    monkeypatch.setattr("solouvm.init.os.link", link)
+    assert main(_existing_args(tmp_path)) == 2
+    assert _snapshot_tree(tmp_path) == original
+    assert (tmp_path / "filelist.py").readlink() == Path("concurrent-file")
+    assert not list(tmp_path.glob(".solouvm-onboard-*"))
+    assert main(_existing_args(tmp_path)) == 2
 
 
 def test_init_full_project_validates_and_lints_clean(tmp_path: Path) -> None:

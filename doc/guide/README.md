@@ -17,6 +17,7 @@
 
 1. [01 安装与环境准备](01-install.md)
 2. [02 五分钟快速上手](02-quickstart.md)
+   - [02b 接入已有 RTL/UVM 工程](02b-existing-project.md)
 3. [03 配置与文件清单](03-configuration.md)
 4. [04 编写 Case、Expect 与 Waiver](04-writing-cases.md)
 5. [05 执行、重跑与远端调度](05-running-and-remote.md)

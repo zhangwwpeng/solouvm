@@ -35,7 +35,8 @@
 | | `validate` | 仅校验配置、文件清单、case 与记录语法 |
 | | `schema [NAME]` | 输出 `facts`、`output`、`packet`、`plan` 或 `results` 的 JSON Schema |
 | | `list` | 预览选中扩展后的 job 计划表（不生成文件） |
-| | `doctor` | 检查 A 与 B 环境连通性及可执行工具 |
+| | `init --from-existing --dotf PATH --top M --uvm-test N` | 为现有工程生成四个接入文件。详见 [接入指南](02b-existing-project.md) |
+| | `doctor [--probe-compile] [--probe-timeout SEC]` | 检查控制机、执行机及队列，按需提交编译探针 |
 | **UVM 脚手架** | `new agent\|env\|test\|seq\|vseq NAME` | 生成 Style 1 UVM 组件骨架 |
 | | `uvm sync [--dry-run]` / `uvm diff` | 同步 `tbspec.py` 变更，保留用户代码区 |
 | | `lint-style` | 检查 UVM 目录布局、`user begin/end` 与 `*_files.svh` |

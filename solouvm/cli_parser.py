@@ -196,6 +196,17 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
         + ")",
     )
     p.add_argument("--bare", action="store_true", help="Only create config files")
+    p.add_argument(
+        "--from-existing", action="store_true", help="Onboard an existing RTL/UVM project"
+    )
+    p.add_argument("--dotf", action="append", help="Existing RTL filelist (repeatable)")
+    p.add_argument("--top-dotf", action="append", help="Existing top/bind filelist (repeatable)")
+    p.add_argument("--dotf-mode", choices=("f", "F"), help="Base for paths inside the .f")
+    p.add_argument("--top", help="Existing top module")
+    p.add_argument("--uvm-test", help="UVM test for the smoke case")
+    p.add_argument("--compile-opts", help="Shell-quoted compiler argument string")
+    p.add_argument("--sim-opts", help="Shell-quoted simulation argument string")
+    p.add_argument("--seed", type=int, help="Smoke seed (default: 1)")
 
     p = _add_sub(sub, "config", "config", handlers, common, "Show merged config and sources")
     p.add_argument("key", nargs="?", default=None, help="Optional dotted key path")
@@ -229,7 +240,11 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     )
     add_selection_flags(p)
 
-    _add_sub(sub, "doctor", "doctor", handlers, common, "Check A and B environment readiness")
+    p = _add_sub(sub, "doctor", "doctor", handlers, common, "Check A and B environment readiness")
+    p.add_argument("--probe-compile", action="store_true", help="Compile a minimal SV module")
+    p.add_argument(
+        "--probe-timeout", type=float, default=60, help="Probe operation timeout in seconds"
+    )
 
     # UVM scaffolding & style
     p = _add_sub(sub, "new", "new", handlers, common, "Generate UVM component skeleton")

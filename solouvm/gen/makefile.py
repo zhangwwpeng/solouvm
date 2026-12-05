@@ -362,6 +362,19 @@ def _render_build_recipe(
     ]
 
 
+def compile_probe_argv(config: Config, backend: Backend, workdir: str) -> list[str]:
+    """Expand the backend build command for the isolated doctor inputs."""
+    values = build_placeholders(rel_build_dir=".", run_dir=".", config=config, backend=backend)
+    values["top"] = "solouvm_probe"
+    command = _expand_tokens(
+        backend.build, values, where=f"backend {backend.name!r} probe",
+        b_root=workdir, run_dir=".",
+    )
+    if not command:
+        raise ConfigError(f"build command for {backend.name!r} is empty")
+    return _wrap_shell_tokens(command, field="doctor compile probe")
+
+
 def _extract_mutually_exclusive_script_flag(
     cmd_tokens: list[str],
     wave_tokens: list[str],

@@ -1485,13 +1485,18 @@ def test_doctor_streams_human_checks_before_summary_and_json_single_envelope(
 
     # Human mode: each check is emitted immediately before the next check runs
     emitted_at_step: list[str] = []
+    streamed_checks: list[tuple[str, str]] = []
     real_run_doctor = __import__("solouvm.ops", fromlist=["run_doctor"]).run_doctor
 
     def _recording_run_doctor(cfg, prov, on_check=None):
         def _wrapped(chk):
             if on_check is not None:
                 on_check(chk)
-            emitted_at_step.append(capsys.readouterr().out)
+            name = f"[sim=fake] {chk.name}"
+            chunk = capsys.readouterr().out
+            assert f"({chk.location}) {name}:" in chunk
+            streamed_checks.append((chk.location, name))
+            emitted_at_step.append(chunk)
 
         return real_run_doctor(cfg, prov, on_check=_wrapped)
 
@@ -1513,7 +1518,6 @@ def test_doctor_streams_human_checks_before_summary_and_json_single_envelope(
         f"/{len(emitted_at_step)} checks passed" in lines[-1]
     )
 
-    # JSON mode: single envelope, unchanged fields, no human check lines
     monkeypatch.setattr("solouvm.cli.run_doctor", real_run_doctor)
     assert main(["-c", str(proj), "doctor", "--json"]) == 0
     raw_json = capsys.readouterr().out.strip()
@@ -1522,10 +1526,26 @@ def test_doctor_streams_human_checks_before_summary_and_json_single_envelope(
     assert payload["command"] == "doctor"
     assert payload["ok"] is True
     assert payload["data"]["ok"] is True
-    checks = payload["data"]["checks"]
-    assert len(checks) == len(emitted_at_step)
+    data = payload["data"]
+    checks = data["checks"]
     assert checks[0]["name"] == "[sim=fake] python"
-    assert set(checks[0].keys()) == {"name", "location", "ok", "detail", "hint", "required"}
+    assert checks[0]["layer"] == "control_host"
+    assert set(checks[0]) == {"name", "location", "ok", "detail", "hint", "required", "layer"}
+    assert data["failed_layer"] is None
+    assert data["summary"] == {"workdir": str(proj.resolve()), "tool_version": "FAKE-SIM 1.0"}
+
+    json_only_names = {f"[sim=fake] {name}" for name in ("transport", "workdir", "simulator_version")}
+    checks_by_name = {check["name"]: check for check in checks}
+    for name in json_only_names | {"[sim=fake] b_tools"}:
+        check = checks_by_name[name]
+        assert (check["location"], check["layer"], check["ok"]) == ("B", "exec_host", True)
+
+    legacy_names = {"[sim=fake] b_tools": "[sim=fake] b_tools_and_workdir"}
+    assert [
+        (check["location"], legacy_names.get(check["name"], check["name"]))
+        for check in checks
+        if check["name"] not in json_only_names
+    ] == streamed_checks
 
 
 def test_doctor_human_streams_completed_checks_on_ssh_early_return(

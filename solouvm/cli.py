@@ -6,7 +6,9 @@ import argparse
 import contextlib
 import io
 import json
+import math
 import os
+import shlex
 import sys
 import time
 from collections import Counter
@@ -35,7 +37,7 @@ from solouvm.history import (
     run_identity,
     run_is_active,
 )
-from solouvm.init import init_project
+from solouvm.init import init_from_existing, init_project
 from solouvm.judge import judge_exit_code, judge_run, write_results
 from solouvm.model import Bug, Stage
 from solouvm.notes import (
@@ -55,6 +57,7 @@ from solouvm.ops import (
     DoctorCheck,
     ValidationIssue,
     ValidationReport,
+    doctor_config_failure,
     format_doctor_check,
     format_doctor_summary,
     format_placeholders,
@@ -292,6 +295,59 @@ def _cmd_init(args: argparse.Namespace) -> int:
         init_root = (cfg_p.parent if cfg_p.suffix == ".py" else cfg_p).resolve()
     else:
         init_root = Path.cwd()
+    if args.from_existing:
+        if args.bare or args.agents is not None:
+            raise ConfigError("--from-existing cannot be combined with --bare or --agents")
+        dotf = args.dotf or []
+        top_dotf = args.top_dotf or []
+        top = args.top
+        uvm_test = args.uvm_test
+        if sys.stdin.isatty() and not ui.is_json_mode():
+            if not (dotf or top_dotf):
+                dotf = [input("Existing .f path: ").strip()]
+            if top is None:
+                top = input("Top module: ")
+            if uvm_test is None:
+                uvm_test = input("UVM test: ")
+        if not (dotf or top_dotf) or not top or not uvm_test:
+            raise ConfigError("--from-existing requires --dotf or --top-dotf, --top and --uvm-test")
+        seed = 1 if args.seed is None else args.seed
+        created, messages = init_from_existing(
+            root=init_root, simulator=args.simulator, dotf=dotf, top_dotf=top_dotf,
+            dotf_mode=args.dotf_mode or "f", top=top, uvm_test=uvm_test,
+            compile_opts=args.compile_opts or "", sim_opts=args.sim_opts or "", seed=seed,
+        )
+        prefix = "solouvm"
+        if init_root != Path.cwd():
+            prefix += f" -c {shlex.quote(str(init_root))}"
+        steps = [
+            f"{prefix} doctor --probe-compile",
+            f"{prefix} validate && {prefix} plan --seed {seed}",
+            f"{prefix} regress --case smoke --seed {seed}",
+        ]
+        if ui.is_json_mode():
+            output.emit_json(
+                "init",
+                {"simulator": args.simulator, "bare": False, "from_existing": True,
+                 "created": created, "preflight": messages},
+                next_=steps,
+            )
+        else:
+            for message in messages:
+                if message.startswith("warning: "):
+                    ui.warning(message)
+                else:
+                    ui.info(message)
+            ui.summary(f"initialized existing {args.simulator} project ({len(created)} files)")
+            output.emit_next(steps)
+        return 0
+    if any(
+        getattr(args, name) is not None
+        for name in (
+            "dotf", "top_dotf", "dotf_mode", "top", "uvm_test", "compile_opts", "sim_opts", "seed",
+        )
+    ):
+        raise ConfigError("existing project options require --from-existing")
     init_root.mkdir(parents=True, exist_ok=True)
     created = init_project(
         root=init_root,
@@ -547,43 +603,70 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    config = args.project_config
+    if not math.isfinite(args.probe_timeout) or args.probe_timeout <= 0:
+        raise ConfigError("--probe-timeout must be a finite number greater than zero")
+    config = getattr(args, "project_config", None)
+    config_error = getattr(args, "doctor_error", None)
     json_mode = ui.is_json_mode()
     checks: list[DoctorCheck] = []
-    for name in [args.sim] if args.sim else config.simulators:
-        variant = config if name == config.active_simulator else config.for_simulator(name)
-        required = args.sim is not None or name == config.default_simulator
+    summary: dict[str, str | None] = {"workdir": None, "tool_version": None}
+    names = [args.sim] if args.sim else list(config.simulators) if config else []
 
-        def _decorate(
-            check: DoctorCheck,
-            *,
-            _name: str = name,
-            _required: bool = required,
-        ) -> DoctorCheck:
-            return replace(
-                check,
-                name=f"[sim={_name}] {check.name}",
-                required=_required and check.required,
-            )
+    def _record(check: DoctorCheck) -> None:
+        checks.append(check)
+        if not json_mode:
+            ui.summary("\n".join(format_doctor_check(check)))
+            sys.stdout.flush()
 
-        if json_mode:
+    if config_error is not None:
+        for check in doctor_config_failure(config_error, check_make=True):
+            _record(check)
+    elif config is not None:
+        for name in names:
+            primary = name == (args.sim or config.default_simulator)
+
+            def _on_check(
+                check: DoctorCheck, *, sim: str = name, required: bool = primary
+            ) -> None:
+                if required and check.name in {"workdir", "simulator_version"}:
+                    key = "workdir" if check.name == "workdir" else "tool_version"
+                    summary[key] = check.summary_value
+                _record(replace(
+                    check, name=f"[sim={sim}] {check.name}", required=required and check.required,
+                ))
+
+            variant = config
+            try:
+                if name != config.active_simulator:
+                    variant = config.for_simulator(name)
+                with runtime.use_simulator(variant.profile):
+                    provider = get_provider(variant)
+            except Exception as exc:
+                pcfg = variant.providers.get(variant.effective_provider)
+                check_make = pcfg is None or pcfg.launcher.kind in {"make", "local"}
+                for check in doctor_config_failure(exc, check_make=check_make):
+                    _on_check(check)
+                continue
+            options = {}
+            if json_mode or args.probe_compile:
+                options["detailed"] = True
+            if args.probe_compile:
+                options["probe_timeout"] = args.probe_timeout
             with runtime.use_simulator(variant.profile):
-                probe, _ = run_doctor(variant, get_provider(variant))
-            checks.extend(_decorate(check) for check in probe)
-        else:
-
-            def _on_check(check: DoctorCheck, *, _dec=_decorate) -> None:
-                decorated = _dec(check)
-                checks.append(decorated)
-                ui.summary("\n".join(format_doctor_check(decorated)))
-                sys.stdout.flush()
-
-            with runtime.use_simulator(variant.profile):
-                run_doctor(variant, get_provider(variant), on_check=_on_check)
+                run_doctor(variant, provider, on_check=_on_check, **options)
     ok = all(check.ok for check in checks if check.required)
     code = 0 if ok else 2
     if json_mode:
-        output.emit_json("doctor", {"ok": ok, "checks": [c.to_dict() for c in checks]})
+        payload = [check.to_dict(with_layer=True) for check in checks]
+        output.emit_json("doctor", {
+            "ok": ok,
+            "checks": payload,
+            "failed_layer": next(
+                (check["layer"] for check in payload if check["required"] and not check["ok"]),
+                None,
+            ),
+            "summary": summary,
+        })
         return code
     ui.summary(f"\n{format_doctor_summary(checks)}")
     return code
@@ -1982,12 +2065,15 @@ def _main(argv: list[str] | None = None) -> int:
         ):
             try:
                 args.project_config = _load_project(args)
-            except ConfigError as exc:
-                if canon != "validate":
-                    raise
-                args.validation_error = exc
-            else:
                 _select_command(args, args.project_config)
+            except ConfigError as exc:
+                if canon == "doctor":
+                    args.doctor_error = exc
+                elif canon == "validate" and not hasattr(args, "project_config"):
+                    args.validation_error = exc
+                else:
+                    raise
+            else:
                 hook_root = args.project_config.root
         emit_main_pre_json = (canon in {"build", "run", "regress", "rerun"}) and not bool(
             getattr(args, "dry_run", False)

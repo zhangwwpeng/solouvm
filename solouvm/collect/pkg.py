@@ -10,7 +10,7 @@ from pathlib import Path, PureWindowsPath
 from typing import NoReturn
 
 from solouvm import runtime
-from solouvm.collect.dotf import MAX_DEPTH, _tokens
+from solouvm.collect.dotf import MAX_DEPTH, located_tokens
 from solouvm.collect.files import DEFAULT_FILELIST_PRIORITY, _groups, load_filelist_meta
 from solouvm.config.pkg import _MIRROR_HINT, Pkg, check_inline_filelist
 from solouvm.config.schema import Config
@@ -62,7 +62,7 @@ class PkgResolution:
 
 class PkgInputError(ConfigError):
     def __init__(self, error: ConfigError, item: PkgInput) -> None:
-        super().__init__(error.message, file=error.file, hint=error.hint)
+        super().__init__(error.message, file=error.file, line=error.line, hint=error.hint)
         self.item = item
 
 
@@ -232,10 +232,16 @@ def _ordered(sources: dict[str, PkgSource]) -> list[PkgSource]:
 
 
 class _PkgCollector:
-    def __init__(self, config: Config, sources: list[PkgSource]) -> None:
-        self.project = config.root.resolve()
+    def __init__(
+        self, config: Config, sources: list[PkgSource], *, onboard_root: Path | None = None
+    ) -> None:
+        self.project = (onboard_root or config.root).resolve()
         self.managed = self.project / ".solouvm"
-        self.roots = sorted((config.pkgs or {}).values(), key=lambda pkg: -len(pkg.root.parts))
+        pkgs = (source.pkg for source in sources) if onboard_root else (config.pkgs or {}).values()
+        self.roots = sorted(pkgs, key=lambda pkg: -len(pkg.root.parts))
+        self.onboard = onboard_root is not None
+        self.literal_entries: dict[str, list[str]] = {}
+        self.expansions: dict[str, list[str]] = {}
         self.result = PkgResolution(sources)
         self.identities: dict[tuple[int, int], PkgInput] = {}
         self.case_paths: dict[str, Path] = {}
@@ -417,9 +423,16 @@ class _PkgCollector:
                     self.source.pkg, origin, "FILES", f"glob matched no files: {raw!r}"
                 )
             globbed = True
+            if self.onboard:
+                literal = self._literal_path(prefix, prefix_item.path, *parts[index:])
+                self._literal(group, literal)
         for hit in hits:
             item = self._input(hit, group, origin, "FILES", globbed=globbed)
-            if item is not None and self._claim(item, "FILES"):
+            if item is None:
+                continue
+            if self.onboard and not globbed:
+                self._literal(group, self._literal_path(hit, item.path))
+            if self._claim(item, "FILES"):
                 self.result.entries.append(item)
 
     def _define(self, value: str, origin: Path, group: str) -> None:
@@ -443,7 +456,9 @@ class _PkgCollector:
             declarations[value] = directive
             self.result.directives["defines"].append(directive)
 
-    def _incdir(self, raw: str, base: Path, origin: Path, group: str, field_name: str) -> None:
+    def _incdir(
+        self, raw: str, base: Path, origin: Path, group: str, field_name: str
+    ) -> PkgInput | None:
         candidate = self._relative(raw, base, origin, field_name)
         item = self._input(candidate, group, origin, field_name)
         if item is not None and item.path not in self.includes:
@@ -452,6 +467,7 @@ class _PkgCollector:
             self.result.directives["incdirs"].append(
                 PkgDirective(item.pkg_path, item.pkg.name, origin, group, item)
             )
+        return item
 
     def _options(self) -> None:
         source = self.source
@@ -499,7 +515,7 @@ class _PkgCollector:
             )
         self._check_path(item, "FILES")
         try:
-            tokens = _tokens(item.path)
+            located = located_tokens(item.path)
         except (OSError, UnicodeError) as exc:
             raise _source_error(item.pkg, item.path, "FILES", str(exc)) from exc
         except ConfigError as exc:
@@ -507,7 +523,52 @@ class _PkgCollector:
                 f"pkg {item.pkg.name!r} FILES: {exc.message}", file=item.path, line=exc.line
             ) from exc
         self.result.filelists.add(item.path)
-        self._walk(tokens, base, item.path, item.group, (*stack, item.path))
+        self._walk(
+            [token for token, _ in located],
+            base,
+            item.path,
+            item.group,
+            (*stack, item.path),
+            lines=[line for _, line in located],
+        )
+
+    def _onboard_path(
+        self, raw: str, base: Path, origin: Path, group: str, line: int | None
+    ) -> str:
+        if not self.onboard or line is None or "$" not in raw:
+            return raw
+        from solouvm.config.load import expand_env
+
+        try:
+            expanded = expand_env(raw)
+        except ConfigError as exc:
+            raise ConfigError(
+                f"undefined environment variable: {exc.message}",
+                hint="set the variable in the A-side shell before running init",
+            ) from exc
+        self.expansions.setdefault(group, []).append(
+            f"{origin}:{line}: expandable environment path {raw!r} -> {expanded!r}"
+        )
+        path = Path(expanded)
+        if path.is_absolute():
+            if not path.is_relative_to(self.project):
+                try:
+                    path = path.resolve()
+                except (OSError, RuntimeError) as exc:
+                    raise ConfigError(f"cannot resolve {expanded!r}: {exc}") from exc
+            if path.is_relative_to(self.project):
+                up = Path(*(".." for _ in base.relative_to(self.project).parts))
+                return (up / path.relative_to(self.project)).as_posix()
+        return expanded
+
+    def _literal_path(self, candidate: Path, resolved: Path, *pattern: str) -> str:
+        path = resolved if ".." in candidate.parts else candidate
+        relative = path.relative_to(self.source.pkg.root).joinpath(*pattern).as_posix()
+        return f"./{relative}" if relative.startswith(("-", "+")) else relative
+
+    def _literal(self, group: str, *tokens: str) -> None:
+        if self.onboard:
+            self.literal_entries.setdefault(group, []).append(shlex.join(tokens))
 
     def _walk(
         self,
@@ -516,62 +577,96 @@ class _PkgCollector:
         origin: Path,
         group: str,
         stack: tuple[Path, ...] = (),
+        *,
+        lines: list[int] | None = None,
     ) -> None:
         index = 0
         while index < len(tokens):
             token = tokens[index]
+            line = lines[index] if lines is not None else None
             index += 1
-            if token == "-y" or token.startswith("-y="):
-                pkg = self.source.pkg
-                argument = token.partition("=")[2] or (tokens[index] if index < len(tokens) else "")
-                item = PkgInput(
-                    pkg.root / argument,
-                    argument,
-                    pkg,
-                    group,
-                    self.source.priority,
-                    origin,
-                    "excluded:unsupported",
-                )
-                error = _source_error(
-                    pkg,
-                    origin,
-                    "FILES",
-                    f"excluded:unsupported -y directory {argument!r}",
-                    hint='FILES = ["-y vendor"] → put FILES = ["*.v"] in vendor/filelist.py '
-                    'and select use("vendor") from pkgs={"vendor": {"path": "vendor"}}',
-                )
-                raise PkgInputError(error, item)
-            if token in {"-f", "-F", "-v"}:
-                if index == len(tokens) or tokens[index].startswith(("-", "+")):
-                    raise _source_error(self.source.pkg, origin, "FILES", f"{token} needs a path")
-                candidate = self._relative(tokens[index], base, origin, "FILES")
-                index += 1
-                item = self._input(candidate, group, origin, "FILES")
-                if item is None:
-                    continue
-                if token in {"-f", "-F"}:
-                    self._dotf(item, item.path.parent if token == "-F" else item.pkg.root, stack)
-                elif self._claim(item, "FILES"):
+            arg = None
+            if token in {"-f", "-F", "-v"} and index < len(tokens):
+                if not tokens[index].startswith(("-", "+")):
+                    arg = tokens[index]
+                    index += 1
+            elif token == "-y" and index < len(tokens):
+                arg = tokens[index]
+            try:
+                self._walk_token(token, arg, base, origin, group, stack, line)
+            except ConfigError as exc:
+                if exc.line is None and line is not None:
+                    exc.file = str(origin)
+                    exc.line = line
+                elif exc.line is None and self.onboard:
+                    exc.line = 1
+                raise
+
+    def _walk_token(
+        self,
+        token: str,
+        arg: str | None,
+        base: Path,
+        origin: Path,
+        group: str,
+        stack: tuple[Path, ...],
+        line: int | None,
+    ) -> None:
+        pkg = self.source.pkg
+        if token == "-y" or token.startswith("-y="):
+            argument = token.partition("=")[2] or arg or ""
+            item = PkgInput(
+                pkg.root / argument, argument, pkg, group, self.source.priority, origin,
+                "excluded:unsupported",
+            )
+            error = _source_error(
+                pkg,
+                origin,
+                "FILES",
+                f"excluded:unsupported -y directory {argument!r}",
+                hint='FILES = ["-y vendor"] → put FILES = ["*.v"] in vendor/filelist.py '
+                'and select use("vendor") from pkgs={"vendor": {"path": "vendor"}}',
+            )
+            raise PkgInputError(error, item)
+        if token in {"-f", "-F", "-v"}:
+            if arg is None:
+                raise _source_error(pkg, origin, "FILES", f"{token} needs a path")
+            arg = self._onboard_path(arg, base, origin, group, line)
+            candidate = self._relative(arg, base, origin, "FILES")
+            item = self._input(candidate, group, origin, "FILES")
+            if item is None:
+                return
+            if token in {"-f", "-F"}:
+                self._dotf(item, item.path.parent if token == "-F" else item.pkg.root, stack)
+            else:
+                if self.onboard:
+                    self._literal(group, "-v", self._literal_path(candidate, item.path))
+                if self._claim(item, "FILES"):
                     self.result.directives["libs"].append(
                         PkgDirective(f"-v {item.pkg_path}", item.pkg.name, origin, group, item)
                     )
-            elif token.startswith("+incdir+"):
-                for value in token.removeprefix("+incdir+").split("+"):
-                    self._incdir(value, base, origin, group, "FILES")
-            elif token.startswith("+define+"):
-                for value in token.removeprefix("+define+").split("+"):
-                    self._define(value, origin, group)
-            elif token.startswith("+libext+"):
-                self.result.directives["libs"].append(
-                    PkgDirective(token, self.source.pkg.name, origin, group)
-                )
-            elif token.startswith(("-", "+")):
-                raise _source_error(
-                    self.source.pkg, origin, "FILES", f"unsupported option {token!r}"
-                )
-            else:
-                self._files(token, base, origin, group)
+        elif token.startswith("+incdir+"):
+            for raw in token.removeprefix("+incdir+").split("+"):
+                value = self._onboard_path(raw, base, origin, group, line)
+                item = self._incdir(value, base, origin, group, "FILES")
+                if self.onboard and item is not None:
+                    relative = self._literal_path(base / value, item.path)
+                    self._literal(group, f"+incdir+{relative}")
+        elif token.startswith("+define+"):
+            for value in token.removeprefix("+define+").split("+"):
+                self._define(value, origin, group)
+            self._literal(group, token)
+        elif token.startswith("+libext+"):
+            self.result.directives["libs"].append(PkgDirective(token, pkg.name, origin, group))
+            self._literal(group, token)
+        elif token.startswith(("-", "+")):
+            raise _source_error(
+                pkg, origin, "FILES", f"unsupported option {token!r}",
+                hint="move simulator flags out of the .f and into --compile-opts",
+            )
+        else:
+            value = self._onboard_path(token, base, origin, group, line)
+            self._files(value, base, origin, group)
 
     def collect(self, config: Config) -> PkgResolution:
         for source in self.result.sources:
@@ -619,3 +714,32 @@ def resolve_pkgs(config: Config) -> PkgResolution:
     """Resolve the selected package view without fetching repos or writing build state."""
     with runtime.simulator_context(config.profile):
         return _PkgCollector(config, _ordered(_load_sources(config))).collect(config)
+
+
+def preflight_onboard_filelist(
+    config: Config, root: Path, *, expand_paths: bool = True
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Validate staged groups against the existing project's files without writing there."""
+    root = root.resolve()
+    with runtime.simulator_context(config.profile):
+        sources = list(_load_sources(config).values())
+        sources = [
+            replace(source, pkg=replace(source.pkg, root=root), file=root / source.file.name)
+            for source in sources
+        ]
+        collector = _PkgCollector(config, sources, onboard_root=root)
+        collector.onboard = expand_paths
+        collector.collect(config)
+    groups = {}
+    messages = []
+    for source in sources:
+        for group, entries in source.groups.items():
+            if group not in collector.expansions:
+                groups[group] = entries
+                continue
+            messages.extend(collector.expansions[group])
+            if literals := collector.literal_entries.get(group):
+                groups[group] = literals
+            else:
+                messages.append(f"warning: skipping empty group {group!r} after .f expansion")
+    return groups, messages

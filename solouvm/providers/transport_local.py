@@ -105,7 +105,12 @@ class LocalTransport:
         return proc.returncode, proc.stdout
 
     def exec_capture(
-        self, argv: Sequence[str], *, cwd: str = ".", check: bool = True
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str = ".",
+        check: bool = True,
+        timeout: float | None = None,
     ) -> tuple[int, str, str]:
         """Run ``argv`` capturing separate stdout and stderr text."""
         if not argv:
@@ -114,6 +119,8 @@ class LocalTransport:
         work_dir = str(self._resolve(cwd))
         log_command(cmd)
         try:
+            if timeout is not None:
+                return self._capture_with_timeout(cmd, work_dir, check=check, timeout=timeout)
             proc = subprocess.run(
                 cmd,
                 cwd=work_dir,
@@ -136,6 +143,41 @@ class LocalTransport:
                 msg += f": {detail}"
             raise InfraError(msg, code="PROVIDER_FAILED")
         return proc.returncode, proc.stdout, proc.stderr
+
+    def _capture_with_timeout(
+        self, cmd: list[str], work_dir: str, *, check: bool, timeout: float
+    ) -> tuple[int, str, str]:
+        with subprocess.Popen(
+            cmd,
+            cwd=work_dir,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        ) as process:
+            try:
+                out, err = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.communicate(timeout=1)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                raise InfraError(
+                    f"local exec_capture timed out after {timeout:g}s", code="PROVIDER_FAILED"
+                ) from exc
+        if check and process.returncode:
+            raise InfraError(
+                f"command {shlex.join(cmd)!r} failed with exit code {process.returncode}: "
+                f"{err.strip() or out.strip()}",
+                code="PROVIDER_FAILED",
+            )
+        return process.returncode, out, err
 
     def spawn(
         self,

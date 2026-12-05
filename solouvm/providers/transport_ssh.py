@@ -174,7 +174,7 @@ class SshTransport:
         if not argv:
             raise InfraError("cannot execute empty command", code="PROVIDER_FAILED")
         remote_cwd = self._remote_path(cwd)
-        cmd_str = " ".join(sh_quote(str(part), field="ssh command") for part in argv)
+        cmd_str = shlex.join([str(part) for part in argv])
         return f"cd {sh_quote(remote_cwd, field='cwd')} && {cmd_str}"
 
     def exec(

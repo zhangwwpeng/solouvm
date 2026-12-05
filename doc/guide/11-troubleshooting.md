@@ -29,3 +29,14 @@
 ## 3. 尚未经真实 EDA 工具验证清单
 
 使用 VCS / Xcelium / Questa / Xezim / Verilator / Verdi / LSF 时，可用 `solouvm doctor` 核对工具环境，并用 `solouvm run --case <name>` 验证单个用例。排查 `solouvm check` 时，核对 `slang` 版本支持的参数和 `${VAR}` 展开行为，见 [Fast Compile](../fast-compile.md)。
+
+`solouvm doctor --json` 返回一份标准 JSON 信封。`data.checks` 包含逐项的 `layer` 和 `required`，`data.failed_layer` 指向首个必查失败项所在层，通过时为 `null`。`data.summary` 回显默认或 `--sim` 所选实例的物理执行目录和工具版本。必查项失败时退出 2。无法执行的下游检查会省略。
+
+| 层 | 排查内容 |
+| --- | --- |
+| `control_host` | 先修复配置加载、provider 构造或本机工具错误。配置损坏时也会报告可独立检查的本机项 |
+| `exec_host` | 先核对登录机，随后区分执行目录缺失、不可进入与不可写。缺目录时在 B 侧手动创建，再检查 setup 和工具路径 |
+| `queue` | 检查 LSF 命令、队列状态及提交拒绝。用 `--probe-compile` 确认实际提交与执行节点 |
+| `compile_probe` | 检查所报 license 或编译错误。超时记录取消结果，后续 `doctor` 回收已过期的本次探针目录 |
+
+执行目录及仿真器配置示例见 [现有工程接入指南](02b-existing-project.md)，参数见 [CLI 参考](10-cli-reference.md)。

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import os
+import shlex
 import textwrap
 from collections.abc import Iterable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from solouvm.backends import get_backend
 from solouvm.collect.cases import collect_cases
+from solouvm.collect.pkg import preflight_onboard_filelist
 from solouvm.config.load import load_config
 from solouvm.errors import ConfigError
 from solouvm.gen.makefile import render_root_makefile
 from solouvm.model import validate_records
+from solouvm.seeds import parse_seeds
 from solouvm.uvmgen.pkgfiles import find_svh_inconsistencies, update_pkg_files
 from solouvm.uvmgen.render import render_component
 from solouvm.uvmgen.sample import inject_sample
@@ -379,9 +384,11 @@ def _check_svh(root_path: Path) -> None:
         raise ConfigError("; ".join(svh_issues), code="CFG_INVALID")
 
 
-def _self_validate(root_path: Path, *, bare: bool) -> None:
+def _self_validate(root_path: Path, *, bare: bool, materialize: bool = True) -> None:
     try:
-        cfg = load_config(root_path / "solouvm.conf.py")
+        cfg = load_config(root_path / "solouvm.conf.py", materialize=materialize)
+        if not materialize:
+            cfg = cfg.for_simulator(cfg.default_simulator)
         load_tbspec(root_path)
         if not bare:
             _check_svh(root_path)
@@ -393,6 +400,123 @@ def _self_validate(root_path: Path, *, bare: bool) -> None:
             f"init generated an invalid project: {exc}",
             code="CFG_INVALID",
         ) from exc
+
+
+def init_from_existing(
+    *,
+    root: Path,
+    simulator: str,
+    dotf: list[str],
+    top_dotf: list[str],
+    dotf_mode: str,
+    top: str,
+    uvm_test: str,
+    compile_opts: str,
+    sim_opts: str,
+    seed: int,
+) -> tuple[list[str], list[str]]:
+    """Validate and install the four files needed to onboard an existing project."""
+    if not root.is_dir():
+        raise ConfigError(f"existing project directory does not exist: {root}")
+    root = root.resolve()
+    if (root / "solouvm.py").exists():
+        raise ConfigError("solouvm.py would shadow the solouvm library", file=root / "solouvm.py")
+    get_backend(simulator)
+    if (
+        dotf_mode not in {"f", "F"}
+        or not (dotf or top_dotf)
+        or not top.strip()
+        or not uvm_test.strip()
+    ):
+        raise ConfigError("from-existing requires a .f file, --top and --uvm-test")
+    try:
+        build_options = shlex.split(compile_opts)
+        run_options = shlex.split(sim_opts)
+    except ValueError as exc:
+        raise ConfigError(f"invalid --compile-opts or --sim-opts: {exc}") from exc
+    try:
+        seeds = parse_seeds([seed])
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid --seed: {exc}") from exc
+
+    groups = {}
+    for group, paths in (("rtl", dotf), ("top", top_dotf)):
+        entries = []
+        for raw in paths:
+            if not raw.strip() or any(char in raw for char in "\r\n\0"):
+                raise ConfigError(f"invalid .f path: {raw!r}")
+            path = Path(raw)
+            if path.is_absolute():
+                try:
+                    candidate = path if path.is_relative_to(root) else path.resolve()
+                except (OSError, RuntimeError) as exc:
+                    raise ConfigError(f"cannot resolve .f path {raw!r}: {exc}") from exc
+                if candidate.is_relative_to(root):
+                    path = candidate.relative_to(root)
+            entries.append(shlex.join((f"-{dotf_mode}", path.as_posix())))
+        if entries:
+            groups[group] = entries
+    targets = {
+        Path("solouvm.conf.py"): textwrap.dedent(
+            f"""\
+            CFG = {{
+                "simulators": [{{"name": {simulator!r}, "builtin": {simulator!r}}}],
+                "top": {top!r},
+                "builds": {{"default": {{"compile_opts": {build_options!r}}}}},
+                "run": {{"opts": {run_options!r}}},
+                "pkgs": {{"project": {{"path": "."}}}},
+                "use": [use("project")],
+            }}
+            """
+        ),
+        Path("filelist.py"): f"FILES = {groups!r}\n",
+        Path("case.py"): (
+            "from solouvm import Case\n\n"
+            f"CASES = [Case(name='smoke', uvm_test={uvm_test!r}, seeds={seeds!r}, stage='wip')]\n"
+        ),
+        Path("tbspec.py"): "ENVS = []\n",
+    }
+    conflicts = _find_target_conflicts(root, targets)
+    if conflicts:
+        raise ConfigError("refusing to overwrite existing file(s): " + ", ".join(conflicts))
+
+    with TemporaryDirectory(prefix="solouvm-onboard-") as staging:
+        stage = Path(staging)
+        for path, content in targets.items():
+            (stage / path).write_text(content, encoding="utf-8")
+        config = load_config(stage / "solouvm.conf.py", materialize=False)
+        normalized, messages = preflight_onboard_filelist(config, root)
+        if messages:
+            targets[Path("filelist.py")] = f"FILES = {normalized!r}\n"
+            (stage / "filelist.py").write_text(targets[Path("filelist.py")], encoding="utf-8")
+            preflight_onboard_filelist(config, root, expand_paths=False)
+        _self_validate(stage, bare=True, materialize=False)
+
+    created: list[tuple[Path, Path]] = []
+    try:
+        with TemporaryDirectory(prefix=".solouvm-onboard-", dir=root) as staging:
+            stage = Path(staging)
+            try:
+                for path, content in targets.items():
+                    (stage / path).write_text(content, encoding="utf-8")
+                for path in targets:
+                    prepared = stage / path
+                    dest = root / path
+                    os.link(prepared, dest)
+                    created.append((dest, prepared))
+            except BaseException:
+                for dest, prepared in reversed(created):
+                    try:
+                        current = dest.lstat()
+                        original = prepared.stat()
+                        if (current.st_dev, current.st_ino) == (original.st_dev, original.st_ino):
+                            dest.unlink()
+                    except FileNotFoundError:
+                        continue
+                raise
+    except OSError as exc:
+        raise ConfigError(f"could not install onboarding files: {exc}") from exc
+    return sorted(path.name for path, _ in created), messages
 
 
 def init_project(

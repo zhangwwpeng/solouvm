@@ -38,6 +38,19 @@ class LsfLauncher:
             check_no_newlines(str(arg), field="launcher.extra") for arg in extra
         )
 
+    def _submit_options(self) -> list[str]:
+        parts = []
+        if self.queue:
+            parts.extend(["-q", self.queue])
+        if self.resources:
+            parts.extend(["-R", self.resources])
+        parts.extend(self.extra)
+        return parts
+
+    def submit_argv(self, job_name: str, command: str) -> list[str]:
+        """Use the regression submission flags for one synchronous diagnostic job."""
+        return ["bsub", "-K", *self._submit_options(), "-J", job_name, command]
+
     def make_vars(self, plan: Plan) -> dict[str, str]:
         """Build ``SUBMIT`` variable assigning ``bsub -K`` flags and per-job ``-J`` name."""
         run_id = check_no_newlines(plan.run_id, field="plan.run_id")
@@ -47,13 +60,7 @@ class LsfLauncher:
                 code="CFG_INVALID",
             )
         run_id_make = run_id.replace("$", "$$")
-        parts: list[str] = ["bsub", "-K"]
-        if self.queue:
-            parts.extend(["-q", make_escape(self.queue, field="launcher.queue")])
-        if self.resources:
-            parts.extend(["-R", make_escape(self.resources, field="launcher.resources")])
-        for opt in self.extra:
-            parts.append(make_escape(opt, field="launcher.extra"))
+        parts = ["bsub", "-K", *(make_escape(opt) for opt in self._submit_options())]
         # Single-quoted for shell, with $(notdir $@) expanded per target by Make.
         parts.extend(["-J", f"'solouvm_{run_id_make}_$(notdir $@)'"])
         return {"SUBMIT": " ".join(parts)}
