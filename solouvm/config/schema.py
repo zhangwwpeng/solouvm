@@ -506,7 +506,7 @@ class SimulatorSettings:
             checks = replace(
                 self.checks, **regexes,
                 waivers=tuple(replace(waiver, **values) for waiver, values in
-                              zip(self.checks.waivers, waivers)),
+                              zip(self.checks.waivers, waivers, strict=True)),
             )
         except ConfigError as exc:
             raise ConfigError(f"{path}.checks: {exc.message}") from None

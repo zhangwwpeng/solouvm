@@ -997,6 +997,7 @@ def test_cli_json_captures_launcher_output(
     proc = subprocess.run(
         [sys.executable, "-m", "solouvm", "-c", str(root), "--json", *cli_args],
         cwd=root,
+        check=False,
         env={
             **os.environ,
             "PATH": f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}",
@@ -1237,7 +1238,11 @@ def test_pty_live_build_and_regress_with_rich(tmp_path: Path, rows: int) -> None
     judge_idx = next(idx for idx, line in enumerate(run_screen) if "Judge" in line)
     assert all(
         left or right
-        for left, right in zip(run_screen[compile_idx:judge_idx], run_screen[compile_idx + 1:judge_idx])
+        for left, right in zip(
+            run_screen[compile_idx:judge_idx],
+            run_screen[compile_idx + 1:judge_idx],
+            strict=False,  # intentional offset-by-one pairs; lengths differ by one
+        )
     ), run_screen
     sim_logs = list(run_dir(proj, resolve_run_id(proj, None)).glob("*/try1/sim.log"))
     assert len(sim_logs) == 1

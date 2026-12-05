@@ -90,7 +90,7 @@ def package_options(
                 pkg_root = pkg.b_path.as_posix()
                 if b_build_dir is not None:
                     pkg_root = posixpath.relpath(pkg_root, b_build_dir)
-            value = _PKG_ROOT_OPTION.sub(lambda _: pkg_root, value)
+            value = _PKG_ROOT_OPTION.sub(lambda _, pkg_root=pkg_root: pkg_root, value)
         options.extend(
             value.split(" ", 1) if item.value.startswith(("-timescale ", "-ntb_opts ")) else [value]
         )
