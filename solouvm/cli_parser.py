@@ -10,17 +10,45 @@ from solouvm.init import SUPPORTED_AGENTS_FRAMEWORKS
 from solouvm.update import DEFAULT_UPDATE_REPO
 
 Handler = Callable[[argparse.Namespace], int]
-SIM_COMMANDS = frozenset({
-    "gen", "build", "run", "regress", "check", "files", "list", "plan", "config", "validate",
-    "doctor", "cov merge", "cov report", "judge", "wave", "explain", "status", "log",
-    "stop", "rerun", "report",
-    "pkg list", "pkg sync", "pkg update",
-})
+SIM_COMMANDS = frozenset(
+    {
+        "gen",
+        "build",
+        "run",
+        "regress",
+        "check",
+        "files",
+        "list",
+        "plan",
+        "config",
+        "validate",
+        "doctor",
+        "cov merge",
+        "cov report",
+        "judge",
+        "wave",
+        "explain",
+        "status",
+        "log",
+        "stop",
+        "rerun",
+        "report",
+        "pkg list",
+        "pkg sync",
+        "pkg update",
+    }
+)
 
 
 def _add_sim_flag(parser: argparse.ArgumentParser, *, dest: str = "sim") -> None:
-    parser.add_argument("--sim", dest=dest, action="append", default=argparse.SUPPRESS, metavar="NAME",
-                        help="Select a declared simulator instance")
+    parser.add_argument(
+        "--sim",
+        dest=dest,
+        action="append",
+        default=argparse.SUPPRESS,
+        metavar="NAME",
+        help="Select a declared simulator instance",
+    )
 
 
 def add_global_flags(parser: argparse.ArgumentParser, *, suppress: bool) -> None:
@@ -77,7 +105,9 @@ def add_selection_flags(
     parser: argparse.ArgumentParser, *, include_full: bool = True, catalog: bool = False
 ) -> None:
     """Register shared case/job selection options (cli.md §1.3)."""
-    parser.add_argument("--case", action="append", default=[], help="Case name or alias glob pattern")
+    parser.add_argument(
+        "--case", action="append", default=[], help="Case name or alias glob pattern"
+    )
     parser.add_argument("--tag", action="append", default=[], help="Select cases with tag")
     parser.add_argument("--exclude-tag", action="append", default=[], help="Exclude cases with tag")
     if include_full:
@@ -161,14 +191,17 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p.add_argument(
         "--agents",
         default=None,
-        help="Generate subagent templates (comma-separated; supported: " + ", ".join(SUPPORTED_AGENTS_FRAMEWORKS) + ")",
+        help="Generate subagent templates (comma-separated; supported: "
+        + ", ".join(SUPPORTED_AGENTS_FRAMEWORKS)
+        + ")",
     )
     p.add_argument("--bare", action="store_true", help="Only create config files")
 
     p = _add_sub(sub, "config", "config", handlers, common, "Show merged config and sources")
     p.add_argument("key", nargs="?", default=None, help="Optional dotted key path")
     p.add_argument(
-        "--placeholders", action="store_true",
+        "--placeholders",
+        action="store_true",
         help="List supported placeholders by field (no project required, incompatible with KEY)",
     )
 
@@ -178,7 +211,9 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p.add_argument("--libs", action="store_true", help="List library directives")
     p.add_argument("--show-excluded", action="store_true", help="Show excluded package inputs")
     p.add_argument("--pkg", action="append", metavar="NAME", help="Filter by package name")
-    p.add_argument("--kind", action="append", metavar="LABELS", help="Filter by comma-separated package labels")
+    p.add_argument(
+        "--kind", action="append", metavar="LABELS", help="Filter by comma-separated package labels"
+    )
     p.add_argument("--export-f", metavar="PATH", help="Export the selected package sources as a .f")
     p.add_argument("--style", choices=("abs", "root", "dotslash"), help="Path style for --export-f")
     _add_sub(sub, "validate", "validate", handlers, common, "Validate config, files and cases")
@@ -427,7 +462,9 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p.add_argument("--run", dest="run_id", default=None)
     p.add_argument("--all", dest="all_files", action="store_true")
     p.add_argument("--locks", action="store_true")
-    p.add_argument("--passed-jobs", action="store_true", help="Remove logs of retained passing attempts")
+    p.add_argument(
+        "--passed-jobs", action="store_true", help="Remove logs of retained passing attempts"
+    )
     p.add_argument("--local-only", action="store_true")
 
     p = _add_sub(sub, "help", "help", handlers, common, "Read offline design topics")

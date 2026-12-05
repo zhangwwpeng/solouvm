@@ -65,7 +65,10 @@ def test_validate_initialized_project_clean(tmp_path: Path) -> None:
     ],
 )
 def test_validate_reports_invalid_case_opts(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], case_expr: str, option_index: int,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case_expr: str,
+    option_index: int,
 ) -> None:
     root = _minimal_project(tmp_path / "proj")
     _write(root / "case.py", f"from solouvm import Case, Suite\nCASE = {case_expr}\n")
@@ -84,7 +87,9 @@ def test_validate_reports_invalid_case_opts(
 
 def test_validate_accepts_supported_case_opts(tmp_path: Path) -> None:
     root = _minimal_project(tmp_path / "proj")
-    _write(root / "solouvm.conf.py", """
+    _write(
+        root / "solouvm.conf.py",
+        """
         CFG = {
             "top": "tb_top",
             "simulators": [{"name": "fake", "builtin": "fake"}],
@@ -92,8 +97,11 @@ def test_validate_accepts_supported_case_opts(tmp_path: Path) -> None:
             "use": [use("project")],
             "run": {"opts": ["+REV={pkg_commit:project}"]},
         }
-    """)
-    _write(root / "case.py", """
+    """,
+    )
+    _write(
+        root / "case.py",
+        """
         from solouvm import Case, Suite
 
         CASE = Suite(
@@ -101,16 +109,20 @@ def test_validate_accepts_supported_case_opts(tmp_path: Path) -> None:
             opts=["+PATH={abs:job_dir}/trace.log", "+SEED={seed}"],
             cases=[Case(name="smoke", opts=["{{roto}}", "${VAR:-{roto}}", "{{pkg_commit:project}}"])],
         )
-    """)
+    """,  # noqa: E501  # fixture config literal
+    )
 
     assert validate_project(root).ok
 
 
 def test_validate_and_doctor_missing_nondefault_package(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     root = _minimal_project(tmp_path / "proj")
-    _write(root / "solouvm.conf.py", """
+    _write(
+        root / "solouvm.conf.py",
+        """
         CFG = {
             "top": "tb_top", "default_simulator": "plain",
             "pkgs": {"project": {"path": "."}, "vip": {"git": "../missing"}},
@@ -120,7 +132,8 @@ def test_validate_and_doctor_missing_nondefault_package(
                 {"name": "extra", "builtin": "fake", "use": [use("vip")]},
             ],
         }
-    """)
+    """,
+    )
     assert main(["-c", str(root), "validate"]) == 0
     text = capsys.readouterr().out
     assert "warning: [sim=extra] pkg 'vip'" in text
@@ -131,7 +144,9 @@ def test_validate_and_doctor_missing_nondefault_package(
     for args, code in [([], 0), (["--sim", "extra"], 2)]:
         assert main(["-c", str(root), "--json", "doctor", *args]) == code
         checks = json.loads(capsys.readouterr().out)["data"]["checks"]
-        package_dirs = next(check for check in checks if check["name"] == "[sim=extra] package_dirs")
+        package_dirs = next(
+            check for check in checks if check["name"] == "[sim=extra] package_dirs"
+        )
         assert package_dirs["ok"] is False
         assert package_dirs["required"] is bool(args)
         assert "solouvm pkg sync --sim extra" in package_dirs["hint"]
@@ -176,7 +191,7 @@ def test_validate_checks_pkg_ownership_and_dependencies(tmp_path: Path) -> None:
     _write(
         root / "solouvm.conf.py",
         'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb", '
-        '"pkgs": {"outer": {"path": "outer"}, "inner": {"path": "outer/inner"}}, "use": [use("outer"), use("inner")]}\n',
+        '"pkgs": {"outer": {"path": "outer"}, "inner": {"path": "outer/inner"}}, "use": [use("outer"), use("inner")]}\n',  # noqa: E501  # fixture config literal
     )
     _write(root / "filelist.py", "FILES = []\n")
     _write(root / "case.py", 'from solouvm import Case\nCASES = [Case(name="smoke")]\n')
@@ -255,27 +270,40 @@ def test_validate_warns_duplicate_sv_modules(tmp_path: Path) -> None:
 
 
 def test_validate_restricts_bind_and_dut_hierarchy_to_top_group(tmp_path: Path) -> None:
-    _write(tmp_path / "solouvm.conf.py",
-           'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
+    _write(
+        tmp_path / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n',
+    )
     _write(tmp_path / "case.py", "CASES = []\n")
-    _write(tmp_path / "filelist.py", 'FILES = {"rtl": ["core.sv"], "tb": ["monitor.sv"], "top": ["top.sv"]}')
+    _write(
+        tmp_path / "filelist.py",
+        'FILES = {"rtl": ["core.sv"], "tb": ["monitor.sv"], "top": ["top.sv"]}',
+    )
     _write(tmp_path / "core.sv", "module core; endmodule\n")
-    _write(tmp_path / "top.sv", "module tb_top; core u_core(); bind core checker_mod inst(); endmodule\n")
-    _write(tmp_path / "monitor.sv", """\
+    _write(
+        tmp_path / "top.sv",
+        "module tb_top; core u_core(); bind core checker_mod inst(); endmodule\n",
+    )
+    _write(
+        tmp_path / "monitor.sv",
+        """\
         // bind core checker_mod inst();
         string message = "tb_top.u_core.state";
         assign a = transaction.payload.state;
         assign b = $root.tb_top.u_core.state;
         assign c = u_core.state;
         bind core checker_mod inst();
-        """)
+        """,
+    )
     report = validate_project(tmp_path)
     assert [(issue.file, issue.line, issue.req, issue.code) for issue in report.errors] == [
         ("monitor.sv", 4, "F-04a", "CFG_INVALID"),
         ("monitor.sv", 5, "F-04a", "CFG_INVALID"),
         ("monitor.sv", 6, "F-04a", "CFG_INVALID"),
     ]
-    _write(tmp_path / "filelist.py", 'FILES = {"rtl": ["core.sv"], "top": ["top.sv", "monitor.sv"]}')
+    _write(
+        tmp_path / "filelist.py", 'FILES = {"rtl": ["core.sv"], "top": ["top.sv", "monitor.sv"]}'
+    )
     assert validate_project(tmp_path).ok
 
 
@@ -294,7 +322,7 @@ def test_validate_multi_error_aggregation_across_case_files(tmp_path: Path) -> N
     root = _minimal_project(tmp_path / "proj")
     _write(
         root / "solouvm.conf.py",
-        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',  # noqa: E501  # fixture config literal
     )
     _write(root / "case.py", "CASES = []\n")
     _write(root / "cases" / "bad1.py", "raise RuntimeError('first broken file')\n")
@@ -381,7 +409,9 @@ def test_run_doctor_passes_on_fake_project(tmp_path: Path) -> None:
 
 
 def test_doctor_wraps_detail_and_hint_under_their_text_columns(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     root = _minimal_project(tmp_path / "proj")
     detail_prefix = "[warn]  (A) [sim=fake] probe: "
@@ -396,6 +426,7 @@ def test_doctor_wraps_detail_and_hint_under_their_text_columns(
         detail=f"{detail_head} detail continued",
         hint=f"{hint_head} hint continued",
     )
+
     def _fake_run_doctor(*_args, on_check=None):
         if on_check is not None:
             on_check(check)
@@ -418,7 +449,10 @@ def test_run_doctor_fails_when_simulator_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _minimal_project(tmp_path / "proj")
-    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "vcs", "builtin": "vcs"}], "top": "tb_top"}\n')
+    _write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "vcs", "builtin": "vcs"}], "top": "tb_top"}\n',
+    )
     cfg = load_config(root)
     provider = get_provider(cfg)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.path.dirname(os.sys.executable)}:/usr/bin:/bin")
@@ -432,7 +466,7 @@ def test_run_doctor_fails_when_simulator_missing(
 def test_doctor_b_exec_separates_stdout_and_stderr(tmp_path: Path) -> None:
     ssh_warn = (
         "** WARNING: connection is not using a post-quantum key exchange algorithm.\n"
-        "** This session may be vulnerable to \"store now, decrypt later\" attacks.\n"
+        '** This session may be vulnerable to "store now, decrypt later" attacks.\n'
     )
     root = _minimal_project(tmp_path / "proj")
     ext_mirror = tmp_path / "ext_mirror"
@@ -514,7 +548,12 @@ def test_doctor_b_exec_separates_stdout_and_stderr(tmp_path: Path) -> None:
             assert "post-quantum" not in chk.detail
             assert "WARNING" not in chk.detail
     assert set(by_name["timeout_impl"].to_dict().keys()) == {
-        "name", "location", "ok", "detail", "hint", "required",
+        "name",
+        "location",
+        "ok",
+        "detail",
+        "hint",
+        "required",
     }
 
     # On failure (rc != 0), stderr is preserved in detail

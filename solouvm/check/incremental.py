@@ -198,10 +198,16 @@ def compute_options_hash(
         assert files.resolution is not None
         payload.update(
             pkg_options=package_options(files),
-            pkg_libs=[(item.path.pkg.name, item.path.pkg_path, _sha1_file(item.path.path))
-                      for item in files.resolution.directives["libs"] if item.path],
-            pkg_external=[(source.pkg.name, str(source.pkg.b_path))
-                          for source in files.resolution.sources if source.pkg.external],
+            pkg_libs=[
+                (item.path.pkg.name, item.path.pkg_path, _sha1_file(item.path.path))
+                for item in files.resolution.directives["libs"]
+                if item.path
+            ],
+            pkg_external=[
+                (source.pkg.name, str(source.pkg.b_path))
+                for source in files.resolution.sources
+                if source.pkg.external
+            ],
             execution_root=execution_root,
         )
     elif execution_root is not None:
@@ -418,8 +424,9 @@ def plan_rtl_incremental(
     files = package_files(config, files, local=True)
     resolved_root = root.resolve()
     rtl_files = _rtl_inputs(files)
-    options_hash = compute_options_hash(config, files, backend, provider,
-                                        execution_root=execution_root)
+    options_hash = compute_options_hash(
+        config, files, backend, provider, execution_root=execution_root
+    )
     state_path = root / check_path(config.active_simulator) / "fast_state.json"
     prev_state = read_fast_state(state_path)
 
@@ -637,15 +644,25 @@ def _write_incremental_dotf(
         resolution = files.resolution
         assert resolution is not None
         selected = set(files_to_compile)
-        entries = [item for item in resolution.entries if item.group == "rtl"
-                   and input_path(item, root, local=True) in selected]
+        entries = [
+            item
+            for item in resolution.entries
+            if item.group == "rtl" and input_path(item, root, local=True) in selected
+        ]
         view = replace(files, resolution=replace(resolution, entries=entries))
         defines = [*config.defines, *(default_build.defines if default_build else [])]
         incdirs = [*config.incdirs, *(default_build.incdirs if default_build else [])]
         _, groups = _build_lines(
-            root=root, resolved_root=resolved_root, files=view, base_rel=check_rel,
-            extra_defines=[_expand_if_needed(value) for value in defines] if expand_local else defines,
-            extra_incdirs=[_expand_if_needed(value) for value in incdirs] if expand_local else incdirs,
+            root=root,
+            resolved_root=resolved_root,
+            files=view,
+            base_rel=check_rel,
+            extra_defines=[_expand_if_needed(value) for value in defines]
+            if expand_local
+            else defines,
+            extra_incdirs=[_expand_if_needed(value) for value in incdirs]
+            if expand_local
+            else incdirs,
         )
         dotf_path = check_dir / "filelist.rtl.inc.f"
         dotf_path.write_text("".join(f"{line}\n" for line in groups["rtl"]), encoding="utf-8")
@@ -666,12 +683,16 @@ def _write_incremental_dotf(
         *(default_build.incdirs if default_build else []),
         *files.incdirs.get("rtl", []),
     ]:
-        formatted = format_check_path(root, resolved_root, incdir, expand_local=expand_local, base_rel=check_rel)
+        formatted = format_check_path(
+            root, resolved_root, incdir, expand_local=expand_local, base_rel=check_rel
+        )
         raw_lines.append(f"+incdir+{formatted}")
     for lib in files.libs.get("rtl", []):
         check_no_newlines(lib, field="files.libs['rtl']")
         if lib.startswith(("-v ", "-y ")):
-            formatted = format_check_path(root, resolved_root, lib[3:], expand_local=expand_local, base_rel=check_rel)
+            formatted = format_check_path(
+                root, resolved_root, lib[3:], expand_local=expand_local, base_rel=check_rel
+            )
             raw_lines.append(f"{lib[:3]}{formatted}")
         else:
             raw_lines.append(lib)
@@ -783,17 +804,27 @@ def run_incremental_rtl(
     script_files = ensure_check_scripts(root, backend)
     check_rel = dotf_path.parent.relative_to(root).as_posix()
     ctx = build_placeholders(
-        rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
+        rel_build_dir=check_rel,
+        run_dir=check_rel,
+        config=config,
+        backend=backend,
     )
     ctx.update(filelist=dotf_path.name, filelist_rtl=dotf_path.name)
     b_build_dir = posixpath.join(b_root, check_rel) if b_root and where != "local" else None
     extra_opts = package_options(
-        execution_files, build_dir=root.resolve() / check_rel, b_build_dir=b_build_dir,
+        execution_files,
+        build_dir=root.resolve() / check_rel,
+        b_build_dir=b_build_dir,
     )
-    extra_opts.extend(expand_options(
-        compile_opts, ctx, where=f"simulator {backend.name!r}.builds.default.compile_opts",
-        b_root=b_root, run_dir=check_rel,
-    ))
+    extra_opts.extend(
+        expand_options(
+            compile_opts,
+            ctx,
+            where=f"simulator {backend.name!r}.builds.default.compile_opts",
+            b_root=b_root,
+            run_dir=check_rel,
+        )
+    )
     if backend.family == "vcs":
         cmd_tokens = ["vlogan", "-full64", "-sverilog", *extra_opts, "-f", "filelist.rtl.inc.f"]
     else:

@@ -110,8 +110,14 @@ def test_init_fake_project_runs_and_judges_pass(tmp_path: Path) -> None:
     run_mk = sol_dir / "runs" / run_id / "run.mk"
     run_mk.parent.mkdir(parents=True, exist_ok=True)
     run_mk.write_text(
-        render_run_mk(plan=plan, config=cfg, files=fl, build_keys=build_keys, backend=backend,
-                      b_root=str(tmp_path.resolve())),
+        render_run_mk(
+            plan=plan,
+            config=cfg,
+            files=fl,
+            build_keys=build_keys,
+            backend=backend,
+            b_root=str(tmp_path.resolve()),
+        ),
         encoding="utf-8",
     )
 
@@ -286,9 +292,11 @@ def test_init_agents_invalid_lists_all_supported(tmp_path: Path, bad_agents: str
 
 
 def test_init_help_lists_supported_agents() -> None:
-    parser = build_parser(defaultdict(lambda: (lambda _args: 0)))
+    parser = build_parser(defaultdict(lambda: lambda _args: 0))
     subparsers_action = next(
-        action for action in parser._actions if getattr(action, "choices", None) and "init" in action.choices
+        action
+        for action in parser._actions
+        if getattr(action, "choices", None) and "init" in action.choices
     )
     init_help = subparsers_action.choices["init"].format_help()
     for fw in SUPPORTED_AGENTS_FRAMEWORKS:

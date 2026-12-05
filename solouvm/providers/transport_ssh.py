@@ -268,8 +268,12 @@ class SshTransport:
         return proc.returncode, proc.stdout, proc.stderr
 
     def spawn(
-        self, argv: Sequence[str], *, cwd: str = ".",
-        stdout: int | None = None, stderr: int | None = None,
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str = ".",
+        stdout: int | None = None,
+        stderr: int | None = None,
     ) -> Process:
         """Spawn an ``ssh`` session running ``argv`` in remote ``cwd``."""
         full_argv = [*self._ssh_base(), self._remote_cd_cmd(argv, cwd=cwd)]
@@ -340,6 +344,7 @@ class SshTransport:
             if timer is not None:
                 timer.cancel()
             if eff_timeout is not None:
+
                 def _on_timeout() -> None:
                     timed_out.set()
                     with contextlib.suppress(OSError):

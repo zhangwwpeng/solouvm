@@ -60,10 +60,7 @@ def _make_host_project(root: Path, cfg_text: str, filelist_text: str | None = No
     _write(root / "solouvm.conf.py", cfg_text)
     if filelist_text is None:
         filelist_text = (
-            'FILES = {\n'
-            '    "tb": ["verif/env_pkg.sv"],\n'
-            '    "top": ["verif/tb_top.sv"],\n'
-            '}\n'
+            'FILES = {\n    "tb": ["verif/env_pkg.sv"],\n    "top": ["verif/tb_top.sv"],\n}\n'
         )
     _write(root / "filelist.py", filelist_text)
     _write(root / "verif/env_pkg.sv", "package env_pkg; endpackage\n")
@@ -76,23 +73,32 @@ def _make_host_project(root: Path, cfg_text: str, filelist_text: str | None = No
 
 
 def test_simulator_package_selection_generation_and_history(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     default_repo = tmp_path / "default_vip"
     other_repo = tmp_path / "other_vip"
-    _init_git_repo(default_repo, {
-        "filelist.py": 'FILES = {"tb": ["default_vip.sv"]}\n',
-        "default_vip.sv": "package default_vip; endpackage\n",
-    })
-    _init_git_repo(other_repo, {
-        "filelist.py": (
-            'from solouvm import current_simulator\n'
-            'assert current_simulator() == "other"\n'
-            'FILES = {"tb": ["other_vip.sv"]}\n'
-        ),
-        "other_vip.sv": "package other_vip; endpackage\n",
-    })
-    project = _make_host_project(tmp_path / "project", f"""
+    _init_git_repo(
+        default_repo,
+        {
+            "filelist.py": 'FILES = {"tb": ["default_vip.sv"]}\n',
+            "default_vip.sv": "package default_vip; endpackage\n",
+        },
+    )
+    _init_git_repo(
+        other_repo,
+        {
+            "filelist.py": (
+                "from solouvm import current_simulator\n"
+                'assert current_simulator() == "other"\n'
+                'FILES = {"tb": ["other_vip.sv"]}\n'
+            ),
+            "other_vip.sv": "package other_vip; endpackage\n",
+        },
+    )
+    project = _make_host_project(
+        tmp_path / "project",
+        f"""
 CFG = {{
     "top": "base_top", "default_simulator": "base",
     "pkgs": {{"default_vip": {str(default_repo)!r}, "other_vip": {str(other_repo)!r}}},
@@ -109,7 +115,8 @@ CFG = {{
         }},
     ],
 }}
-""")
+""",
+    )
     base = ["-c", str(project), "--json"]
 
     def invoke(*args: str) -> dict:
@@ -136,15 +143,24 @@ CFG = {{
     assert not (project / ".solouvm/packages/default_vip").exists()
     assert all("default_vip" not in path for path in first["manifest"])
     assert any("other_vip/other_vip.sv" in path for path in first["manifest"])
-    assert load_config(project, materialize=False).for_simulator("other").checks.pass_regex == (f"rev={commit[:12]}",)
+    assert load_config(project, materialize=False).for_simulator("other").checks.pass_regex == (
+        f"rev={commit[:12]}",
+    )
     plan = read_plan(directory / "plan.json")
     assert plan.packages == ["other_vip"]
     assert plan.jobs[0].opts == [f"+rev={commit[:12]}"]
     env = json.loads((directory / "env.json").read_text())
-    assert env["packages"] == [{
-        "name": "other_vip", "source_kind": "git", "source": str(other_repo),
-        "ref": None, "subdir": None, "commit": commit, "dirty": False,
-    }]
+    assert env["packages"] == [
+        {
+            "name": "other_vip",
+            "source_kind": "git",
+            "source": str(other_repo),
+            "ref": None,
+            "subdir": None,
+            "commit": commit,
+            "dirty": False,
+        }
+    ]
     assert "other_top" in (directory / "run.mk").read_text()
     assert "--timeout 1800" in (directory / "run.mk").read_text()
     assert f"REV={commit[:12]}" in (project / ".solouvm/gen/filelist.f").read_text()
@@ -168,10 +184,13 @@ CFG = {{
     raw = json.loads((directory / "plan.json").read_text())
     raw.pop("packages")
     assert read_plan(_write(directory / "old-format.json", json.dumps(raw))).packages is None
-    _write(project / "solouvm.local.py", """
+    _write(
+        project / "solouvm.local.py",
+        """
 LOCAL = {"simulators": [{"name": "other", "use": [use("default_vip")],
                          "defines": [], "run": {"opts": []}, "checks": {"pass_regex": []}}]}
-""")
+""",
+    )
     assert main([*base, "judge", "--run", first["run_id"]]) == 2
     error = json.loads(capsys.readouterr().out)["error"]
     assert error["code"] == "CFG_INVALID"
@@ -179,14 +198,17 @@ LOCAL = {"simulators": [{"name": "other", "use": [use("default_vip")],
 
 
 def test_local_pkg_source_switch_clears_git_fields(tmp_path: Path) -> None:
-    _make_host_project(tmp_path, """
+    _make_host_project(
+        tmp_path,
+        """
 CFG = {
     "simulators": [{"name": "fake", "builtin": "fake"}],
     "top": "tb_top",
     "pkgs": {"vip": {"git": "example/vip", "ref": "main", "subdir": "src", "kind": "vip"}},
     "use": [use("vip")],
 }
-""")
+""",
+    )
     _write(tmp_path / "solouvm.local.py", 'LOCAL = {"pkgs": {"vip": {"path": "local_vip"}}}\n')
     _write(tmp_path / "local_vip/filelist.py", "FILES = []\n")
     pkg = load_config(tmp_path).pkgs["vip"]
@@ -203,11 +225,11 @@ def test_git_clone_refs_subdir_existence_only_and_failed_clone_cleanup(
         upstream,
         {
             "vip/apb/filelist.py": (
-                'PRIORITY = 30\n'
-                'FILES = {\n'
+                "PRIORITY = 30\n"
+                "FILES = {\n"
                 '    "tb": ["+incdir+inc", "-f vip.f", "src/apb_pkg.sv"],\n'
                 '    "top": ["ut/ut_top.sv"],\n'
-                '}\n'
+                "}\n"
             ),
             "vip/apb/vip.f": "src/apb_if.sv\n",
             "vip/apb/inc/apb_macros.svh": "`define APB_W 32\n",
@@ -306,21 +328,37 @@ CFG = {
 def test_git_dependencies_override_priority(tmp_path: Path) -> None:
     base = tmp_path / "base"
     vip = tmp_path / "vip"
-    _init_git_repo(base, {"filelist.py": 'PRIORITY = 20\nFILES = ["base.sv"]\n',
-                         "base.sv": "module base; endmodule\n"})
-    _init_git_repo(vip, {"filelist.py": 'PRIORITY = 10\nDEPENDS = ["base"]\nFILES = ["vip.sv"]\n',
-                        "vip.sv": "module vip; endmodule\n"})
-    root = _make_host_project(tmp_path / "proj", f"""
+    _init_git_repo(
+        base,
+        {
+            "filelist.py": 'PRIORITY = 20\nFILES = ["base.sv"]\n',
+            "base.sv": "module base; endmodule\n",
+        },
+    )
+    _init_git_repo(
+        vip,
+        {
+            "filelist.py": 'PRIORITY = 10\nDEPENDS = ["base"]\nFILES = ["vip.sv"]\n',
+            "vip.sv": "module vip; endmodule\n",
+        },
+    )
+    root = _make_host_project(
+        tmp_path / "proj",
+        f"""
 CFG = {{
     "simulators": [{{"name": "fake", "builtin": "fake"}}],
     "top": "tb_top",
     "pkgs": {{"vip": {str(vip)!r}, "base": {str(base)!r}, "project": {{"path": "."}}}},
     "use": [use("vip"), use("base"), use("project")],
 }}
-""")
+""",
+    )
     config = load_config(root, materialize=False).for_simulator("fake")
     assert sync_packages(config)["resolved_order"] == ["base", "vip", "project"]
-    assert [Path(path).name for path in collect_project_files(config).groups["rtl"]] == ["base.sv", "vip.sv"]
+    assert [Path(path).name for path in collect_project_files(config).groups["rtl"]] == [
+        "base.sv",
+        "vip.sv",
+    ]
     _write(root / "solouvm.local.py", 'LOCAL = {"use": [use("vip"), use("project")]}\n')
     with pytest.raises(
         ConfigError, match=r"pkg 'vip' DEPENDS: pkg 'base' is not in the effective use list"
@@ -336,10 +374,7 @@ def test_e2e_regress_validate_manifest_clean_and_pkg_cli(
     c1 = _init_git_repo(
         upstream,
         {
-            "filelist.py": (
-                'PRIORITY = 10\n'
-                'FILES = {"tb": ["+incdir+inc", "src/apb_pkg.sv"]}\n'
-            ),
+            "filelist.py": ('PRIORITY = 10\nFILES = {"tb": ["+incdir+inc", "src/apb_pkg.sv"]}\n'),
             "inc/apb_hdr.svh": "// header v1\n",
             "src/apb_pkg.sv": "package apb_pkg; endpackage\n",
         },

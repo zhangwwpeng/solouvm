@@ -147,7 +147,10 @@ def _check_run_coverage(config: Config, plan: Plan, provider: Provider, backend:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ConfigError(f"invalid coverage provenance for run {plan.run_id}", file=path) from exc
     if identity != (backend.name, backend.builtin) or coverage != current:
-        raise ConfigError(f"coverage configuration changed for run {plan.run_id}; restore it or regenerate the run")
+        raise ConfigError(
+            f"coverage configuration changed for run {plan.run_id}; "
+            "restore it or regenerate the run"
+        )
     original = recorded.get("version")
     if not original or str(original).startswith("unverified:"):
         return
@@ -156,7 +159,10 @@ def _check_run_coverage(config: Config, plan: Plan, provider: Provider, backend:
         backend = backend_for_version_probe(backend, b_root)
     version = detect_sim_version(backend, provider, config.root)
     if version and original != version:
-        raise ConfigError(f"coverage version mismatch for run {plan.run_id}: {original!r} vs {version!r}; restore the recorded tool or rerun")
+        raise ConfigError(
+            f"coverage version mismatch for run {plan.run_id}: {original!r} vs {version!r}; "
+            "restore the recorded tool or rerun"
+        )
 
 
 def _tcl_quote(value: str) -> str:
@@ -443,7 +449,9 @@ def _read_optional_file(provider: Provider, path: str) -> str:
     return "\n".join(text for _, text in provider.transport.read_lines(path))
 
 
-def _coverage_origin(provider: Provider, directory: str, plan: Plan, *, write: bool = False) -> None:
+def _coverage_origin(
+    provider: Provider, directory: str, plan: Plan, *, write: bool = False
+) -> None:
     if plan.legacy:
         return
     marker = posixpath.join(directory, ".solouvm-coverage-origin.json")
@@ -455,7 +463,9 @@ def _coverage_origin(provider: Provider, directory: str, plan: Plan, *, write: b
         except ValueError:
             actual = None
         if actual != expected:
-            raise ConfigError(f"coverage directory {directory!r} belongs to another run or simulator")
+            raise ConfigError(
+                f"coverage directory {directory!r} belongs to another run or simulator"
+            )
     if write:
         provider.transport.put(marker, (json.dumps(expected) + "\n").encode())
 
@@ -629,9 +639,7 @@ def _report_xezim_json(
             lines.append(f"{key.capitalize()}: {metrics[key]:.2f}%")
     summary_text = "\n".join(lines) + "\n"
     _ensure_remote_dir(provider, report_dir)
-    provider.transport.put(
-        posixpath.join(report_dir, "summary.txt"), summary_text.encode("utf-8")
-    )
+    provider.transport.put(posixpath.join(report_dir, "summary.txt"), summary_text.encode("utf-8"))
     return metrics, summary_text
 
 
@@ -879,9 +887,7 @@ def cov_report(
                 if provider.transport.exists(cand_cwd):
                     tool_cwd = cand_cwd
                     break
-        rel_report = (
-            posixpath.relpath(report_dir, tool_cwd) if tool_cwd != "." else report_dir
-        )
+        rel_report = posixpath.relpath(report_dir, tool_cwd) if tool_cwd != "." else report_dir
         rel_db = posixpath.relpath(db_target, tool_cwd) if tool_cwd != "." else db_target
         argv = ["verilator_coverage", "--annotate", rel_report, rel_db]
     elif backend.family == "xezim":

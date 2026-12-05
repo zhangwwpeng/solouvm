@@ -24,7 +24,11 @@ class PackageUse:
 
 
 def use(
-    name: str, *, lib: bool | str = False, priority: int | None = None, opts: list[str] | None = None,
+    name: str,
+    *,
+    lib: bool | str = False,
+    priority: int | None = None,
+    opts: list[str] | None = None,
 ) -> PackageUse:
     """Select a declared package, optionally overriding its priority."""
     values = () if opts is None else tuple(opts) if isinstance(opts, (list, tuple)) else opts
@@ -98,12 +102,15 @@ def _inline_list(raw: dict, key: str, prefix: str) -> tuple[str, ...]:
 def check_inline_filelist(filelist: Path, field: str, *, origin: Path | None = None) -> None:
     if filelist.exists() or filelist.is_symlink():
         raise ConfigError(
-            f"{field}: inline manifest conflicts with existing filelist.py", file=origin,
+            f"{field}: inline manifest conflicts with existing filelist.py",
+            file=origin,
             hint="remove inline files/incdirs/defines/options or remove filelist.py",
         )
 
 
-def build_pkgs(root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str]) -> dict[str, Pkg]:
+def build_pkgs(
+    root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str]
+) -> dict[str, Pkg]:
     if not isinstance(raw_pkgs, dict):
         raise ConfigError("pkgs: expected a mapping")
     project = _path(root, "pkgs")
@@ -128,7 +135,10 @@ def build_pkgs(root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str
             "dotf": {"b_path", "priority", "depends", "lib"},
         }[source_key]
         if unknown := raw.keys() - {"kind", source_key} - extra:
-            raise ConfigError(f"{prefix}: unsupported field(s) for {source_key}: {', '.join(sorted(map(str, unknown)))}")
+            raise ConfigError(
+                f"{prefix}: unsupported field(s) for {source_key}: "
+                f"{', '.join(sorted(map(str, unknown)))}"
+            )
         inline = bool(raw.keys() & _INLINE_KEYS)
         inline_files = _inline_list(raw, "files", prefix)
         inline_incdirs = _inline_list(raw, "incdirs", prefix)
@@ -141,8 +151,11 @@ def build_pkgs(root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str
         dotf = b_path = None
         external = False
         if source_key == "git":
-            ref = _text(expand(f"{prefix}.ref", _text(raw["ref"], f"{prefix}.ref")),
-                        f"{prefix}.ref") if "ref" in raw else None
+            ref = (
+                _text(expand(f"{prefix}.ref", _text(raw["ref"], f"{prefix}.ref")), f"{prefix}.ref")
+                if "ref" in raw
+                else None
+            )
             if source.startswith("-") or (ref and ref.startswith("-")):
                 raise ConfigError(f"{prefix}: Git URL and ref cannot start with '-'")
             subdir = Path(_text(raw.get("subdir", "."), f"{prefix}.subdir"))
@@ -164,18 +177,24 @@ def build_pkgs(root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str
             if "b_path" in raw:
                 value = _text(raw["b_path"], f"{prefix}.b_path")
                 if not Path(value).is_absolute() or "$" in value or "~" in value:
-                    raise ConfigError(f"{prefix}.b_path: expected a literal absolute path without '$' or '~'")
+                    raise ConfigError(
+                        f"{prefix}.b_path: expected a literal absolute path without '$' or '~'"
+                    )
                 b_path = Path(os.path.normpath(value))
             if external and b_path is None:
                 raise ConfigError(f"{prefix}.b_path: required with an external {source_key}")
             external = external or b_path is not None
             if pkg_root.is_relative_to(project / ".solouvm"):
-                raise ConfigError(f"{field}: .solouvm is reserved for managed artifacts and Git checkouts")
+                raise ConfigError(
+                    f"{field}: .solouvm is reserved for managed artifacts and Git checkouts"
+                )
             if external and not (
                 (local.is_file() if dotf else local.is_dir())
                 and os.access(local, os.R_OK | (0 if dotf else os.X_OK))
             ):
-                raise ConfigError(f"{field}: external pkg is unreadable on A: {local}", hint=_MIRROR_HINT)
+                raise ConfigError(
+                    f"{field}: external pkg is unreadable on A: {local}", hint=_MIRROR_HINT
+                )
             if inline:
                 check_inline_filelist(pkg_root / "filelist.py", prefix)
         if other := roots.get(pkg_root):
@@ -186,9 +205,23 @@ def build_pkgs(root: Path, raw_pkgs: object, *, expand: Callable[[str, str], str
         roots[pkg_root] = name
         priority, depends, lib = _metadata(raw, prefix)
         packages[name] = Pkg(
-            name, pkg_root, source, kind, source if source_key == "git" else None,
-            ref, dotf, b_path, external, priority, depends, lib,
-            inline, inline_files, inline_incdirs, inline_defines, inline_options,
+            name,
+            pkg_root,
+            source,
+            kind,
+            source if source_key == "git" else None,
+            ref,
+            dotf,
+            b_path,
+            external,
+            priority,
+            depends,
+            lib,
+            inline,
+            inline_files,
+            inline_incdirs,
+            inline_defines,
+            inline_options,
         )
     return packages
 

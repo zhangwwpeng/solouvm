@@ -90,7 +90,10 @@ def _install_stub(bin_dir: Path, name: str, script: str) -> Path:
 
 def test_get_provider_default_local(tmp_path: Path) -> None:
     proj = tmp_path / "proj"
-    _write(proj / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
+    _write(
+        proj / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n',
+    )
     cfg = load_config(proj)
     prov = get_provider(cfg)
     assert isinstance(prov, Provider)
@@ -132,7 +135,10 @@ def test_get_provider_cli_override(tmp_path: Path) -> None:
 
 def test_get_provider_unknown_raises_cfg_invalid(tmp_path: Path) -> None:
     proj = tmp_path / "proj"
-    _write(proj / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
+    _write(
+        proj / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n',
+    )
     cfg = load_config(proj)
     with pytest.raises(ConfigError) as exc_info:
         get_provider(cfg, "missing_box")
@@ -784,9 +790,7 @@ def test_git_sync_remote_exec_output_is_routed(
             [],
         )
         shown = capsys.readouterr().out
-        progress_lines = [
-            line for line in shown.splitlines() if "SYNC_GIT_EXEC_PROGRESS" in line
-        ]
+        progress_lines = [line for line in shown.splitlines() if "SYNC_GIT_EXEC_PROGRESS" in line]
         assert progress_lines
         assert all(line.startswith("[info]  ") for line in progress_lines)
     finally:

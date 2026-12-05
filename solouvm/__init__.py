@@ -1,5 +1,6 @@
 """solouvm: a runner for SystemVerilog/UVM regressions."""
 
+from solouvm.config.pkg import use
 from solouvm.model import (
     Bug,
     Case,
@@ -14,9 +15,8 @@ from solouvm.model import (
     Triage,
     Waiver,
 )
-from solouvm.ui import echo, error, info, warn
 from solouvm.runtime import current_backend, current_simulator
-from solouvm.config.pkg import use
+from solouvm.ui import echo, error, info, warn
 
 __version__ = "0.1.0"
 

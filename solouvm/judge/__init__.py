@@ -18,7 +18,6 @@ from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from solouvm.paths import build_path
 from solouvm.collect import collect_cases
 from solouvm.errors import RunActiveError
 from solouvm.history import (
@@ -34,6 +33,7 @@ from solouvm.judge.scan import SEVERITIES, ScanResult, scan
 from solouvm.judge.signature import normalize_signature, signature_id
 from solouvm.judge.waivers import WaiverResult, apply_waivers, waiver_label
 from solouvm.model import Bug, Case, Checks, Expect, Facts, Job, Plan, Result, Triage
+from solouvm.paths import build_path
 from solouvm.providers.transport_local import LocalTransport
 from solouvm.report import write_reports
 from solouvm.report.json import results_to_payload
@@ -745,9 +745,7 @@ def compute_run_hints(
             if msg is not None and msg not in seen:
                 seen.add(msg)
                 hints.append(msg)
-    if any(
-        res.status == "fail" and res.reason == "missing SOLOUVM_DONE marker" for res in results
-    ):
+    if any(res.status == "fail" and res.reason == "missing SOLOUVM_DONE marker" for res in results):
         marker_hint = "non-UVM testbench? print 'SOLOUVM_DONE status=pass' before $finish"
         if marker_hint not in seen:
             seen.add(marker_hint)

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import posixpath
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -421,8 +421,13 @@ def _resolve_uvm_lines(
     uvm_pkg_probe = posixpath.join(raw_uvm.rstrip("/"), "uvm_pkg.sv")
     if not provider.transport.exists(uvm_pkg_probe):
         return []
-    formatted = format_check_path(root, resolved_root, raw_uvm, expand_local=False,
-                                  base_rel=check_path(config.active_simulator))
+    formatted = format_check_path(
+        root,
+        resolved_root,
+        raw_uvm,
+        expand_local=False,
+        base_rel=check_path(config.active_simulator),
+    )
     return [f"+incdir+{formatted}", posixpath.join(formatted, "uvm_pkg.sv")]
 
 
@@ -445,29 +450,52 @@ def generate_check_dotf(
     if isinstance(files, PkgFileList):
         resolution = files.resolution
         assert resolution is not None
-        entries = [item for item in resolution.entries
-                   if not _is_excluded(input_path(item, root, local=expand_local), exclude_pats)]
-        libs = [item for item in resolution.directives["libs"]
-                if item.path is None or
-                not _is_excluded(input_path(item.path, root, local=expand_local), exclude_pats)]
-        view = replace(files, resolution=replace(
-            resolution, entries=entries, directives={**resolution.directives, "libs": libs},
-        ))
+        entries = [
+            item
+            for item in resolution.entries
+            if not _is_excluded(input_path(item, root, local=expand_local), exclude_pats)
+        ]
+        libs = [
+            item
+            for item in resolution.directives["libs"]
+            if item.path is None
+            or not _is_excluded(input_path(item.path, root, local=expand_local), exclude_pats)
+        ]
+        view = replace(
+            files,
+            resolution=replace(
+                resolution,
+                entries=entries,
+                directives={**resolution.directives, "libs": libs},
+            ),
+        )
         build = config.builds.get("default")
         defines = [*config.defines, *(build.defines if build else [])]
         incdirs = [*config.incdirs, *(build.incdirs if build else [])]
         merged, _ = _build_lines(
-            root=root, resolved_root=resolved_root, files=view, base_rel=check_rel,
-            extra_defines=[_expand_if_needed(value) for value in defines] if expand_local else defines,
-            extra_incdirs=[_expand_if_needed(value) for value in incdirs] if expand_local else incdirs,
+            root=root,
+            resolved_root=resolved_root,
+            files=view,
+            base_rel=check_rel,
+            extra_defines=[_expand_if_needed(value) for value in defines]
+            if expand_local
+            else defines,
+            extra_incdirs=[_expand_if_needed(value) for value in incdirs]
+            if expand_local
+            else incdirs,
         )
         uvm_lines = _resolve_uvm_lines(
-            config=config, root=root, resolved_root=resolved_root,
-            provider=provider, expand_local=expand_local,
+            config=config,
+            root=root,
+            resolved_root=resolved_root,
+            provider=provider,
+            expand_local=expand_local,
         )
         dotf_path = check_dir / "check.f"
-        dotf_path.write_text("".join(f"{line}\n" for line in _dedupe_directives([*uvm_lines, *merged])),
-                             encoding="utf-8")
+        dotf_path.write_text(
+            "".join(f"{line}\n" for line in _dedupe_directives([*uvm_lines, *merged])),
+            encoding="utf-8",
+        )
         return dotf_path, len(entries) + sum(item.path is not None for item in libs)
 
     outside_map = {entry.path: entry.outside_root for entry in files.entries}
@@ -478,7 +506,9 @@ def generate_check_dotf(
         check_no_newlines(val, field="defines")
         lines.append(f"+define+{val}")
     for incdir in config.incdirs:
-        formatted = format_check_path(root, resolved_root, incdir, expand_local=expand_local, base_rel=check_rel)
+        formatted = format_check_path(
+            root, resolved_root, incdir, expand_local=expand_local, base_rel=check_rel
+        )
         lines.append(f"+incdir+{formatted}")
 
     lines.extend(
@@ -498,7 +528,9 @@ def generate_check_dotf(
             check_no_newlines(val, field=f"files.defines[{group!r}]")
             lines.append(f"+define+{val}")
         for incdir in files.incdirs.get(group, []):
-            formatted = format_check_path(root, resolved_root, incdir, expand_local=expand_local, base_rel=check_rel)
+            formatted = format_check_path(
+                root, resolved_root, incdir, expand_local=expand_local, base_rel=check_rel
+            )
             lines.append(f"+incdir+{formatted}")
         for lib in files.libs.get(group, []):
             check_no_newlines(lib, field=f"files.libs[{group!r}]")
@@ -622,7 +654,9 @@ def _needs_uvm_hint(message: str) -> bool:
     )
 
 
-def _try_parse_json_diagnostics(text: str, root: Path, check_rel: str) -> list[CheckDiagnostic] | None:
+def _try_parse_json_diagnostics(
+    text: str, root: Path, check_rel: str
+) -> list[CheckDiagnostic] | None:
     stripped = text.strip()
     if not stripped:
         return None
@@ -672,7 +706,9 @@ def _try_parse_json_diagnostics(text: str, root: Path, check_rel: str) -> list[C
     return diags
 
 
-def parse_text_diagnostics(text: str, root: Path, *, check_rel: str = CHECK_REL_DIR) -> list[CheckDiagnostic]:
+def parse_text_diagnostics(
+    text: str, root: Path, *, check_rel: str = CHECK_REL_DIR
+) -> list[CheckDiagnostic]:
     """Parse ``file:line[:col]: error|warning: message`` diagnostic lines."""
     diags: list[CheckDiagnostic] = []
     for raw_line in text.splitlines():

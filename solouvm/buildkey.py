@@ -317,8 +317,10 @@ def compute_build_keys(
         assert isinstance(pkg_files, PkgFileList) and pkg_files.resolution is not None
         resolution = pkg_files.resolution
         pkg_order = {source.pkg.name: index for index, source in enumerate(resolution.sources)}
-        inputs = sorted(resolution.entries,
-                        key=lambda item: (pkg_order[item.pkg.name], GROUPS.index(item.group)))
+        inputs = sorted(
+            resolution.entries,
+            key=lambda item: (pkg_order[item.pkg.name], GROUPS.index(item.group)),
+        )
         keys = {}
         non_reusable = {}
         abi = tool_abi or f"{platform.system()} {platform.machine()}"
@@ -340,7 +342,10 @@ def compute_build_keys(
                 for name in sorted(set(names) - ignored):
                     file = Path(directory) / name
                     if file.is_file():
-                        if file == resolved_root / "Makefile" and file.read_bytes() == generated_makefile:
+                        if (
+                            file == resolved_root / "Makefile"
+                            and file.read_bytes() == generated_makefile
+                        ):
                             continue
                         entries.append((file.relative_to(path).as_posix(), fingerprint(file)))
             return sorted(entries)
@@ -355,11 +360,27 @@ def compute_build_keys(
             }
             hasher = hashlib.sha1()
             reasons: list[str] = []
-            _feed(hasher, "unified-pkg-v1", mode, config.top, backend.family, backend.name,
-                  backend.simv, backend.build, backend.cov_build, build_cfg.coverage,
-                  backend.setup, eff_provider_setup, sim_version or "", abi,
-                  solouvm_version, list(explicit_defines.values()),
-                  package_options(pkg_files), list(build_cfg.compile_opts), "all-source")
+            _feed(
+                hasher,
+                "unified-pkg-v1",
+                mode,
+                config.top,
+                backend.family,
+                backend.name,
+                backend.simv,
+                backend.build,
+                backend.cov_build,
+                build_cfg.coverage,
+                backend.setup,
+                eff_provider_setup,
+                sim_version or "",
+                abi,
+                solouvm_version,
+                list(explicit_defines.values()),
+                package_options(pkg_files),
+                list(build_cfg.compile_opts),
+                "all-source",
+            )
             for source in resolution.sources:
                 if source.pkg.external:
                     _feed(hasher, "b_path", source.pkg.name, str(source.pkg.b_path))
@@ -369,8 +390,12 @@ def compute_build_keys(
                     if "$" in raw or "~" in raw or not path.is_relative_to(resolved_root):
                         reasons.append("unresolved or external project include directory")
                         continue
-                    _feed(hasher, "project_incdir", path.relative_to(resolved_root).as_posix(),
-                          directory_fingerprint(path))
+                    _feed(
+                        hasher,
+                        "project_incdir",
+                        path.relative_to(resolved_root).as_posix(),
+                        directory_fingerprint(path),
+                    )
                 for kind in ("defines", "incdirs", "libs"):
                     for item in resolution.directives[kind]:
                         if item.pkg is None:
@@ -380,26 +405,40 @@ def compute_build_keys(
                         if item.path is None:
                             _feed(hasher, kind, item.pkg, item.group, item.value)
                         else:
-                            digest = (directory_fingerprint(item.path.path) if kind == "incdirs"
-                                      else fingerprint(item.path.path))
+                            digest = (
+                                directory_fingerprint(item.path.path)
+                                if kind == "incdirs"
+                                else fingerprint(item.path.path)
+                            )
                             _feed(hasher, kind, item.group, identity(item.path), digest)
                 for item in inputs:
                     _feed(hasher, "source", item.group, identity(item), fingerprint(item.path))
                 pending = [(item.pkg, item.path) for item in inputs]
-                pending.extend((item.path.pkg, item.path.path)
-                               for item in resolution.directives["libs"] if item.path)
+                pending.extend(
+                    (item.path.pkg, item.path.path)
+                    for item in resolution.directives["libs"]
+                    if item.path
+                )
                 seen = set(pending)
                 for pkg, path in pending:
                     for name in _scan_sv_includes(path):
                         included = (path.parent / name).resolve()
                         pair = (pkg, included)
-                        if (pair in seen or not included.is_relative_to(pkg.root)
-                                or not included.is_file()):
+                        if (
+                            pair in seen
+                            or not included.is_relative_to(pkg.root)
+                            or not included.is_file()
+                        ):
                             continue
                         seen.add(pair)
                         pending.append(pair)
-                        _feed(hasher, "adjacent_header", pkg.name,
-                              included.relative_to(pkg.root).as_posix(), fingerprint(included))
+                        _feed(
+                            hasher,
+                            "adjacent_header",
+                            pkg.name,
+                            included.relative_to(pkg.root).as_posix(),
+                            fingerprint(included),
+                        )
             except OSError as exc:
                 raise ConfigError(f"cannot fingerprint unified package input: {exc}") from exc
             if reasons:

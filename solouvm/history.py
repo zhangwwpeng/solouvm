@@ -375,9 +375,13 @@ def capture_env(
                 "simv": backend.simv,
                 "build": backend.cov_build,
                 "run": backend.cov_run,
-                **{key: list(config.profile.extras[key]) if isinstance(config.profile.extras[key], tuple)
-                   else config.profile.extras[key] for key in ("cov_merge", "cov_report")
-                   if key in config.profile.extras},
+                **{
+                    key: list(config.profile.extras[key])
+                    if isinstance(config.profile.extras[key], tuple)
+                    else config.profile.extras[key]
+                    for key in ("cov_merge", "cov_report")
+                    if key in config.profile.extras
+                },
             },
         },
     }
@@ -465,6 +469,7 @@ def _run_has_active_job(rdir: Path) -> bool:
 
 def track_run_activity(operation):
     """Hold an A-side run lock from generation until execution returns."""
+
     @wraps(operation)
     def tracked(**kwargs):
         if kwargs.get("dry_run"):
@@ -890,7 +895,11 @@ def passed_job_artifacts(root: Path, *, keep: int) -> dict[str, list[str]]:
     """Find disposable artifacts of passing attempts in the retained history."""
     artifacts: dict[str, list[str]] = {}
     for directory, _, _, results in _sorted_run_dirs(root)[:keep]:
-        if not results or results.get("partial") is not False or results.get("run_id") != directory.name:
+        if (
+            not results
+            or results.get("partial") is not False
+            or results.get("run_id") != directory.name
+        ):
             continue
         jobs = results.get("jobs")
         if not isinstance(jobs, list):
@@ -899,21 +908,32 @@ def passed_job_artifacts(root: Path, *, keep: int) -> dict[str, list[str]]:
             plan = read_plan(directory / "plan.json")
         except ConfigError:
             continue
-        if plan.run_id != directory.name or (not plan.legacy and results.get("simulator") != plan.simulator):
+        if plan.run_id != directory.name or (
+            not plan.legacy and results.get("simulator") != plan.simulator
+        ):
             continue
         job_dirs = {job.job_id: job.dir for job in plan.jobs}
         for job in jobs:
             if (
-                not isinstance(job, dict) or job.get("status") != "pass"
+                not isinstance(job, dict)
+                or job.get("status") != "pass"
                 or job.get("judged_status", "pass") != "pass"
             ):
                 continue
             job_id = job.get("job_id")
             attempts = job.get("attempts")
-            if not isinstance(job_id, str) or job_id not in job_dirs or not isinstance(attempts, list):
+            if (
+                not isinstance(job_id, str)
+                or job_id not in job_dirs
+                or not isinstance(attempts, list)
+            ):
                 continue
             for attempt in attempts:
-                if not isinstance(attempt, dict) or attempt.get("status") != "pass" or attempt.get("wave"):
+                if (
+                    not isinstance(attempt, dict)
+                    or attempt.get("status") != "pass"
+                    or attempt.get("wave")
+                ):
                     continue
                 number = attempt.get("try")
                 if type(number) is not int or number < 1:
@@ -922,7 +942,8 @@ def passed_job_artifacts(root: Path, *, keep: int) -> dict[str, list[str]]:
                 if attempt.get("log") != f"{attempt_dir}/sim.log":
                     continue
                 artifacts.setdefault(directory.name, []).extend(
-                    f"{attempt_dir}/{name}" for name in ("sim.log", "transcript", "ucli.key", "xrun.history")
+                    f"{attempt_dir}/{name}"
+                    for name in ("sim.log", "transcript", "ucli.key", "xrun.history")
                 )
     return {run: list(dict.fromkeys(paths)) for run, paths in artifacts.items()}
 
@@ -972,7 +993,9 @@ def prune_history(
             if isinstance(plan_raw, dict) and isinstance(plan_raw.get("builds"), dict):
                 for mode, key in plan_raw["builds"].items():
                     if isinstance(mode, str) and isinstance(key, str):
-                        referenced_builds.add(root / build_path(mode, _recorded_simulator(plan_path.parent), key))
+                        referenced_builds.add(
+                            root / build_path(mode, _recorded_simulator(plan_path.parent), key)
+                        )
             continue
         for mode, key in plan.builds.items():
             referenced_builds.add(root / build_path(mode, plan.simulator, key))
@@ -996,9 +1019,11 @@ def prune_history(
                     child not in referenced_builds
                     and not child.with_name(f"{child.name}.lock").exists()
                 ):
-                    candidates.extend(sorted(
-                        sub for sub in child.iterdir() if sub.is_dir() and not sub.is_symlink()
-                    ))
+                    candidates.extend(
+                        sorted(
+                            sub for sub in child.iterdir() if sub.is_dir() and not sub.is_symlink()
+                        )
+                    )
             for key_dir in candidates:
                 if (
                     not key_dir.is_dir()

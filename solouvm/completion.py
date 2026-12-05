@@ -203,12 +203,7 @@ def _sh_escape_sq(text: str) -> str:
 
 
 def _zsh_escape_desc(text: str) -> str:
-    escaped = (
-        text.replace("\\", "\\\\")
-        .replace("[", "\\[")
-        .replace("]", "\\]")
-        .replace(":", "\\:")
-    )
+    escaped = text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace(":", "\\:")
     return _sh_escape_sq(escaped)
 
 
@@ -278,7 +273,7 @@ def _render_bash(root: _CommandSpec) -> str:
             '    if [ "$kind" = "dir" ]; then',
             '        flag="-d"',
             "    fi",
-            '    while IFS= read -r line; do',
+            "    while IFS= read -r line; do",
             '        COMPREPLY+=("${prefix}${line}")',
             '    done < <(compgen "$flag" -- "$val" || true)',
             '    if [ -z "$prefix" ]; then',

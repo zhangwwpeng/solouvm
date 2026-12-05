@@ -285,7 +285,9 @@ def collect_cases_with_sources(config: Config) -> list[CaseSource]:
         conflict = seen.get(case.alias) or aliases.get(case.alias)
         if conflict is not None:
             location = (
-                f"{conflict.file}:{conflict.line}" if conflict.line is not None else str(conflict.file)
+                f"{conflict.file}:{conflict.line}"
+                if conflict.line is not None
+                else str(conflict.file)
             )
             raise ConfigError(
                 f"case {case.name!r}: alias {case.alias!r} conflicts with "

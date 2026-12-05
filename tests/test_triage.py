@@ -244,7 +244,7 @@ def _setup_basic_project(
     root = tmp_path / "proj"
     _write(
         root / "solouvm.conf.py",
-        f'CFG = {{"project": "demo", "simulators": [{{"name": "vcs", "builtin": "vcs"}}], "top": "tb_top"{conf_extra}}}\n',
+        f'CFG = {{"project": "demo", "simulators": [{{"name": "vcs", "builtin": "vcs"}}], "top": "tb_top"{conf_extra}}}\n',  # noqa: E501  # fixture config literal
     )
     _write(
         root / "case.py",
@@ -1227,7 +1227,7 @@ def test_plan_killed_xpass_weak_signals_off_case_dirs_and_stale_refresh(tmp_path
     root = tmp_path / "proj"
     _write(
         root / "solouvm.conf.py",
-        'CFG = {"project": "demo", "simulators": [{"name": "vcs", "builtin": "vcs"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"project": "demo", "simulators": [{"name": "vcs", "builtin": "vcs"}], "top": "tb_top", "case_dirs": ["cases"]}\n',  # noqa: E501  # fixture config literal
     )
     _write(
         root / "cases" / "alpha.py",

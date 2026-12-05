@@ -321,9 +321,7 @@ def test_sync_and_new_preserve_explicit_include_block(tmp_path: Path) -> None:
     manifest = agent_dir / "axi_mst_files.svh"
     (agent_dir / "local_defs.svh").write_text("// Local definitions\n", encoding="utf-8")
     block = (
-        "// solouvm:files begin\n"
-        '`include "agents/axi_mst/local_defs.svh"\n'
-        "// solouvm:files end\n"
+        '// solouvm:files begin\n`include "agents/axi_mst/local_defs.svh"\n// solouvm:files end\n'
     )
     original = manifest.read_text(encoding="utf-8")
     first_line, generated = original.split("\n", 1)
@@ -402,7 +400,8 @@ def test_new_seq_vseq_test_and_pkg_files_order(tmp_path: Path) -> None:
 
     # Registered case in case.py
     (tmp_path / "solouvm.conf.py").write_text(
-        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n', encoding="utf-8"
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n',
+        encoding="utf-8",
     )
     cfg = load_config(tmp_path)
     cases = collect_cases(cfg)
@@ -420,7 +419,7 @@ def test_new_seq_vseq_test_and_pkg_files_order(tmp_path: Path) -> None:
 
 def test_new_test_respects_case_dirs(tmp_path: Path) -> None:
     (tmp_path / "solouvm.conf.py").write_text(
-        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',  # noqa: E501  # fixture config literal
         encoding="utf-8",
     )
     create_component(tmp_path, "agent", "axi_mst")
@@ -674,7 +673,7 @@ def test_config_uvm_templates_and_filtered_sync(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (tmp_path / "solouvm.conf.py").write_text(
-        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "uvm": {"templates": "team_tpl"}}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "uvm": {"templates": "team_tpl"}}\n',  # noqa: E501  # fixture config literal
         encoding="utf-8",
     )
     _write_tbspec(

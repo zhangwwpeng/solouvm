@@ -101,7 +101,7 @@ def _setup_project(
     root = tmp_path / "proj"
     _write(
         root / "solouvm.conf.py",
-        f'CFG = {{"project": "demo_vip", "simulators": [{{"name": "vcs", "builtin": "vcs"}}], "top": "tb_top"{conf_extra}}}\n',
+        f'CFG = {{"project": "demo_vip", "simulators": [{{"name": "vcs", "builtin": "vcs"}}], "top": "tb_top"{conf_extra}}}\n',  # noqa: E501  # fixture config literal
     )
     if case_py is not None:
         _write(root / "case.py", case_py)
@@ -422,16 +422,28 @@ def test_judge_weak_signals_triage_known_custom_and_hints(tmp_path: Path) -> Non
     _write(
         root / "solouvm.conf.py",
         "from solouvm import Waiver\n"
-        f'CFG = {{"project": "demo_vip", "simulators": [{{"name": "vcs", "builtin": "vcs"}}], "top": "tb_top"{conf_extra}}}\n',
+        f'CFG = {{"project": "demo_vip", "simulators": [{{"name": "vcs", "builtin": "vcs"}}], "top": "tb_top"{conf_extra}}}\n',  # noqa: E501  # fixture config literal
     )
     _mark_build_ok(root)
 
     # Prior run R0 for median baseline + cross-run flaky history
-    _write(run_dir(root, "R0") / "plan.json", json.dumps({
-        "schema": 2, "simulator": "vcs", "sim_builtin": "vcs", "run_id": "R0",
-        "created_at": T0.isoformat(), "parent_run": None, "provider": "local",
-        "selection": {}, "builds": {}, "jobs": [],
-    }))
+    _write(
+        run_dir(root, "R0") / "plan.json",
+        json.dumps(
+            {
+                "schema": 2,
+                "simulator": "vcs",
+                "sim_builtin": "vcs",
+                "run_id": "R0",
+                "created_at": T0.isoformat(),
+                "parent_run": None,
+                "provider": "local",
+                "selection": {},
+                "builds": {},
+                "jobs": [],
+            }
+        ),
+    )
     record_run_stats(root, "R0", {"noexp": {"sim_end_ns": [100000.0], "log_lines": [1000]}})
     _write(
         run_dir(root, "R0") / "results.json",
@@ -745,11 +757,23 @@ def test_judge_run_writes_medians_and_respects_weak_signals_disabled(tmp_path: P
 
     cfg = load_config(root)
     res1 = judge_run(config=cfg, plan=plan1, provider=_local_provider(root), today=TODAY)
-    _write(run_dir(root, "R1") / "plan.json", json.dumps({
-        "schema": 2, "simulator": "vcs", "sim_builtin": "vcs", "run_id": "R1",
-        "created_at": T0.isoformat(), "parent_run": None, "provider": "local",
-        "selection": {}, "builds": {}, "jobs": [],
-    }))
+    _write(
+        run_dir(root, "R1") / "plan.json",
+        json.dumps(
+            {
+                "schema": 2,
+                "simulator": "vcs",
+                "sim_builtin": "vcs",
+                "run_id": "R1",
+                "created_at": T0.isoformat(),
+                "parent_run": None,
+                "provider": "local",
+                "selection": {},
+                "builds": {},
+                "jobs": [],
+            }
+        ),
+    )
     write_results(run_dir(root, "R1"), res1, run_id="R1", partial=False, judged_at=T0, config=cfg)
 
     # Run 2: short log & short sim time -> weak signals triggered against R1 median

@@ -180,7 +180,9 @@ def test_builtin_values():
     assert xezim.wave == "--fst wave.fst"
     assert xezim.cov_build == "--code-coverage"
     assert xezim.cov_run == "--code-coverage"
-    assert xezim.compile_only == "xezim --compile -uvm -f {filelist_tb} {fake_top} -s solouvm_fake_top"
+    assert (
+        xezim.compile_only == "xezim --compile -uvm -f {filelist_tb} {fake_top} -s solouvm_fake_top"
+    )
     assert xezim.version == "xezim -V"
     assert fake.build == "bash {root}/.solouvm/gen/bin/fake_sim.sh"
     assert fake.version.endswith("+SOLOUVM_FAKE_MODE=version")
@@ -316,7 +318,7 @@ def test_verilator_minimal_compile_and_run(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (proj / "solouvm.conf.py").write_text(
-        'CFG = {"project": "vdemo", "simulators": [{"name": "verilator", "builtin": "verilator"}], "top": "tb_top"}\n',
+        'CFG = {"project": "vdemo", "simulators": [{"name": "verilator", "builtin": "verilator"}], "top": "tb_top"}\n',  # noqa: E501  # fixture config literal
         encoding="utf-8",
     )
     (proj / "case.py").write_text(
@@ -391,7 +393,7 @@ print("UVM_FATAL :    0")
         encoding="utf-8",
     )
     (proj / "solouvm.conf.py").write_text(
-        'CFG = {"project": "xdemo", "simulators": [{"name": "xezim", "builtin": "xezim"}], "top": "tb_top", '
+        'CFG = {"project": "xdemo", "simulators": [{"name": "xezim", "builtin": "xezim"}], "top": "tb_top", '  # noqa: E501  # fixture config literal
         '"uvm_test": "smoke_test"}\n',
         encoding="utf-8",
     )
@@ -433,7 +435,9 @@ print("UVM_FATAL :    0")
     calls = invocations_log.read_text(encoding="utf-8").splitlines()
     assert any("--compile -uvm -s tb_top -f filelist.f" in line for line in calls)
     assert any(
-        re.search(r"cwd=.*\.solouvm/build/default/xezim/[^/]+ args=-uvm -s tb_top -f filelist\.f", line)
+        re.search(
+            r"cwd=.*\.solouvm/build/default/xezim/[^/]+ args=-uvm -s tb_top -f filelist\.f", line
+        )
         and "-svseed" not in line
         and "+UVM_TESTNAME=smoke_test" in line
         for line in calls
@@ -454,24 +458,24 @@ CFG = {
          "overrides": {"run": "bash {root}/.solouvm/gen/bin/fake_sim.sh +SOLOUVM_FAKE_MODE=uvm_error"}},
     ],
 }
-""",
+""",  # noqa: E501  # fixture config literal
         encoding="utf-8",
     )
     (root / "filelist.py").write_text(
-        'from solouvm import current_simulator\n'
+        "from solouvm import current_simulator\n"
         'def files():\n    assert current_simulator() in {"first", "second"}\n'
         '    return {"top": ["tb.sv"]}\n',
         encoding="utf-8",
     )
     (root / "case.py").write_text(
-        'from solouvm import Case, current_simulator\n'
+        "from solouvm import Case, current_simulator\n"
         'def cases():\n    assert current_simulator() in {"first", "second"}\n'
         '    return [Case(name="smoke", seeds=[1])]\n',
         encoding="utf-8",
     )
     (root / "pre_run_hook.py").write_text(
-        'from pathlib import Path\nfrom solouvm import current_simulator\n'
-        'def hook():\n'
+        "from pathlib import Path\nfrom solouvm import current_simulator\n"
+        "def hook():\n"
         '    with Path(__file__).with_name("hook.log").open("a") as stream:\n'
         '        stream.write(current_simulator() + "\\n")\n',
         encoding="utf-8",
@@ -485,13 +489,18 @@ CFG = {
         monkeypatch.setenv("SOLOUVM_RUN_ID", run_id)
         assert main(["-c", str(root), command, "--sim", simulator]) == status
     for first, second, simulator in (
-        ("initial-a", "run-a", "first"), ("initial-b", "run-b", "second"),
+        ("initial-a", "run-a", "first"),
+        ("initial-b", "run-b", "second"),
     ):
-        plans = [json.loads((root / ".solouvm" / "runs" / rid / "plan.json").read_text())
-                 for rid in (first, second)]
+        plans = [
+            json.loads((root / ".solouvm" / "runs" / rid / "plan.json").read_text())
+            for rid in (first, second)
+        ]
         assert all(plan["simulator"] == simulator for plan in plans)
         assert plans[0]["builds"] == plans[1]["builds"]
-        directory = root / ".solouvm" / "build" / "default" / simulator / plans[0]["builds"]["default"]
+        directory = (
+            root / ".solouvm" / "build" / "default" / simulator / plans[0]["builds"]["default"]
+        )
         assert (directory / ".ok").is_file()
         assert (directory / "build.log").read_text().count("FAKE-SIM 1.0: simulation started") == 1
         for name in ("env", "results"):
@@ -508,7 +517,10 @@ CFG = {
     assert "run-a" in diagnostic and "first" in diagnostic and "second" in diagnostic
 
     monkeypatch.setenv("SOLOUVM_RUN_ID", "rerun-on-b")
-    assert main(["-c", str(root), "rerun", "--run", "run-a", "--status", "pass", "--sim", "second"]) == 1
+    assert (
+        main(["-c", str(root), "rerun", "--run", "run-a", "--status", "pass", "--sim", "second"])
+        == 1
+    )
     rerun = json.loads((root / ".solouvm" / "runs" / "rerun-on-b" / "plan.json").read_text())
     assert rerun["simulator"] == "second" and rerun["parent_run"] == "run-a"
 
@@ -537,17 +549,24 @@ def test_check_uses_instance_setup_only_for_simulator(tmp_path, capsys):
         (root / filename).write_text(source, encoding="utf-8")
     slang = root / "slang"
     slang.write_text(
-        '#!/bin/sh\nprintf "%s,%s\\n" "$SITE_MARK" "${SIM_MARK-unset}" > slang-env\nprintf "[]\\n"\n',
+        '#!/bin/sh\nprintf "%s,%s\\n" "$SITE_MARK" "${SIM_MARK-unset}" > slang-env\nprintf "[]\\n"\n',  # noqa: E501  # fixture script literal
         encoding="utf-8",
     )
     slang.chmod(0o755)
     config = {
-        "top": "tb", "default_simulator": "first",
+        "top": "tb",
+        "default_simulator": "first",
         "providers": {"local": {"setup": "export SITE_MARK=site"}},
         "check": {"slang": str(slang), "where": "local", "uvm_src": ""},
         "simulators": [
-            {"name": name, "builtin": "fake", "setup": f"export SIM_MARK={name}",
-             "overrides": {"compile_only": 'sh -c \'printf "%s,%s\\n" "$SITE_MARK" "$SIM_MARK" > simulator-env\''}}
+            {
+                "name": name,
+                "builtin": "fake",
+                "setup": f"export SIM_MARK={name}",
+                "overrides": {
+                    "compile_only": 'sh -c \'printf "%s,%s\\n" "$SITE_MARK" "$SIM_MARK" > simulator-env\''  # noqa: E501  # fixture command literal
+                },
+            }
             for name in ("first", "second")
         ],
     }
@@ -579,8 +598,25 @@ def test_generated_run_works_with_no_python_on_b_path(tmp_path):
     makefile = f".solouvm/runs/{run_id}/run.mk"
     tools = tmp_path / "b-tools"
     tools.mkdir()
-    for name in ("bash", "make", "awk", "date", "dirname", "hostname", "mkdir", "mktemp",
-                 "mv", "rm", "sleep", "tail", "touch", "env", "wc", "tr", "grep"):
+    for name in (
+        "bash",
+        "make",
+        "awk",
+        "date",
+        "dirname",
+        "hostname",
+        "mkdir",
+        "mktemp",
+        "mv",
+        "rm",
+        "sleep",
+        "tail",
+        "touch",
+        "env",
+        "wc",
+        "tr",
+        "grep",
+    ):
         executable = shutil.which(name)
         assert executable is not None, name
         (tools / name).symlink_to(executable)
@@ -590,8 +626,13 @@ def test_generated_run_works_with_no_python_on_b_path(tmp_path):
     for filename in [root / makefile, *(root / ".solouvm" / "gen" / "bin").glob("*.sh")]:
         assert "python" not in filename.read_text().lower()
     process = subprocess.run(
-        ["make", "-f", makefile, "regress"], cwd=root, env=env, capture_output=True, text=True,
-        timeout=30, check=False,
+        ["make", "-f", makefile, "regress"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
     assert process.returncode == 0, process.stdout + process.stderr
     assert (root / ".solouvm" / "runs" / run_id / "smoke__1" / "try1" / "job.facts").is_file()

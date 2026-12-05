@@ -63,11 +63,7 @@ def job_duration(item: Result | dict[str, object]) -> float:
     for att in attempts:
         if isinstance(att, dict) and not att.get("wave"):
             dur = att.get("duration_s")
-            if (
-                isinstance(dur, (int, float))
-                and not isinstance(dur, bool)
-                and math.isfinite(dur)
-            ):
+            if isinstance(dur, (int, float)) and not isinstance(dur, bool) and math.isfinite(dur):
                 total += float(dur)
     return round(total, 3)
 
@@ -314,11 +310,7 @@ def validate_results_payload(payload: object, *, path: Path | None = None) -> di
                 path,
             )
         for sig in sigs:
-            if (
-                "count" in sig
-                and sig["count"] is not None
-                and not _is_non_bool_int(sig["count"])
-            ):
+            if "count" in sig and sig["count"] is not None and not _is_non_bool_int(sig["count"]):
                 raise _invalid_results(
                     "invalid results payload: signature.count must be an int",
                     path,

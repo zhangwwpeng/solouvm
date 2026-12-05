@@ -75,8 +75,12 @@ class Transport(Protocol):
     def exec(self, argv: list[str], *, cwd: str, check: bool = True) -> int: ...
 
     def spawn(
-        self, argv: list[str], *, cwd: str,
-        stdout: int | None = None, stderr: int | None = None,
+        self,
+        argv: list[str],
+        *,
+        cwd: str,
+        stdout: int | None = None,
+        stderr: int | None = None,
     ) -> Process: ...
 
     def read_lines(
@@ -149,9 +153,7 @@ def _captured_text(value: str | bytes | None) -> str:
     return value
 
 
-def captured_output_text(
-    stdout: str | bytes | None, stderr: str | bytes | None
-) -> str:
+def captured_output_text(stdout: str | bytes | None, stderr: str | bytes | None) -> str:
     """Combine captured stdout/stderr, preserving both streams as non-empty blocks."""
     decoded = [_captured_text(stdout), _captured_text(stderr)]
     parts = [text.strip() for text in decoded if text.strip()]

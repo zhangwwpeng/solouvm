@@ -568,9 +568,7 @@ def _infer_caller_source() -> str:
     return ""
 
 
-def _print_echo_lines(
-    con: Any, lines: Sequence[str], *, source: str, stream: Any = None
-) -> None:
+def _print_echo_lines(con: Any, lines: Sequence[str], *, source: str, stream: Any = None) -> None:
     for line in lines:
         label = f"[{source}]" if source else ""
         message = f"{label} {line}".rstrip() if label else line
@@ -924,9 +922,7 @@ def _tag_prefix(tag: str) -> str:
     return f"[{tag}]".ljust(_TAG_WIDTH)
 
 
-def _split_tagged(
-    tag: str, message: str, *, parse_tag: bool = True
-) -> tuple[str, str, str]:
+def _split_tagged(tag: str, message: str, *, parse_tag: bool = True) -> tuple[str, str, str]:
     if parse_tag and _LEVEL_PREFIX_RE.match(message):
         tag_part, rest = message.split("]", 1)
         tag = tag_part[1:]
@@ -966,9 +962,7 @@ def _emit_tagged(
         return
     plain = _wrap_tagged(prefix, body)
     if active is not None and active.is_live:
-        renderable = (
-            _render_tagged(plain, prefix, eff_style) if _Text is not None else plain
-        )
+        renderable = _render_tagged(plain, prefix, eff_style) if _Text is not None else plain
         if active._print_locked(renderable):
             return
     con = _get_console() if use_rich() else None
@@ -1078,8 +1072,7 @@ def warning(message: str, *, source: str | None = None) -> None:
         if eff_source:
             lines = body.splitlines() or [""]
             text = "\n".join(
-                f"[warn] [{eff_source}] {ln}" if ln else f"[warn] [{eff_source}]"
-                for ln in lines
+                f"[warn] [{eff_source}] {ln}" if ln else f"[warn] [{eff_source}]" for ln in lines
             )
         else:
             text = f"[warn] {body}" if body else "[warn]"
@@ -1100,8 +1093,7 @@ def error(message: str, *, source: str | None = None) -> None:
         if eff_source:
             lines = body.splitlines() or [""]
             text = "\n".join(
-                f"[error] [{eff_source}] {ln}" if ln else f"[error] [{eff_source}]"
-                for ln in lines
+                f"[error] [{eff_source}] {ln}" if ln else f"[error] [{eff_source}]" for ln in lines
             )
         else:
             text = f"[error] {body}" if body else "[error]"
@@ -1122,17 +1114,51 @@ def command_log(cmd: str | Sequence[str]) -> None:
 
 
 _MAX_LINE_WIDTH = 100
-_NUMERIC_CELL_RE = re.compile(
-    r"^(?:[+-]?\d+(?:\.\d+)?(?:%|s|ms|us|ns|ps|fs)?|\d+/\d+)$"
+_NUMERIC_CELL_RE = re.compile(r"^(?:[+-]?\d+(?:\.\d+)?(?:%|s|ms|us|ns|ps|fs)?|\d+/\d+)$")
+_NON_NUMERIC_HEADERS: frozenset[str] = frozenset(
+    {
+        "ID",
+        "RUN",
+        "RUN_ID",
+        "JOB",
+        "CASE",
+        "TASK",
+        "NAME",
+        "PKG",
+        "COMMIT",
+        "REF/COMMIT",
+        "PATH",
+        "SOURCE",
+        "HOST",
+        "OWNER",
+        "AUTHOR",
+        "BUG",
+        "SIGNALS",
+        "TAGS",
+        "KIND",
+        "TYPE",
+        "STATUS",
+        "STAGE",
+        "BUILD",
+        "GROUP",
+        "NOTE",
+        "TITLE",
+        "REASON",
+        "DETAIL",
+        "VERDICT",
+        "TEXT",
+        "CASES",
+        "SIMULATOR",
+        "SIMULATORS",
+        "DEPENDS",
+        "CREATED",
+        "CHANGE",
+        "TRANSITION",
+        "LOG",
+        "TOPIC",
+        "METRIC",
+    }
 )
-_NON_NUMERIC_HEADERS: frozenset[str] = frozenset({
-    "ID", "RUN", "RUN_ID", "JOB", "CASE", "TASK", "NAME", "PKG", "COMMIT",
-    "REF/COMMIT", "PATH", "SOURCE", "HOST", "OWNER", "AUTHOR", "BUG",
-    "SIGNALS", "TAGS", "KIND", "TYPE", "STATUS", "STAGE", "BUILD", "GROUP",
-    "NOTE", "TITLE", "REASON", "DETAIL", "VERDICT", "TEXT", "CASES",
-    "SIMULATOR", "SIMULATORS", "DEPENDS", "CREATED", "CHANGE", "TRANSITION",
-    "LOG", "TOPIC", "METRIC",
-})
 
 
 def _display_width(text: str) -> int:
@@ -1173,8 +1199,7 @@ def _infer_right_align(headers: Sequence[str], rows: Sequence[Sequence[str]]) ->
             result.append(False)
             continue
         non_empty = [
-            row[col].strip() for row in rows
-            if col < len(row) and row[col].strip() not in ("", "-")
+            row[col].strip() for row in rows if col < len(row) and row[col].strip() not in ("", "-")
         ]
         result.append(bool(non_empty) and all(_is_numeric_cell(v) for v in non_empty))
     return result
@@ -1281,8 +1306,7 @@ def _layout_table(
         return [], [], [], []
     header_cells = [str(headers[i]) if i < len(headers) else "" for i in range(ncols)]
     body_rows = [
-        [_normalize_cell(row[i]) if i < len(row) else "-" for i in range(ncols)]
-        for row in rows
+        [_normalize_cell(row[i]) if i < len(row) else "-" for i in range(ncols)] for row in rows
     ]
     if right_align is not None:
         right_cols = [bool(right_align[i]) if i < len(right_align) else False for i in range(ncols)]
@@ -1300,7 +1324,10 @@ def _layout_table(
                     token_w = max((_display_width(w) for w in words), default=1)
                     min_widths[col] = max(min_widths[col], token_w)
                 elif len(words) <= 1:
-                    min_widths[col] = max(min_widths[col], min(widths[col], max(16, _display_width(header_cells[col]))))
+                    min_widths[col] = max(
+                        min_widths[col],
+                        min(widths[col], max(16, _display_width(header_cells[col]))),
+                    )
                 else:
                     min_widths[col] = max(min_widths[col], 16)
         if right_cols[col]:
@@ -1311,7 +1338,9 @@ def _layout_table(
         gap_total = 2 * max(0, ncols - 1)
         excess = sum(wrap_widths) + gap_total - max_width
         while excess > 0:
-            shrinkable = [c for c in range(ncols) if not right_cols[c] and wrap_widths[c] > min_widths[c]]
+            shrinkable = [
+                c for c in range(ncols) if not right_cols[c] and wrap_widths[c] > min_widths[c]
+            ]
             if not shrinkable:
                 break
             widest = max(shrinkable, key=lambda c: wrap_widths[c])
@@ -1418,8 +1447,7 @@ def _print_rich_horizontal_table(
 
     if any(header_cells):
         hdr = "  ".join(
-            _pad_cell(header_cells[c], widths[c], right=right_cols[c])
-            for c in range(len(widths))
+            _pad_cell(header_cells[c], widths[c], right=right_cols[c]) for c in range(len(widths))
         ).rstrip()
         con.print(_Text(hdr, style="dim"))
 
@@ -1777,7 +1805,9 @@ def _print_waivers_and_hints(con: Any, payload: dict[str, object]) -> None:
                         line.append(ln)
                     con.print(line)
             if unused:
-                for idx, ln in enumerate(wrap_prefixed("  unused : ", ", ".join(str(u) for u in unused))):
+                for idx, ln in enumerate(
+                    wrap_prefixed("  unused : ", ", ".join(str(u) for u in unused))
+                ):
                     line = _Text()
                     if idx == 0:
                         line.append("  unused : ", style="dim")
@@ -1786,7 +1816,9 @@ def _print_waivers_and_hints(con: Any, payload: dict[str, object]) -> None:
                         line.append(ln)
                     con.print(line)
             if expired:
-                for idx, ln in enumerate(wrap_prefixed("  expired: ", ", ".join(str(e) for e in expired))):
+                for idx, ln in enumerate(
+                    wrap_prefixed("  expired: ", ", ".join(str(e) for e in expired))
+                ):
                     line = _Text()
                     if idx == 0:
                         line.append("  expired: ", style="yellow")
@@ -1820,12 +1852,14 @@ def _print_compare(con: Any, compare: dict[str, object]) -> None:
             prev = item.get("prev_status")
             cur = item.get("status")
             trans = f"{prev} -> {cur}" if prev else str(cur)
-            rows.append([
-                label,
-                str(item.get("job_id", "")),
-                trans,
-                _normalize_cell(item.get("reason")),
-            ])
+            rows.append(
+                [
+                    label,
+                    str(item.get("job_id", "")),
+                    trans,
+                    _normalize_cell(item.get("reason")),
+                ]
+            )
     if rows:
         _print_rich_horizontal_table(con, ["CHANGE", "JOB", "TRANSITION", "REASON"], rows)
     else:

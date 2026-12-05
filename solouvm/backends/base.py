@@ -124,8 +124,7 @@ def _bind_build_ntb_opts(template: str, ntb_opts: str, *, field: str) -> str:
         else:
             bound.append(_NTB_OPTS.sub(lambda _: ntb_opts, token))
     return " ".join(
-        token if _BARE_PLACEHOLDER.fullmatch(token) else shlex.quote(token)
-        for token in bound
+        token if _BARE_PLACEHOLDER.fullmatch(token) else shlex.quote(token) for token in bound
     )
 
 

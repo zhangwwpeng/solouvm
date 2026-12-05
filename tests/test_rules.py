@@ -266,9 +266,7 @@ def test_truncated_summary_does_not_pass():
 
     # 无 ERROR 时，残缺摘要同样不能算通过，命中规则 11
     info_only = (
-        "UVM_INFO @ 10ns: uvm_test_top [RNTST] start\n"
-        "** Report counts by severity\n"
-        "UVM_INFO : 1\n"
+        "UVM_INFO @ 10ns: uvm_test_top [RNTST] start\n** Report counts by severity\nUVM_INFO : 1\n"
     )
     v_info = _decide(info_only)
     assert v_info.status == "fail"

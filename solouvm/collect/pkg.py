@@ -66,7 +66,12 @@ class PkgInputError(ConfigError):
 
 
 def _source_error(
-    pkg: Pkg, file: Path, field_name: str, message: str, *, hint: str | None = None,
+    pkg: Pkg,
+    file: Path,
+    field_name: str,
+    message: str,
+    *,
+    hint: str | None = None,
 ) -> ConfigError:
     return ConfigError(f"pkg {pkg.name!r} {field_name}: {message}", file=file, hint=hint)
 
@@ -100,13 +105,17 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
                     "FILES",
                     "source directory is unreadable on A",
                     hint=(
-                        _MIRROR_HINT if pkg.external else
-                        f"run 'solouvm pkg sync {pkg.name} --sim {config.active_simulator}'"
-                        if pkg.git else None
+                        _MIRROR_HINT
+                        if pkg.external
+                        else f"run 'solouvm pkg sync {pkg.name} --sim {config.active_simulator}'"
+                        if pkg.git
+                        else None
                     ),
                 )
                 if pkg.git or config.implicit_project or not pkg.external:
-                    raise ConfigError(error.message, code="FILES_MISSING", file=pkg.root, hint=error.hint)
+                    raise ConfigError(
+                        error.message, code="FILES_MISSING", file=pkg.root, hint=error.hint
+                    )
                 raise error
             local_source = any(
                 config.sources.get(f"pkgs.{pkg.name}.{key}") == "local"
@@ -125,13 +134,22 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
             file = pkg.dotf or pkg.root / "filelist.py"
             if not file.is_file() or not os.access(file, os.R_OK):
                 error = _source_error(
-                    pkg, file, "dotf" if pkg.dotf else "FILES",
+                    pkg,
+                    file,
+                    "dotf" if pkg.dotf else "FILES",
                     "source filelist is unreadable on A",
-                    hint=(_MIRROR_HINT if pkg.external else
-                          f"run 'solouvm pkg sync {pkg.name} --sim {config.active_simulator}'" if pkg.git else None),
+                    hint=(
+                        _MIRROR_HINT
+                        if pkg.external
+                        else f"run 'solouvm pkg sync {pkg.name} --sim {config.active_simulator}'"
+                        if pkg.git
+                        else None
+                    ),
                 )
                 if pkg.git or config.implicit_project or not pkg.external:
-                    raise ConfigError(error.message, code="FILES_MISSING", file=file, hint=error.hint)
+                    raise ConfigError(
+                        error.message, code="FILES_MISSING", file=file, hint=error.hint
+                    )
                 raise error
             try:
                 if not file.resolve().is_relative_to(pkg.root):
@@ -166,15 +184,22 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
 def _ordered(sources: dict[str, PkgSource]) -> list[PkgSource]:
     dependents: dict[str, list[str]] = {name: [] for name in sources}
     indegree = {name: len(source.depends) for name, source in sources.items()}
-    ready = [(source.priority, source.use_index, name)
-             for name, source in sources.items() if not indegree[name]]
+    ready = [
+        (source.priority, source.use_index, name)
+        for name, source in sources.items()
+        if not indegree[name]
+    ]
     heapq.heapify(ready)
     for name, source in sources.items():
         for dep in source.depends:
             if dep not in sources:
-                raise _source_error(source.pkg, source.file, "DEPENDS",
-                                    f"pkg {dep!r} is not in the effective use list",
-                                    hint=f"declare {dep!r} in pkgs and add use({dep!r}) to this simulator")
+                raise _source_error(
+                    source.pkg,
+                    source.file,
+                    "DEPENDS",
+                    f"pkg {dep!r} is not in the effective use list",
+                    hint=f"declare {dep!r} in pkgs and add use({dep!r}) to this simulator",
+                )
             dependents[dep].append(name)
     ordered = []
     while ready:
@@ -191,7 +216,7 @@ def _ordered(sources: dict[str, PkgSource]) -> list[PkgSource]:
         while name not in chain:
             chain[name] = len(chain)
             name = next(dep for dep in sources[name].depends if indegree[dep])
-        cycle = [*list(chain)[chain[name]:], name]
+        cycle = [*list(chain)[chain[name] :], name]
         source = sources[name]
         raise _source_error(source.pkg, source.file, "DEPENDS", f"cycle: {' -> '.join(cycle)}")
     return ordered
@@ -212,39 +237,72 @@ class _PkgCollector:
 
     def _relative(self, raw: str, base: Path, origin: Path, field_name: str) -> Path:
         path = Path(raw)
-        if (not raw or path.is_absolute() or PureWindowsPath(raw).anchor
-                or any(char in raw for char in "$~\r\n\0")):
+        if (
+            not raw
+            or path.is_absolute()
+            or PureWindowsPath(raw).anchor
+            or any(char in raw for char in "$~\r\n\0")
+        ):
             raise _source_error(
-                self.source.pkg, origin, field_name, f"expected a pkg-relative path, got {raw!r}",
+                self.source.pkg,
+                origin,
+                field_name,
+                f"expected a pkg-relative path, got {raw!r}",
                 hint=_PATH_MIGRATION,
             )
         return base / path
 
     def _input(
-        self, candidate: Path, group: str, origin: Path, field_name: str, *, globbed: bool = False,
+        self,
+        candidate: Path,
+        group: str,
+        origin: Path,
+        field_name: str,
+        *,
+        globbed: bool = False,
     ) -> PkgInput | None:
         pkg = self.source.pkg
         lexical = Path(os.path.normpath(candidate))
         if not lexical.is_relative_to(pkg.root):
-            raise _source_error(pkg, origin, field_name, f"path escapes pkg root: {candidate}",
-                                hint=_PATH_MIGRATION)
+            raise _source_error(
+                pkg, origin, field_name, f"path escapes pkg root: {candidate}", hint=_PATH_MIGRATION
+            )
         reason = self._exclusion(lexical, origin, field_name, globbed)
         if reason:
-            self.result.excluded.append(PkgInput(
-                lexical, lexical.relative_to(pkg.root).as_posix(), pkg, group,
-                self.source.priority, origin, f"excluded:{reason}",
-            ))
+            self.result.excluded.append(
+                PkgInput(
+                    lexical,
+                    lexical.relative_to(pkg.root).as_posix(),
+                    pkg,
+                    group,
+                    self.source.priority,
+                    origin,
+                    f"excluded:{reason}",
+                )
+            )
             return None
         try:
             resolved = candidate.resolve()
         except (OSError, RuntimeError) as exc:
-            raise _source_error(pkg, origin, field_name, f"cannot resolve {candidate}: {exc}") from exc
+            raise _source_error(
+                pkg, origin, field_name, f"cannot resolve {candidate}: {exc}"
+            ) from exc
         if not resolved.is_relative_to(pkg.root):
-            raise _source_error(pkg, origin, field_name, f"path escapes pkg root: {candidate}",
-                                hint=_PATH_MIGRATION)
-        item = PkgInput(resolved, resolved.relative_to(pkg.root).as_posix(), pkg, group,
-                        self.source.priority, origin, "outside-root" if pkg.external else "-")
-        if resolved != lexical and (reason := self._exclusion(resolved, origin, field_name, globbed)):
+            raise _source_error(
+                pkg, origin, field_name, f"path escapes pkg root: {candidate}", hint=_PATH_MIGRATION
+            )
+        item = PkgInput(
+            resolved,
+            resolved.relative_to(pkg.root).as_posix(),
+            pkg,
+            group,
+            self.source.priority,
+            origin,
+            "outside-root" if pkg.external else "-",
+        )
+        if resolved != lexical and (
+            reason := self._exclusion(resolved, origin, field_name, globbed)
+        ):
             self.result.excluded.append(replace(item, note=f"excluded:{reason}"))
             return None
         return item
@@ -259,12 +317,18 @@ class _PkgCollector:
                 raise _source_error(pkg, origin, field_name, f"{path} is inside reserved .solouvm")
             return "ignored-dir"
         if owner != pkg and not globbed:
-            raise _source_error(pkg, origin, field_name,
-                                f"{path} belongs to child pkg {owner.name!r}",
-                                hint=f"reference pkg {owner.name!r} with use(...)")
+            raise _source_error(
+                pkg,
+                origin,
+                field_name,
+                f"{path} belongs to child pkg {owner.name!r}",
+                hint=f"reference pkg {owner.name!r} with use(...)",
+            )
         return "child-pkg" if owner != pkg else None
 
-    def _check_path(self, item: PkgInput, field_name: str, *, directory: bool = False) -> os.stat_result:
+    def _check_path(
+        self, item: PkgInput, field_name: str, *, directory: bool = False
+    ) -> os.stat_result:
         path = item.path
         try:
             valid = path.is_dir() if directory else path.is_file()
@@ -272,14 +336,23 @@ class _PkgCollector:
                 raise OSError("missing or unreadable")
             stat = path.stat()
         except OSError as exc:
-            raise _source_error(item.pkg, item.origin, field_name, f"{path}: {exc}",
-                                hint=_MIRROR_HINT if item.pkg.external else None) from exc
+            raise _source_error(
+                item.pkg,
+                item.origin,
+                field_name,
+                f"{path}: {exc}",
+                hint=_MIRROR_HINT if item.pkg.external else None,
+            ) from exc
         for part in (path, *path.parents):
             folded = str(part).casefold()
             previous = self.case_paths.setdefault(folded, part)
             if previous != part:
-                raise _source_error(item.pkg, item.origin, field_name,
-                                    f"case-insensitive path collision: {previous} and {part}")
+                raise _source_error(
+                    item.pkg,
+                    item.origin,
+                    field_name,
+                    f"case-insensitive path collision: {previous} and {part}",
+                )
         return stat
 
     def _claim(self, item: PkgInput, field_name: str) -> bool:
@@ -288,9 +361,13 @@ class _PkgCollector:
         if previous is item:
             return True
         if previous.pkg.name != item.pkg.name:
-            error = _source_error(item.pkg, item.origin, field_name,
-                                  f"excluded:duplicate {item.path} is the same physical file "
-                                  f"as {previous.path} in pkg {previous.pkg.name!r}")
+            error = _source_error(
+                item.pkg,
+                item.origin,
+                field_name,
+                f"excluded:duplicate {item.path} is the same physical file "
+                f"as {previous.path} in pkg {previous.pkg.name!r}",
+            )
             raise PkgInputError(error, replace(item, note="excluded:duplicate"))
         self.result.excluded.append(replace(item, note=f"dup-of:{previous.pkg_path}"))
         return False
@@ -302,11 +379,18 @@ class _PkgCollector:
             globbed = False
         else:
             parts = Path(raw).parts
-            index = next(index for index, part in enumerate(parts) if any(char in part for char in "*?["))
+            index = next(
+                index for index, part in enumerate(parts) if any(char in part for char in "*?[")
+            )
             prefix = base.joinpath(*parts[:index])
             if ".." in parts[index:]:
-                raise _source_error(self.source.pkg, origin, "FILES", f"'..' after a wildcard: {raw!r}",
-                                    hint=_PATH_MIGRATION)
+                raise _source_error(
+                    self.source.pkg,
+                    origin,
+                    "FILES",
+                    f"'..' after a wildcard: {raw!r}",
+                    hint=_PATH_MIGRATION,
+                )
             prefix_item = self._input(prefix, group, origin, "FILES", globbed=True)
             if prefix_item is None:
                 return
@@ -316,9 +400,13 @@ class _PkgCollector:
                     key=Path.as_posix,
                 )
             except (OSError, ValueError) as exc:
-                raise _source_error(self.source.pkg, origin, "FILES", f"invalid glob {raw!r}: {exc}") from exc
+                raise _source_error(
+                    self.source.pkg, origin, "FILES", f"invalid glob {raw!r}: {exc}"
+                ) from exc
             if not hits:
-                raise _source_error(self.source.pkg, origin, "FILES", f"glob matched no files: {raw!r}")
+                raise _source_error(
+                    self.source.pkg, origin, "FILES", f"glob matched no files: {raw!r}"
+                )
             globbed = True
         for hit in hits:
             item = self._input(hit, group, origin, "FILES", globbed=globbed)
@@ -335,9 +423,13 @@ class _PkgCollector:
         declarations = self.defines.setdefault(name, {})
         for previous in declarations.values():
             if previous.value != value and previous.pkg != directive.pkg:
-                raise _source_error(self.source.pkg, origin, "DEFINES",
-                                    f"macro {name!r} conflicts with pkg {previous.pkg!r}: "
-                                    f"{previous.value!r} vs {value!r}")
+                raise _source_error(
+                    self.source.pkg,
+                    origin,
+                    "DEFINES",
+                    f"macro {name!r} conflicts with pkg {previous.pkg!r}: "
+                    f"{previous.value!r} vs {value!r}",
+                )
         if value not in declarations:
             declarations[value] = directive
             self.result.directives["defines"].append(directive)
@@ -371,35 +463,50 @@ class _PkgCollector:
                     value = tokens[index]
                     index += 1
                 else:
-                    raise _source_error(source.pkg, source.file, "OPTIONS", f"{key} needs an argument")
-            directive = PkgDirective(token if value is None else f"{key} {value}",
-                                     source.pkg.name, source.file, "-")
+                    raise _source_error(
+                        source.pkg, source.file, "OPTIONS", f"{key} needs an argument"
+                    )
+            directive = PkgDirective(
+                token if value is None else f"{key} {value}", source.pkg.name, source.file, "-"
+            )
             if value is not None and (key == "-timescale" or value.startswith("uvm-")):
                 previous = self.option_values.setdefault(key, directive)
                 if previous is not directive:
                     if previous.value != directive.value:
-                        raise _source_error(source.pkg, source.file, "OPTIONS",
-                                            f"{key} conflicts with pkg {previous.pkg!r}: "
-                                            f"{previous.value!r} vs {directive.value!r}")
+                        raise _source_error(
+                            source.pkg,
+                            source.file,
+                            "OPTIONS",
+                            f"{key} conflicts with pkg {previous.pkg!r}: "
+                            f"{previous.value!r} vs {directive.value!r}",
+                        )
                     continue
             self.result.directives["options"].append(directive)
 
     def _dotf(self, item: PkgInput, base: Path, stack: tuple[Path, ...]) -> None:
         if item.path in stack or len(stack) >= MAX_DEPTH:
-            raise _source_error(item.pkg, item.origin, "FILES", f"cyclic or too deeply nested .f: {item.path}")
+            raise _source_error(
+                item.pkg, item.origin, "FILES", f"cyclic or too deeply nested .f: {item.path}"
+            )
         self._check_path(item, "FILES")
         try:
             tokens = _tokens(item.path)
         except (OSError, UnicodeError) as exc:
             raise _source_error(item.pkg, item.path, "FILES", str(exc)) from exc
         except ConfigError as exc:
-            raise ConfigError(f"pkg {item.pkg.name!r} FILES: {exc.message}",
-                              file=item.path, line=exc.line) from exc
+            raise ConfigError(
+                f"pkg {item.pkg.name!r} FILES: {exc.message}", file=item.path, line=exc.line
+            ) from exc
         self.result.filelists.add(item.path)
         self._walk(tokens, base, item.path, item.group, (*stack, item.path))
 
     def _walk(
-        self, tokens: list[str], base: Path, origin: Path, group: str, stack: tuple[Path, ...] = (),
+        self,
+        tokens: list[str],
+        base: Path,
+        origin: Path,
+        group: str,
+        stack: tuple[Path, ...] = (),
     ) -> None:
         index = 0
         while index < len(tokens):
@@ -408,11 +515,23 @@ class _PkgCollector:
             if token == "-y" or token.startswith("-y="):
                 pkg = self.source.pkg
                 argument = token.partition("=")[2] or (tokens[index] if index < len(tokens) else "")
-                item = PkgInput(pkg.root / argument, argument, pkg, group, self.source.priority,
-                                origin, "excluded:unsupported")
-                error = _source_error(pkg, origin, "FILES", f"excluded:unsupported -y directory {argument!r}",
-                                      hint='FILES = ["-y vendor"] → put FILES = ["*.v"] in vendor/filelist.py '
-                                           'and select use("vendor") from pkgs={"vendor": {"path": "vendor"}}')
+                item = PkgInput(
+                    pkg.root / argument,
+                    argument,
+                    pkg,
+                    group,
+                    self.source.priority,
+                    origin,
+                    "excluded:unsupported",
+                )
+                error = _source_error(
+                    pkg,
+                    origin,
+                    "FILES",
+                    f"excluded:unsupported -y directory {argument!r}",
+                    hint='FILES = ["-y vendor"] → put FILES = ["*.v"] in vendor/filelist.py '
+                    'and select use("vendor") from pkgs={"vendor": {"path": "vendor"}}',
+                )
                 raise PkgInputError(error, item)
             if token in {"-f", "-F", "-v"}:
                 if index == len(tokens) or tokens[index].startswith(("-", "+")):
@@ -435,9 +554,13 @@ class _PkgCollector:
                 for value in token.removeprefix("+define+").split("+"):
                     self._define(value, origin, group)
             elif token.startswith("+libext+"):
-                self.result.directives["libs"].append(PkgDirective(token, self.source.pkg.name, origin, group))
+                self.result.directives["libs"].append(
+                    PkgDirective(token, self.source.pkg.name, origin, group)
+                )
             elif token.startswith(("-", "+")):
-                raise _source_error(self.source.pkg, origin, "FILES", f"unsupported option {token!r}")
+                raise _source_error(
+                    self.source.pkg, origin, "FILES", f"unsupported option {token!r}"
+                )
             else:
                 self._files(token, base, origin, group)
 
@@ -458,7 +581,9 @@ class _PkgCollector:
             for group, entries in source.groups.items():
                 for raw in entries:
                     if not isinstance(raw, str) or not raw.strip():
-                        raise _source_error(pkg, source.file, "FILES", f"expected a non-empty string, got {raw!r}")
+                        raise _source_error(
+                            pkg, source.file, "FILES", f"expected a non-empty string, got {raw!r}"
+                        )
                     try:
                         tokens = shlex.split(raw)
                     except ValueError as exc:
@@ -471,7 +596,9 @@ class _PkgCollector:
                     try:
                         path = (self.project / value).resolve()
                     except (OSError, RuntimeError) as exc:
-                        raise ConfigError(f"incdirs: cannot resolve {value!r}: {exc}", file=config_file) from exc
+                        raise ConfigError(
+                            f"incdirs: cannot resolve {value!r}: {exc}", file=config_file
+                        ) from exc
                     if path in self.includes:
                         continue
                     self.includes.add(path)

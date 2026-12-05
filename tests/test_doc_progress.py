@@ -263,7 +263,8 @@ def test_export_docs_languages_determinism_and_stale_cleanup(tmp_path: Path):
 def test_progress_no_runs(tmp_path: Path):
     root = tmp_path / "proj"
     _write(
-        root / "solouvm.conf.py", 'CFG = {"project": "empty", "simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb"}\n'
+        root / "solouvm.conf.py",
+        'CFG = {"project": "empty", "simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb"}\n',  # noqa: E501  # fixture config literal
     )
     _write(root / "case.py", 'from solouvm import Case\nCASES = [Case(name="a")]\n')
     config = load_config(root / "solouvm.conf.py")

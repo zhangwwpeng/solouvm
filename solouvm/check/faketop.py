@@ -139,7 +139,9 @@ def extract_tb_packages(root: Path, tb_files: list[str]) -> list[str]:
     return packages
 
 
-def generate_fake_top(root: Path, packages: Sequence[str], *, check_rel: str = CHECK_REL_DIR) -> Path:
+def generate_fake_top(
+    root: Path, packages: Sequence[str], *, check_rel: str = CHECK_REL_DIR
+) -> Path:
     """Write ``.solouvm/check/fake_top.sv`` importing ``uvm_pkg::*`` and ``packages``."""
     check_dir = Path(root) / check_rel
     check_dir.mkdir(parents=True, exist_ok=True)
@@ -179,12 +181,16 @@ def write_tb_filelist(config: Config, files: FileList) -> Path:
         *(default_build.incdirs if default_build else []),
         *files.incdirs.get("tb", []),
     ]:
-        formatted = format_check_path(root, resolved_root, incdir, expand_local=False, base_rel=check_rel)
+        formatted = format_check_path(
+            root, resolved_root, incdir, expand_local=False, base_rel=check_rel
+        )
         raw_lines.append(f"+incdir+{formatted}")
     for lib in files.libs.get("tb", []):
         check_no_newlines(lib, field="files.libs['tb']")
         if lib.startswith(("-v ", "-y ")):
-            formatted = format_check_path(root, resolved_root, lib[3:], expand_local=False, base_rel=check_rel)
+            formatted = format_check_path(
+                root, resolved_root, lib[3:], expand_local=False, base_rel=check_rel
+            )
             raw_lines.append(f"{lib[:3]}{formatted}")
         else:
             raw_lines.append(lib)
@@ -241,7 +247,10 @@ def ensure_check_scripts(root: Path, backend: Backend) -> list[str]:
 
 
 def expand_compile_only_cmd(
-    backend: Backend, config: Config, *, extra_opts: list[str] | None = None,
+    backend: Backend,
+    config: Config,
+    *,
+    extra_opts: list[str] | None = None,
     b_root: str | None = None,
 ) -> tuple[list[str], str]:
     """Expand ``backend.compile_only`` placeholders relative to ``.solouvm/check``."""
@@ -253,12 +262,18 @@ def expand_compile_only_cmd(
         )
     check_rel = check_path(config.active_simulator)
     ctx = build_placeholders(
-        rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
+        rel_build_dir=check_rel,
+        run_dir=check_rel,
+        config=config,
+        backend=backend,
     )
     ctx.update(check_dir=".", fake_top="fake_top.sv", filelist="check.f")
     expanded = _expand_tokens(
-        template, ctx, where=f"backend {backend.name!r} compile_only",
-        b_root=b_root, run_dir=check_rel,
+        template,
+        ctx,
+        where=f"backend {backend.name!r} compile_only",
+        b_root=b_root,
+        run_dir=check_rel,
     )
     for token in expanded:
         check_no_newlines(token, field="compile_only")
@@ -587,17 +602,30 @@ def run_faketop(
     check_rel = check_path(config.active_simulator)
     default_build = config.builds.get("default")
     compile_opts = default_build.compile_opts if default_build else []
-    needs_absolute = has_absolute_template(backend.compile_only) or has_absolute_options(compile_opts)
+    needs_absolute = has_absolute_template(backend.compile_only) or has_absolute_options(
+        compile_opts
+    )
     b_root = None
     if needs_absolute:
-        b_root = str(root.resolve()) if where == "local" else probe_absolute_root(
-            config, provider, where="fake-top check",
+        b_root = (
+            str(root.resolve())
+            if where == "local"
+            else probe_absolute_root(
+                config,
+                provider,
+                where="fake-top check",
+            )
         )
     local_files = package_files(config, files, local=True)
     packages = extract_tb_packages(root, local_files.groups.get("tb", []))
     generate_fake_top(root, packages, check_rel=check_rel)
     group_files = write_filelists(
-        root, None, files, {"default": check_rel}, config=config, write_shared=False,
+        root,
+        None,
+        files,
+        {"default": check_rel},
+        config=config,
+        write_shared=False,
     )
     if isinstance(files, PkgFileList):
         merged = root / check_rel / "filelist.f"
@@ -608,7 +636,10 @@ def run_faketop(
         write_tb_filelist(config, files)
     script_files = ensure_check_scripts(root, backend)
     ctx = build_placeholders(
-        rel_build_dir=check_rel, run_dir=check_rel, config=config, backend=backend,
+        rel_build_dir=check_rel,
+        run_dir=check_rel,
+        config=config,
+        backend=backend,
     )
     if b_root is None and where != "local" and has_external_pkg_root_option(files):
         from solouvm.pipeline import _b_root
@@ -617,14 +648,24 @@ def run_faketop(
             b_root = _b_root(config, provider)
     b_build_dir = posixpath.join(b_root, check_rel) if b_root and where != "local" else None
     extra_opts = package_options(
-        files, build_dir=root.resolve() / check_rel, b_build_dir=b_build_dir,
+        files,
+        build_dir=root.resolve() / check_rel,
+        b_build_dir=b_build_dir,
     )
-    extra_opts.extend(expand_options(
-        compile_opts, ctx, where=f"simulator {backend.name!r}.builds.default.compile_opts",
-        b_root=b_root, run_dir=check_rel,
-    ))
+    extra_opts.extend(
+        expand_options(
+            compile_opts,
+            ctx,
+            where=f"simulator {backend.name!r}.builds.default.compile_opts",
+            b_root=b_root,
+            run_dir=check_rel,
+        )
+    )
     cmd_tokens, primary_bin = expand_compile_only_cmd(
-        backend, config, extra_opts=extra_opts, b_root=b_root,
+        backend,
+        config,
+        extra_opts=extra_opts,
+        b_root=b_root,
     )
 
     push_files = sorted(
@@ -647,7 +688,9 @@ def run_faketop(
         sim_setup=backend.setup,
     )
 
-    diagnostics = parse_simulator_diagnostics(log_text, root=root, backend=backend, check_rel=check_rel)
+    diagnostics = parse_simulator_diagnostics(
+        log_text, root=root, backend=backend, check_rel=check_rel
+    )
     error_count = sum(1 for d in diagnostics if d.severity == "error")
 
     if rc != 0 and error_count == 0:

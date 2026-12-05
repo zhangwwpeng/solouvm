@@ -53,7 +53,9 @@ class FileListSource:
     source: str
     kind: str
     priority: int
-    counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys((*GROUPS, *DIRECTIVE_KINDS), 0))
+    counts: dict[str, int] = field(
+        default_factory=lambda: dict.fromkeys((*GROUPS, *DIRECTIVE_KINDS), 0)
+    )
 
 
 @dataclass(frozen=True)
@@ -157,10 +159,13 @@ def load_filelist_meta(root: Path, *, pkg_model: bool = False) -> LoadedFilelist
     priority = _parse_priority(namespace.get("PRIORITY"), path)
     depends = _parse_depends(namespace.get("DEPENDS"), path)
     metadata = {
-        key: namespace[key] for key in ("PRIORITY", "INCDIRS", "DEFINES", "OPTIONS", "LIB")
+        key: namespace[key]
+        for key in ("PRIORITY", "INCDIRS", "DEFINES", "OPTIONS", "LIB")
         if pkg_model and key in namespace
     }
-    return LoadedFilelist(spec=spec, priority=priority, depends=depends, path=path, pkg_metadata=metadata)
+    return LoadedFilelist(
+        spec=spec, priority=priority, depends=depends, path=path, pkg_metadata=metadata
+    )
 
 
 def load_filelist(root: Path) -> dict | list:

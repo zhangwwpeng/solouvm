@@ -8,7 +8,13 @@ from collections.abc import Collection, Mapping
 from dataclasses import replace
 from types import MappingProxyType
 
-from solouvm.backends.base import REQUIRED_FIELDS, Backend, SimulatorProfile, override_keys, resolve_backend
+from solouvm.backends.base import (
+    REQUIRED_FIELDS,
+    Backend,
+    SimulatorProfile,
+    override_keys,
+    resolve_backend,
+)
 from solouvm.backends.fake import FAKE, fake_sim_source
 from solouvm.backends.questa import QUESTA
 from solouvm.backends.vcs import VCS
@@ -37,13 +43,33 @@ EXTRA_SIM_KEYS: frozenset[str] = frozenset({"cov_merge", "cov_report", "wave_exp
 SIMULATOR_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _REGEX_LIST_FIELDS = ("error_regex", "license_regex")
 _BUILD_FIELDS = frozenset(
-    {"root", "filelist", "filelist_rtl", "filelist_tb", "filelist_top",
-     "top", "build_dir", "simv", "simv_name", "ntb_opts"}
+    {
+        "root",
+        "filelist",
+        "filelist_rtl",
+        "filelist_tb",
+        "filelist_top",
+        "top",
+        "build_dir",
+        "simv",
+        "simv_name",
+        "ntb_opts",
+    }
 )
 _RUN_FIELDS = _BUILD_FIELDS | {"seed", "job_dir", "job_id", "case", "uvm_test"}
 ABS_PATH_FIELDS = frozenset(
-    {"root", "filelist", "filelist_rtl", "filelist_tb", "filelist_top",
-     "build_dir", "simv", "job_dir", "check_dir", "fake_top"}
+    {
+        "root",
+        "filelist",
+        "filelist_rtl",
+        "filelist_tb",
+        "filelist_top",
+        "build_dir",
+        "simv",
+        "job_dir",
+        "check_dir",
+        "fake_top",
+    }
 )
 ABS_REFERENCE = r"abs:[^{}]*"
 TEMPLATE_PLACEHOLDER_RE = re.compile(rf"(?<!\$)\{{({ABS_REFERENCE}|\w+)\}}")
@@ -57,7 +83,8 @@ def invalid_absolute_field(name: str, fields: Collection[str], *, where: str) ->
     available = sorted(ABS_PATH_FIELDS.intersection(fields))
     choices = ", ".join(f"{{abs:{field}}}" for field in available)
     hint = (
-        f"available absolute placeholders: {choices}" if available
+        f"available absolute placeholders: {choices}"
+        if available
         else "this field does not support absolute placeholders"
     )
     return ConfigError(
@@ -132,7 +159,9 @@ def combine_setup(provider_setup: str, sim_setup: str) -> str:
     return " && ".join(part for part in (provider_setup.strip(), sim_setup.strip()) if part)
 
 
-def resolve_sim_profile(entry: Mapping[str, object], *, path: str = "simulators") -> SimulatorProfile:
+def resolve_sim_profile(
+    entry: Mapping[str, object], *, path: str = "simulators"
+) -> SimulatorProfile:
     name = entry.get("name")
     if not isinstance(name, str) or not SIMULATOR_NAME.fullmatch(name):
         raise ConfigError(f"{path}.name: expected a name matching {SIMULATOR_NAME.pattern}")
@@ -158,7 +187,9 @@ def resolve_sim_profile(entry: Mapping[str, object], *, path: str = "simulators"
     for key in overrides:
         if key not in allowed:
             choices = sorted(allowed)
-            raise ConfigError(f"{path}.overrides.{key}: unknown key; valid keys: {', '.join(choices)}")
+            raise ConfigError(
+                f"{path}.overrides.{key}: unknown key; valid keys: {', '.join(choices)}"
+            )
     try:
         backend = resolve_sim_backend(builtin or name, overrides)
     except ConfigError as exc:
@@ -184,5 +215,10 @@ def resolve_sim_profile(entry: Mapping[str, object], *, path: str = "simulators"
                         raise invalid_absolute_field(placeholder, fields, where=where)
                     raise ConfigError(f"{where}: unknown placeholder {{{placeholder}}}")
     return SimulatorProfile(
-        name, builtin, replace(backend, name=name, setup=setup), setup, provider, MappingProxyType(extras)
+        name,
+        builtin,
+        replace(backend, name=name, setup=setup),
+        setup,
+        provider,
+        MappingProxyType(extras),
     )

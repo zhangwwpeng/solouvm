@@ -97,22 +97,22 @@ def _execution_files(config: Config, files: FileList | None, *, dry_run: bool) -
 
 
 _B_ROOT_SCRIPT = (
-    'path=$1; '
+    "path=$1; "
     'case "$path" in '
-    '/*) ;; '
+    "/*) ;; "
     "'~') path=\"$HOME\" ;; "
     "'~/'*) path=\"$HOME/${path#\\~/}\" ;; "
     '*) path="$HOME/$path" ;; '
-    'esac; '
-    'tail=; '
+    "esac; "
+    "tail=; "
     'while [ ! -d "$path" ]; do '
     '[ ! -e "$path" ] && [ ! -L "$path" ] || exit 1; '
     'tail="/${path##*/}$tail"; '
-    'path=${path%/*}; '
-    'path=${path:-/}; '
-    'done; '
+    "path=${path%/*}; "
+    "path=${path:-/}; "
+    "done; "
     'cd "$path" || exit 1; '
-    'root=$(pwd -P) || exit 1; '
+    "root=$(pwd -P) || exit 1; "
     'path="${root%/}$tail"; '
     "printf '%s\\n' \"${path:-/}\""
 )
@@ -180,7 +180,11 @@ def _build_ready(config: Config, provider: Provider, rel_dir: str) -> bool:
 
 
 def _pkg_build_keys(
-    config: Config, provider: Provider, plan: Plan, keys: dict[str, str], b_root: str,
+    config: Config,
+    provider: Provider,
+    plan: Plan,
+    keys: dict[str, str],
+    b_root: str,
 ) -> dict[str, str]:
     transport = provider.transport
     result = {}
@@ -208,8 +212,8 @@ def _refresh_run_options(config: Config, plan: Plan) -> Config:
     after = refreshed.run.opts
     if before != after and plan.parent_run is None:
         for job in plan.jobs:
-            if job.opts[:len(before)] == before:
-                job.opts = [*after, *job.opts[len(before):]]
+            if job.opts[: len(before)] == before:
+                job.opts = [*after, *job.opts[len(before) :]]
     return refreshed
 
 
@@ -446,8 +450,11 @@ def gen(
         probe_backend = backend_for_version_probe(backend, b_root)
         eff_sim_version = sim_version
         if (
-            eff_sim_version is None and probe_backend is backend and backend.family == "fake"
-            and not backend.setup and not eff_provider.setup
+            eff_sim_version is None
+            and probe_backend is backend
+            and backend.family == "fake"
+            and not backend.setup
+            and not eff_provider.setup
         ):
             eff_sim_version = "FAKE-SIM 1.0"
         elif eff_sim_version is None:
@@ -643,8 +650,12 @@ def _check_sync_inputs(config: Config, provider: Provider, files: FileList) -> N
     if not isinstance(files, PkgFileList):
         paths.extend(entry.path for entry in files.entries)
         paths.extend(path for group in files.incdirs.values() for path in group)
-        paths.extend(lib[3:] for group in files.libs.values() for lib in group
-                     if lib.startswith(("-v ", "-y ")))
+        paths.extend(
+            lib[3:]
+            for group in files.libs.values()
+            for lib in group
+            if lib.startswith(("-v ", "-y "))
+        )
     for path in paths:
         if "$" in path or not (root / path).resolve().is_relative_to(root):
             raise ConfigError(
@@ -674,9 +685,7 @@ def _push_generated(
     # is covered by rsync/git transports; no extra copy needed for local/none.
 
 
-def _gen_manifest(
-    root: Path, plan: Plan, config: Config | None = None
-) -> list[str]:
+def _gen_manifest(root: Path, plan: Plan, config: Config | None = None) -> list[str]:
     manifest = [
         ".solouvm/Makefile",
         ".solouvm/gen/bin/fake_sim.sh",
@@ -1174,7 +1183,10 @@ def _run_build_phase(
     live.update(monitor.footer_text())
     stopped_early = False
     with _launcher_process(
-        provider.transport, launch_cmd, live, run_dir(root, plan.run_id),
+        provider.transport,
+        launch_cmd,
+        live,
+        run_dir(root, plan.run_id),
     ) as (proc, drain_launcher):
         rc = 0
         try:
@@ -1509,9 +1521,7 @@ def _live_summary(
             done += 1
             try_num = int(info["try"])  # type: ignore[arg-type]
             judged = (
-                judged_statuses.get((job.job_id, try_num))
-                if judged_statuses is not None
-                else None
+                judged_statuses.get((job.job_id, try_num)) if judged_statuses is not None else None
             )
             if judged is not None:
                 is_pass = judged in PASS_STATUSES
@@ -1630,7 +1640,9 @@ def _launcher_process(
                 with capture.open("wb") as child_output:
                     fd = child_output.fileno()
                     proc = transport.spawn(
-                        argv, cwd=".", stdout=fd,
+                        argv,
+                        cwd=".",
+                        stdout=fd,
                         stderr=fd if ui.stderr_shares_stdout_tty() else None,
                     )
                 with capture.open("rb") as diagnostics:
@@ -1871,9 +1883,15 @@ def _launch_make(
     budget_msg = f"regression budget ({budget_desc}) exceeded; stopping run {plan.run_id}"
     if ui.is_json_mode():
         _clear_json_launch_state(provider.transport, run_path)
-    with ui.live_runner(init_footer) as live, _launcher_process(
-        provider.transport, launch_cmd, live, run_path,
-    ) as (proc, drain_launcher):
+    with (
+        ui.live_runner(init_footer) as live,
+        _launcher_process(
+            provider.transport,
+            launch_cmd,
+            live,
+            run_path,
+        ) as (proc, drain_launcher),
+    ):
         try:
             if build_monitor is not None:
                 build_monitor.announce_cached(live)
@@ -1999,7 +2017,7 @@ def _stop_b_processes(*, config: Config, provider: Provider, run_id: str) -> Non
                 [
                     "sh",
                     "-c",
-                    'h=$(hostname -s 2>/dev/null || hostname); '
+                    "h=$(hostname -s 2>/dev/null || hostname); "
                     'full=$(hostname 2>/dev/null || echo "$h"); '
                     'if [ "$1" = "$h" ] || [ "$1" = "$full" ]; then '
                     'kill -TERM "-$2" 2>/dev/null || true; '
@@ -2141,9 +2159,7 @@ def _run_stage_followup(
             break
         if deadline is not None and time.monotonic() >= deadline:
             assert eff_budget is not None
-            ui.warning(
-                f"regression budget ({eff_budget:g}s) exceeded; stopping run {plan.run_id}"
-            )
+            ui.warning(f"regression budget ({eff_budget:g}s) exceeded; stopping run {plan.run_id}")
             return True
         attempt += 1
         live.update(f"retrying {len(to_retry)} job(s) (try {attempt})")
@@ -2409,7 +2425,8 @@ def run_regression(
                 for mode in mon_modes:
                     key = plan.builds.get(mode)
                     ok_modes[mode] = bool(
-                        key and _build_ready(config, provider, build_path(mode, plan.simulator, key))
+                        key
+                        and _build_ready(config, provider, build_path(mode, plan.simulator, key))
                     )
                 hooks.run_hook(
                     phase="post",
@@ -2765,7 +2782,9 @@ def _build_rerun_from_run(
     base_dir = run_dir(root, actual_base)
     base_plan = read_plan(base_dir / "plan.json")
     if base_plan.legacy:
-        raise ConfigError(f"run {actual_base} is a legacy record; regenerate it with the current configuration")
+        raise ConfigError(
+            f"run {actual_base} is a legacy record; regenerate it with the current configuration"
+        )
     if base_plan.simulator == config.active_simulator:
         check_plan_packages(config, base_plan)
     res_path = base_dir / "results.json"
@@ -2930,7 +2949,7 @@ def _launch_pid_alive(provider: Provider, run_id: str) -> bool:
         [
             "sh",
             "-c",
-            'h=$(hostname -s 2>/dev/null || hostname); '
+            "h=$(hostname -s 2>/dev/null || hostname); "
             'full=$(hostname 2>/dev/null || echo "$h"); '
             '( [ "$1" = "$h" ] || [ "$1" = "$full" ] ) && kill -0 "-$2"',
             "_",
@@ -2968,7 +2987,9 @@ def status_run(
         )
         running_flag = (  # type: ignore[arg-type]
             controller_is_active(run_dir(root, actual_run_id))
-            or active_build or alive or (not done_exists and int(summary["running"]) > 0)
+            or active_build
+            or alive
+            or (not done_exists and int(summary["running"]) > 0)
         )
         return {
             "run_id": actual_run_id,
@@ -3293,17 +3314,32 @@ def clean_project(
                 )
                 remote_removed = False
                 if remote and run_provider.transport.exists(rel):
-                    remote_removed = run_provider.transport.exec(
-                        [
-                            "sh", "-c",
-                            'target=$1; shift; for parent do [ ! -L "$parent" ] || exit 1; done; '
-                            '[ -f "$target" ] && rm -f -- "$target"',
-                            "sh", rel, *(str(parent) for parent in Path(rel).parents if parent != Path(".")),
-                        ],
-                        cwd=".", check=False,
-                    ) == 0
+                    remote_removed = (
+                        run_provider.transport.exec(
+                            [
+                                "sh",
+                                "-c",
+                                "target=$1; shift; for parent do "
+                                '[ ! -L "$parent" ] || exit 1; done; '
+                                '[ -f "$target" ] && rm -f -- "$target"',
+                                "sh",
+                                rel,
+                                *(
+                                    str(parent)
+                                    for parent in Path(rel).parents
+                                    if parent != Path(".")
+                                ),
+                            ],
+                            cwd=".",
+                            check=False,
+                        )
+                        == 0
+                    )
                     if not remote_removed and run_provider.transport.exists(rel):
-                        raise InfraError(f"cannot remove passing attempt artifact {rel!r} on {run_provider.name!r}")
+                        raise InfraError(
+                            f"cannot remove passing attempt artifact {rel!r} "
+                            f"on {run_provider.name!r}"
+                        )
                 if local_removed:
                     path.unlink(missing_ok=True)
                 if local_removed or remote_removed:
@@ -3352,9 +3388,11 @@ def clean_project(
         if not path.is_file():
             return False
         run_plan = read_plan(path)
-        run_provider = get_provider(config, run_plan.provider) if (
-            run_plan.provider and run_plan.provider != provider.name
-        ) else provider
+        run_provider = (
+            get_provider(config, run_plan.provider)
+            if (run_plan.provider and run_plan.provider != provider.name)
+            else provider
+        )
         if type(run_provider.transport) is LocalTransport:
             return False
         return bool(status_run(config=config, provider=run_provider, run_id=run)["active"])
@@ -3376,9 +3414,7 @@ def clean_project(
             *(f".solouvm/build/{b}" for b in removed_builds),
         ]
         for rel in remote_rels:
-            if rel.startswith(".solouvm/build/") and (
-                provider.transport.exists(f"{rel}.lock")
-            ):
+            if rel.startswith(".solouvm/build/") and (provider.transport.exists(f"{rel}.lock")):
                 continue
             if rel.startswith(".solouvm/runs/") and _launch_pid_alive(
                 provider, rel.rsplit("/", 1)[-1]

@@ -43,9 +43,7 @@ _DEFAULT_DRIVE = re.compile(
 )
 
 
-def _preserved_body(
-    path: Path, spec: Tbspec, region: str, old: str, new: str
-) -> str:
+def _preserved_body(path: Path, spec: Tbspec, region: str, old: str, new: str) -> str:
     if region == "drive_item" and path.name.endswith("_drv.sv") and _DEFAULT_DRIVE.fullmatch(old):
         return new
     sample = sample_body(path, region)
@@ -64,7 +62,9 @@ def _preserved_body(
     return old
 
 
-def _resolve_templates_dir(root: Path, templates_dir: Path | None, config: Config | None = None) -> Path | None:
+def _resolve_templates_dir(
+    root: Path, templates_dir: Path | None, config: Config | None = None
+) -> Path | None:
     if templates_dir is not None:
         return templates_dir
     conf_path = root / "solouvm.conf.py"

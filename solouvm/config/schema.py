@@ -471,7 +471,9 @@ class SimulatorSettings:
         commits: dict[str, str] = {}
 
         def expand(
-            value: str | None, field_name: str, pattern: re.Pattern[str] = _PKG_COMMIT,
+            value: str | None,
+            field_name: str,
+            pattern: re.Pattern[str] = _PKG_COMMIT,
         ) -> str | None:
             if value is None:
                 return None
@@ -481,7 +483,9 @@ class SimulatorSettings:
                 if name is None:
                     return match[0]
                 if name not in self.packages:
-                    raise ConfigError(f"{path}.{field_name}: unknown package {name!r} in pkg_commit")
+                    raise ConfigError(
+                        f"{path}.{field_name}: unknown package {name!r} in pkg_commit"
+                    )
                 if name not in commits:
                     commits[name] = lookup(name)
                 return commits[name]
@@ -496,17 +500,22 @@ class SimulatorSettings:
             if (values := getattr(self.checks, name)) is not None
         }
         waivers = [
-            {name: expand(getattr(waiver, name), f"checks.waivers.{name}")
-             for name in ("id", "regex", "reason")}
+            {
+                name: expand(getattr(waiver, name), f"checks.waivers.{name}")
+                for name in ("id", "regex", "reason")
+            }
             for waiver in self.checks.waivers
         ]
         if not commits:
             return {}
         try:
             checks = replace(
-                self.checks, **regexes,
-                waivers=tuple(replace(waiver, **values) for waiver, values in
-                              zip(self.checks.waivers, waivers, strict=True)),
+                self.checks,
+                **regexes,
+                waivers=tuple(
+                    replace(waiver, **values)
+                    for waiver, values in zip(self.checks.waivers, waivers, strict=True)
+                ),
             )
         except ConfigError as exc:
             raise ConfigError(f"{path}.checks: {exc.message}") from None
@@ -543,7 +552,9 @@ class Config:
     packages: dict[str, PackageConfig] = field(default_factory=dict)
     sources: dict[str, str] = field(default_factory=dict)  # 键路径 -> default|conf|local|cli
     provider_override: str | None = None
-    _sim_settings: dict[str, SimulatorSettings] = field(default_factory=dict, repr=False, compare=False)
+    _sim_settings: dict[str, SimulatorSettings] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     pkgs: dict[str, Pkg] | None = None
     implicit_project: bool = False
     _pkg_uses: dict[str, tuple[PackageUse, ...]] = field(default_factory=dict, repr=False)

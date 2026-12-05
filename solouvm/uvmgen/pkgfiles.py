@@ -118,7 +118,7 @@ def merge_pkg_files(generated: str, previous: str) -> str:
         position = next(
             (
                 positions[entry.group(1)]
-                for line in previous[block.end():].splitlines()
+                for line in previous[block.end() :].splitlines()
                 if (entry := _INCLUDE_RE.match(line)) and entry.group(1) in positions
             ),
             len(lines),

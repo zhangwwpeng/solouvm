@@ -38,7 +38,10 @@ def _write(path: Path, text: str) -> Path:
 
 def _setup_project(tmp_path: Path, *, case_py: str | None = None) -> Path:
     root = tmp_path / "proj"
-    _write(root / "solouvm.conf.py", 'CFG = {"project": "demo", "simulators": [{"name": "vcs", "builtin": "vcs"}], "top": "tb"}\n')
+    _write(
+        root / "solouvm.conf.py",
+        'CFG = {"project": "demo", "simulators": [{"name": "vcs", "builtin": "vcs"}], "top": "tb"}\n',  # noqa: E501  # fixture config literal
+    )
     _write(
         root / "case.py",
         case_py

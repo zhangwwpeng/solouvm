@@ -243,9 +243,7 @@ def test_hook_output_safety_in_json_and_quiet_modes(
         ("stage_done", "judge"),
     ]
     hook_pairs = [
-        (e["event"], e["phase"], e["stage"])
-        for e in events
-        if str(e["event"]).startswith("hook_")
+        (e["event"], e["phase"], e["stage"]) for e in events if str(e["event"]).startswith("hook_")
     ]
     assert ("hook_start", "pre", "main") in hook_pairs
     assert ("hook_done", "pre", "main") in hook_pairs

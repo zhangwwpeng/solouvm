@@ -44,15 +44,25 @@ def _entry(item: PkgInput, root: Path) -> dict[str, object]:
     if item.note.startswith("dup-of:"):
         reason = "duplicate"
     return {
-        "group": item.group, "path": _display_path(item, root), "pkg_path": item.pkg_path,
-        "pkg": item.pkg.name, "priority": item.priority, "note": item.note, "reason": reason,
-        "origin": str(item.origin), "outside_root": item.pkg.external,
+        "group": item.group,
+        "path": _display_path(item, root),
+        "pkg_path": item.pkg_path,
+        "pkg": item.pkg.name,
+        "priority": item.priority,
+        "note": item.note,
+        "reason": reason,
+        "origin": str(item.origin),
+        "outside_root": item.pkg.external,
     }
 
 
 def _export(
-    path: Path, root: Path, style: str, entries: list[PkgInput],
-    directives: dict[str, list[PkgDirective]], protected: set[Path],
+    path: Path,
+    root: Path,
+    style: str,
+    entries: list[PkgInput],
+    directives: dict[str, list[PkgDirective]],
+    protected: set[Path],
 ) -> None:
     def render(value: Path) -> str:
         if style == "abs" or not value.is_relative_to(root):
@@ -70,7 +80,9 @@ def _export(
 
     lines = [f"+incdir+{render_incdir(item)}" for item in directives["incdirs"]]
     lines.extend(_quote_token(f"+define+{item.value}") for item in directives["defines"])
-    lines.extend(f"-v {render(item.path.path)}" if item.path else item.value for item in directives["libs"])
+    lines.extend(
+        f"-v {render(item.path.path)}" if item.path else item.value for item in directives["libs"]
+    )
     lines.extend(render(item.path) for item in entries)
     try:
         dest = path.resolve()
@@ -122,35 +134,56 @@ def show_pkg_files(config: Config, args: argparse.Namespace, *, limit: int) -> i
         if args.show_excluded:
             raise _DiagnosticError(exc, root) from exc
         raise
-    sources = [source for source in resolved.sources
-               if (not names or source.pkg.name in names) and (not kinds or source.pkg.kind in kinds)]
+    sources = [
+        source
+        for source in resolved.sources
+        if (not names or source.pkg.name in names) and (not kinds or source.pkg.kind in kinds)
+    ]
     found = {source.pkg.name for source in sources}
     entries = [item for item in resolved.entries if item.pkg.name in found]
-    excluded = [item for item in resolved.excluded if item.pkg.name in found] if args.show_excluded else []
+    excluded = (
+        [item for item in resolved.excluded if item.pkg.name in found] if args.show_excluded else []
+    )
     directives = {
         key: [item for item in values if item.pkg is None or item.pkg in found]
         for key, values in resolved.directives.items()
     }
     counts = Counter(item.pkg.name for item in entries)
-    directive_counts = {key: Counter(item.pkg for item in values) for key, values in directives.items()}
+    directive_counts = {
+        key: Counter(item.pkg for item in values) for key, values in directives.items()
+    }
     summary = []
     for source in sources:
         pkg = source.pkg
         checkout = root / ".solouvm/packages" / pkg.name
         commit = (_git_metadata(checkout, "rev-parse", "HEAD") or None) if pkg.git else None
-        summary.append({
-            "pkg": pkg.name, "kind": pkg.kind, "source": pkg.source,
-            "source_kind": "git" if pkg.git else "dotf" if pkg.dotf else "dir",
-            "ref": pkg.ref, "commit": commit, "priority": source.priority,
-            "priority_source": source.priority_source, "use_index": source.use_index,
-            "files": counts[pkg.name], "status": "ready",
-            **{key: totals[pkg.name] for key, totals in directive_counts.items()},
-        })
+        summary.append(
+            {
+                "pkg": pkg.name,
+                "kind": pkg.kind,
+                "source": pkg.source,
+                "source_kind": "git" if pkg.git else "dotf" if pkg.dotf else "dir",
+                "ref": pkg.ref,
+                "commit": commit,
+                "priority": source.priority,
+                "priority_source": source.priority_source,
+                "use_index": source.use_index,
+                "files": counts[pkg.name],
+                "status": "ready",
+                **{key: totals[pkg.name] for key, totals in directive_counts.items()},
+            }
+        )
     serialized_directives = {
-        key: [{
-            "pkg": item.pkg, "group": item.group, "value": item.value, "origin": str(item.origin),
-            **({"path": _display_path(item.path, root)} if item.path else {}),
-        } for item in values]
+        key: [
+            {
+                "pkg": item.pkg,
+                "group": item.group,
+                "value": item.value,
+                "origin": str(item.origin),
+                **({"path": _display_path(item.path, root)} if item.path else {}),
+            }
+            for item in values
+        ]
         for key, values in directives.items()
     }
     if args.export_f is not None:
@@ -163,17 +196,26 @@ def show_pkg_files(config: Config, args: argparse.Namespace, *, limit: int) -> i
     shown_items, truncated = output.truncate_items(all_items, limit, more="solouvm files --limit 0")
     if ui.is_json_mode():
         shown = [_entry(item, root) for item in shown_items]
-        output.emit_json("files", {
-            "sources": summary, "entries": shown[:len(entries)], "total": len(entries),
-            "excluded": shown[len(entries):], "directives": serialized_directives,
-        }, truncated=truncated)
+        output.emit_json(
+            "files",
+            {
+                "sources": summary,
+                "entries": shown[: len(entries)],
+                "total": len(entries),
+                "excluded": shown[len(entries) :],
+                "directives": serialized_directives,
+            },
+            truncated=truncated,
+        )
         return 0
     enabled_directives = [
-        key for key, flag in (("incdirs", args.incdirs), ("defines", args.defines), ("libs", args.libs))
+        key
+        for key, flag in (("incdirs", args.incdirs), ("defines", args.defines), ("libs", args.libs))
         if flag or (args.verbose and key != "libs")
     ]
     explicit_directives = {
-        key for key, flag in (("incdirs", args.incdirs), ("defines", args.defines), ("libs", args.libs))
+        key
+        for key, flag in (("incdirs", args.incdirs), ("defines", args.defines), ("libs", args.libs))
         if flag
     }
     directives_by_pkg: dict[str, dict[str | None, list[PkgDirective]]] = {
@@ -237,13 +279,17 @@ def show_pkg_files(config: Config, args: argparse.Namespace, *, limit: int) -> i
         if directives_by_pkg[key].get(None)
     }
     if config_directives:
-        _emit_line("  ".join([
-            "PKG  config",
-            "kind=config",
-            f"incdir={directive_counts['incdirs'][None]}",
-            f"define={directive_counts['defines'][None]}",
-            f"lib={directive_counts['libs'][None]}",
-        ]))
+        _emit_line(
+            "  ".join(
+                [
+                    "PKG  config",
+                    "kind=config",
+                    f"incdir={directive_counts['incdirs'][None]}",
+                    f"define={directive_counts['defines'][None]}",
+                    f"lib={directive_counts['libs'][None]}",
+                ]
+            )
+        )
         for key, items in config_directives.items():
             ui.compact_table(
                 ["PKG", key.upper(), "GROUP"],

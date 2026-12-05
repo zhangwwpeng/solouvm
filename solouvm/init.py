@@ -353,7 +353,7 @@ def _update_gitignore(root: Path) -> bool:
 
 
 def _find_target_conflicts(root_path: Path, targets: Iterable[Path]) -> list[str]:
-    """Return sorted relative paths of existing targets, dangling symlinks, or non-directory ancestors."""
+    """Return sorted relative paths of existing targets, dangling symlinks, or non-directory ancestors."""  # noqa: E501  # docstring text; rewrapping would change it
     conflicts: set[str] = set()
     for rel in targets:
         cur = Path()
@@ -416,9 +416,13 @@ def init_project(
 
     for framework in frameworks:
         if framework == "claude":
-            targets[Path(".claude") / "agents" / "solouvm-triage.md"] = _render_claude_triage_agent()
+            targets[Path(".claude") / "agents" / "solouvm-triage.md"] = (
+                _render_claude_triage_agent()
+            )
         else:
-            targets[Path("doc") / "ai" / framework / "solouvm-triage.md"] = _render_generic_triage_agent(framework)
+            targets[Path("doc") / "ai" / framework / "solouvm-triage.md"] = (
+                _render_generic_triage_agent(framework)
+            )
 
     if not bare:
         spec = _sample_spec()

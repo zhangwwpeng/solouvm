@@ -86,8 +86,12 @@ def _fmt_seconds(seconds: float) -> str:
 
 
 def expand_template(
-    template: str, values: dict[str, str], *, where: str,
-    b_root: str | None = None, run_dir: str = ".",
+    template: str,
+    values: dict[str, str],
+    *,
+    where: str,
+    b_root: str | None = None,
+    run_dir: str = ".",
 ) -> str:
     """Expand ``{name}`` placeholders in ``template`` against ``values``."""
 
@@ -106,8 +110,12 @@ def expand_template(
 
 
 def _expand_tokens(
-    template: str, values: dict[str, str], *, where: str,
-    b_root: str | None = None, run_dir: str = ".",
+    template: str,
+    values: dict[str, str],
+    *,
+    where: str,
+    b_root: str | None = None,
+    run_dir: str = ".",
 ) -> list[str]:
     expanded = []
     try:
@@ -129,13 +137,17 @@ def _expand_tokens(
 
 
 def has_absolute_template(template: str | None) -> bool:
-    return bool(template and any(
-        name.startswith("abs:") for name in TEMPLATE_PLACEHOLDER_RE.findall(template)
-    ))
+    return bool(
+        template
+        and any(name.startswith("abs:") for name in TEMPLATE_PLACEHOLDER_RE.findall(template))
+    )
 
 
 def run_uses_absolute_paths(
-    config: Config, backend: Backend, plan: Plan, modes: Iterable[str],
+    config: Config,
+    backend: Backend,
+    plan: Plan,
+    modes: Iterable[str],
 ) -> bool:
     for mode in modes:
         build = config.builds[mode]
@@ -152,19 +164,31 @@ def run_uses_absolute_paths(
             or ("{seed}" not in backend.run and has_absolute_template(backend.seed))
             or has_absolute_template(backend.wave)
             or (build.coverage and has_absolute_template(backend.cov_run))
-            or any(has_absolute_options(opts) for opts in (
-                config.run.opts, build.run_opts, job.opts,
-            ))
+            or any(
+                has_absolute_options(opts)
+                for opts in (
+                    config.run.opts,
+                    build.run_opts,
+                    job.opts,
+                )
+            )
         ):
             return True
     return False
 
 
 def generation_absolute_root(
-    config: Config, backend: Backend, plan: Plan, modes: Iterable[str], provider: Provider,
+    config: Config,
+    backend: Backend,
+    plan: Plan,
+    modes: Iterable[str],
+    provider: Provider,
 ) -> str | None:
     if has_absolute_template(backend.version) or run_uses_absolute_paths(
-        config, backend, plan, modes,
+        config,
+        backend,
+        plan,
+        modes,
     ):
         return probe_absolute_root(config, provider, where="generation")
     return None
@@ -265,8 +289,11 @@ def _render_build_recipe(
         backend=backend,
     )
     cmd_tokens = _expand_tokens(
-        backend.build, ctx, where=f"backend {backend.name!r} build",
-        b_root=b_root, run_dir=rel_build_dir,
+        backend.build,
+        ctx,
+        where=f"backend {backend.name!r} build",
+        b_root=b_root,
+        run_dir=rel_build_dir,
     )
     if build_cfg.coverage and backend.cov_build:
         cmd_tokens.extend(
@@ -274,15 +301,18 @@ def _render_build_recipe(
                 backend.cov_build,
                 ctx,
                 where=f"backend {backend.name!r} cov_build",
-                b_root=b_root, run_dir=rel_build_dir,
+                b_root=b_root,
+                run_dir=rel_build_dir,
             )
         )
     cmd_tokens.extend(pkg_options)
     cmd_tokens.extend(
         expand_options(
-            build_cfg.compile_opts, ctx,
+            build_cfg.compile_opts,
+            ctx,
             where=f"simulator {backend.name!r}.builds.{mode}.compile_opts",
-            b_root=b_root, run_dir=rel_build_dir,
+            b_root=b_root,
+            run_dir=rel_build_dir,
         )
     )
     if not cmd_tokens:
@@ -369,14 +399,22 @@ def _render_job_recipe(
     )
 
     cmd_tokens = _expand_tokens(
-        backend.run, ctx, where=f"backend {backend.name!r} run",
-        b_root=b_root, run_dir=absolute_run_dir,
+        backend.run,
+        ctx,
+        where=f"backend {backend.name!r} run",
+        b_root=b_root,
+        run_dir=absolute_run_dir,
     )
     if "{seed}" not in backend.run and backend.seed:
-        cmd_tokens.extend(_expand_tokens(
-            backend.seed, ctx, where=f"backend {backend.name!r} seed",
-            b_root=b_root, run_dir=absolute_run_dir,
-        ))
+        cmd_tokens.extend(
+            _expand_tokens(
+                backend.seed,
+                ctx,
+                where=f"backend {backend.name!r} seed",
+                b_root=b_root,
+                run_dir=absolute_run_dir,
+            )
+        )
     if job.uvm_test and "{uvm_test}" not in backend.run:
         cmd_tokens.append(f"+UVM_TESTNAME={job.uvm_test}")
     cmd_tokens.append(f"+SOLOUVM_SEED={job.seed}")
@@ -396,8 +434,11 @@ def _render_job_recipe(
     )
     cmd_tokens.extend(
         expand_options(
-            run_opts, ctx, where=f"job {job.job_id!r}.opts (case {job.case!r})",
-            b_root=b_root, run_dir=absolute_run_dir,
+            run_opts,
+            ctx,
+            where=f"job {job.job_id!r}.opts (case {job.case!r})",
+            b_root=b_root,
+            run_dir=absolute_run_dir,
         )
     )
     if build_cfg.coverage and backend.cov_run:
@@ -406,14 +447,18 @@ def _render_job_recipe(
                 backend.cov_run,
                 ctx,
                 where=f"backend {backend.name!r} cov_run",
-                b_root=b_root, run_dir=absolute_run_dir,
+                b_root=b_root,
+                run_dir=absolute_run_dir,
             )
         )
 
     wave_tokens = (
         _expand_tokens(
-            backend.wave, ctx, where=f"backend {backend.name!r} wave",
-            b_root=b_root, run_dir=absolute_run_dir,
+            backend.wave,
+            ctx,
+            where=f"backend {backend.name!r} wave",
+            b_root=b_root,
+            run_dir=absolute_run_dir,
         )
         if backend.wave
         else []
@@ -428,6 +473,7 @@ def _render_job_recipe(
         field=f"job {job.job_id!r} cmd",
         append_args=bool(wave_tokens or default_script_tokens),
     )
+
     def escape_attempt_token(token: str, *, field: str) -> str:
         return make_escape(token, field=field).replace(_ATTEMPT_MARKER, "$(TRY)")
 
@@ -469,9 +515,7 @@ def _render_job_recipe(
     if config.job.post:
         job_args.extend(["--post", make_escape(config.job.post, field="job.post")])
     if config.run.mem_limit:
-        job_args.extend(
-            ["--mem-limit", make_escape(config.run.mem_limit, field="run.mem_limit")]
-        )
+        job_args.extend(["--mem-limit", make_escape(config.run.mem_limit, field="run.mem_limit")])
 
     merged_env = {**config.run.env, **job.env}
     for env_key, env_val in sorted(merged_env.items()):

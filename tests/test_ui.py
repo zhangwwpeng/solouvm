@@ -996,11 +996,13 @@ def test_format_table_right_align_empty_dash_and_wrap_width():
 
 
 def test_format_kv_vertical_empty_and_wrap():
-    rendered = ui.format_kv([
-        ("RUN", "20261130-000000-abcd"),
-        ("SIMULATOR", ""),
-        ("DETAIL", "word " * 25),
-    ])
+    rendered = ui.format_kv(
+        [
+            ("RUN", "20261130-000000-abcd"),
+            ("SIMULATOR", ""),
+            ("DETAIL", "word " * 25),
+        ]
+    )
     lines = rendered.splitlines()
     assert lines[0].startswith("RUN       : 20261130-000000-abcd")
     assert lines[1] == "SIMULATOR : -"
@@ -1011,6 +1013,7 @@ def test_cli_aligned_outputs_and_json_unchanged(tmp_path, monkeypatch, capsys):
     import json
     import subprocess
     from datetime import datetime, timezone
+
     from solouvm.cli import main
     from solouvm.init import init_project
     from solouvm.model import Job, Plan, Result
@@ -1025,26 +1028,28 @@ def test_cli_aligned_outputs_and_json_unchanged(tmp_path, monkeypatch, capsys):
     subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@e.com"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True
+    )
 
     proj = tmp_path / "proj"
     init_project(root=proj, simulator="fake")
     (proj / "solouvm.conf.py").write_text(
-        f'''CFG = {{
+        f"""CFG = {{
     "top": "tb_top",
     "simulators": [{{"name": "fake", "builtin": "fake"}}],
     "pkgs": {{"project": {{"path": "."}}, "vip": {{"git": {str(repo)!r}, "ref": "main"}}}},
     "use": [use("vip"), use("project")],
 }}
-''',
+""",
         encoding="utf-8",
     )
     (proj / "case.py").write_text(
-        'from solouvm import Case\n'
-        'CASES = [\n'
+        "from solouvm import Case\n"
+        "CASES = [\n"
         '    Case(name="smoke", uvm_test="axi_smoke_test", seeds=[1, 4417]),\n'
         '    Case(name="burst", uvm_test="axi_burst_test", tags=["nightly"], seeds=[2]),\n'
-        ']\n',
+        "]\n",
         encoding="utf-8",
     )
 
@@ -1083,10 +1088,20 @@ def test_cli_aligned_outputs_and_json_unchanged(tmp_path, monkeypatch, capsys):
         builds={"default": "b1"},
         jobs=[
             Job(
-                job_id="smoke__1", case="smoke", seed=1, build="default",
-                uvm_test="axi_smoke_test", params={}, opts=[], env={},
-                timeout_s=60.0, hang_s=None, retry=0, expect_fail=False,
-                tags=(), dir=f".solouvm/runs/{run_id}/smoke__1",
+                job_id="smoke__1",
+                case="smoke",
+                seed=1,
+                build="default",
+                uvm_test="axi_smoke_test",
+                params={},
+                opts=[],
+                env={},
+                timeout_s=60.0,
+                hang_s=None,
+                retry=0,
+                expect_fail=False,
+                tags=(),
+                dir=f".solouvm/runs/{run_id}/smoke__1",
             )
         ],
         simulator="fake",
@@ -1096,8 +1111,14 @@ def test_cli_aligned_outputs_and_json_unchanged(tmp_path, monkeypatch, capsys):
     payload = results_to_payload(
         [
             Result(
-                job_id="smoke__1", case="smoke", seed=1, status="pass",
-                judged_status="pass", raw_status="pass", category=None, reason="clean",
+                job_id="smoke__1",
+                case="smoke",
+                seed=1,
+                status="pass",
+                judged_status="pass",
+                raw_status="pass",
+                category=None,
+                reason="clean",
                 attempts=[{"try": 1, "status": "pass", "duration_s": 0.5, "wave": False}],
             )
         ],
@@ -1163,7 +1184,13 @@ def test_cli_aligned_outputs_and_json_unchanged(tmp_path, monkeypatch, capsys):
     preview_json = json.loads(capsys.readouterr().out)
     assert preview_json["data"]["total_jobs"] == 3
     assert set(preview_json["data"]["jobs"][0].keys()) == {
-        "job_id", "case", "alias", "seed", "build", "tags", "stage"
+        "job_id",
+        "case",
+        "alias",
+        "seed",
+        "build",
+        "tags",
+        "stage",
     }
 
     for json_cmd in (

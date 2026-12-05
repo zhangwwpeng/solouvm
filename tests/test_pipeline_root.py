@@ -21,7 +21,9 @@ def test_b_root_ssh_argv_has_no_newlines_and_resolves_path(tmp_path: Path) -> No
         kind = "ssh"
         workdir = "/w/proj"
 
-        def exec_output(self, argv: list[str], *, cwd: str = ".", check: bool = False) -> tuple[int, str]:
+        def exec_output(
+            self, argv: list[str], *, cwd: str = ".", check: bool = False
+        ) -> tuple[int, str]:
             captured.append((list(argv), cwd))
             return 0, "/r/real\n"
 
@@ -49,7 +51,9 @@ class _SubprocessSshTransport:
     def __init__(self, workdir: str) -> None:
         self.workdir = workdir
 
-    def exec_output(self, argv: list[str], *, cwd: str = ".", check: bool = False) -> tuple[int, str]:
+    def exec_output(
+        self, argv: list[str], *, cwd: str = ".", check: bool = False
+    ) -> tuple[int, str]:
         assert all("\n" not in str(part) and "\r" not in str(part) for part in argv)
         proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=check)
         return proc.returncode, proc.stdout
@@ -57,7 +61,9 @@ class _SubprocessSshTransport:
 
 @pytest.mark.parametrize("case", ["abs_symlink", "abs_tail", "tilde", "tilde_tail", "rel_tail"])
 def test_b_root_single_line_script_semantics(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
 ) -> None:
     home = tmp_path / "home dir"
     (home / "work tree").mkdir(parents=True)
@@ -102,7 +108,11 @@ def test_b_root_exec_capture_ignores_stderr_noise(tmp_path: Path) -> None:
         workdir = "/w/proj"
 
         def exec_capture(
-            self, argv: list[str], *, cwd: str = ".", check: bool = False,
+            self,
+            argv: list[str],
+            *,
+            cwd: str = ".",
+            check: bool = False,
         ) -> tuple[int, str, str]:
             calls.append("exec_capture")
             return (
@@ -111,7 +121,9 @@ def test_b_root_exec_capture_ignores_stderr_noise(tmp_path: Path) -> None:
                 "** WARNING: connection is not using a post-quantum key exchange algorithm.\n",
             )
 
-        def exec_output(self, argv: list[str], *, cwd: str = ".", check: bool = False) -> tuple[int, str]:
+        def exec_output(
+            self, argv: list[str], *, cwd: str = ".", check: bool = False
+        ) -> tuple[int, str]:
             calls.append("exec_output")
             raise AssertionError("exec_output should not be used when exec_capture is present")
 
@@ -127,7 +139,11 @@ def test_b_root_stdout_multiline_noise_takes_last_path(tmp_path: Path) -> None:
         workdir = "/w/proj"
 
         def exec_capture(
-            self, argv: list[str], *, cwd: str = ".", check: bool = False,
+            self,
+            argv: list[str],
+            *,
+            cwd: str = ".",
+            check: bool = False,
         ) -> tuple[int, str, str]:
             return 0, "motd banner\n\n/r/real\n\n", ""
 
@@ -143,7 +159,11 @@ def test_b_root_stdout_without_absolute_path_raises(tmp_path: Path, stdout: str)
         workdir = "/w/proj"
 
         def exec_capture(
-            self, argv: list[str], *, cwd: str = ".", check: bool = False,
+            self,
+            argv: list[str],
+            *,
+            cwd: str = ".",
+            check: bool = False,
         ) -> tuple[int, str, str]:
             return 0, stdout, ""
 
@@ -162,7 +182,9 @@ def test_b_root_fallback_exec_output_without_exec_capture(tmp_path: Path) -> Non
         def __init__(self, out: str) -> None:
             self.out = out
 
-        def exec_output(self, argv: list[str], *, cwd: str = ".", check: bool = False) -> tuple[int, str]:
+        def exec_output(
+            self, argv: list[str], *, cwd: str = ".", check: bool = False
+        ) -> tuple[int, str]:
             return 0, self.out
 
     config = SimpleNamespace(root=tmp_path)
@@ -184,7 +206,11 @@ def test_tool_abi_ignores_stderr_noise() -> None:
 
     class CaptureAbiTransport:
         def exec_capture(
-            self, argv: list[str], *, cwd: str = ".", check: bool = False,
+            self,
+            argv: list[str],
+            *,
+            cwd: str = ".",
+            check: bool = False,
         ) -> tuple[int, str, str]:
             assert argv == ["uname", "-sm"]
             return 0, "Linux x86_64\n", "** WARNING: post-quantum\n"
@@ -193,7 +219,9 @@ def test_tool_abi_ignores_stderr_noise() -> None:
     assert _tool_abi(provider, files) == "Linux x86_64"
 
     class FallbackAbiTransport:
-        def exec_output(self, argv: list[str], *, cwd: str = ".", check: bool = False) -> tuple[int, str]:
+        def exec_output(
+            self, argv: list[str], *, cwd: str = ".", check: bool = False
+        ) -> tuple[int, str]:
             assert argv == ["uname", "-sm"]
             return 0, "** WARNING: post-quantum\nLinux x86_64\n"
 

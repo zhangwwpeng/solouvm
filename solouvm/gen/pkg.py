@@ -30,7 +30,10 @@ def input_path(item: PkgInput, root: Path, *, local: bool = False) -> str:
 
 
 def package_files(
-    config: Config, files: FileList | None = None, *, local: bool = False,
+    config: Config,
+    files: FileList | None = None,
+    *,
+    local: bool = False,
 ) -> FileList:
     if config.pkgs is None:
         assert files is not None
@@ -47,8 +50,11 @@ def package_files(
     for item in resolution.entries:
         path = input_path(item, config.root, local=local)
         groups[item.group].append(path)
-        entries.append(FileEntry(path, item.group, item.pkg_path, item.pkg.external,
-                                 item.priority, str(item.origin)))
+        entries.append(
+            FileEntry(
+                path, item.group, item.pkg_path, item.pkg.external, item.priority, str(item.origin)
+            )
+        )
     directives: dict[str, dict[str, list[str]]] = {}
     for kind in ("incdirs", "defines", "libs"):
         values = {group: [] for group in GROUPS}
@@ -63,19 +69,30 @@ def package_files(
             for group in groups_for_directive:
                 values[group].append(value)
         directives[kind] = values
-    return PkgFileList(groups, directives["incdirs"], directives["defines"], entries,
-                       directives["libs"], resolution=resolution, local=local)
+    return PkgFileList(
+        groups,
+        directives["incdirs"],
+        directives["defines"],
+        entries,
+        directives["libs"],
+        resolution=resolution,
+        local=local,
+    )
 
 
 def package_options(
-    files: FileList, *, build_dir: Path | None = None, b_build_dir: str | None = None,
+    files: FileList,
+    *,
+    build_dir: Path | None = None,
+    b_build_dir: str | None = None,
 ) -> list[str]:
     """Return raw option tokens, or expand package paths for an execution directory."""
     if not isinstance(files, PkgFileList) or files.resolution is None:
         return []
     packages = (
         {source.pkg.name: source.pkg for source in files.resolution.sources}
-        if build_dir is not None else {}
+        if build_dir is not None
+        else {}
     )
     options = []
     for item in files.resolution.directives["options"]:
@@ -110,15 +127,19 @@ def has_external_pkg_root_option(files: FileList) -> bool:
 def external_packages(files: FileList) -> list[tuple[str, str]]:
     if not isinstance(files, PkgFileList) or files.resolution is None:
         return []
-    return [(source.pkg.name, str(source.pkg.b_path))
-            for source in files.resolution.sources if source.pkg.external]
+    return [
+        (source.pkg.name, str(source.pkg.b_path))
+        for source in files.resolution.sources
+        if source.pkg.external
+    ]
 
 
 def check_external_packages(files: FileList, provider: Provider) -> None:
     for name, path in external_packages(files):
         rc, _ = provider.transport.exec_output(
-            ["sh", "-c", 'test -d "$1" && test -r "$1" && test -x "$1"',
-             "solouvm", path], cwd="/", check=False,
+            ["sh", "-c", 'test -d "$1" && test -r "$1" && test -x "$1"', "solouvm", path],
+            cwd="/",
+            check=False,
         )
         if rc:
             raise ConfigError(f"pkg {name!r}: B path is unreadable: {path}")

@@ -16,7 +16,11 @@ import pytest
 from solouvm import __version__
 from solouvm.buildkey import compute_build_keys
 from solouvm.check.faketop import run_faketop
-from solouvm.check.incremental import _write_incremental_dotf, plan_rtl_incremental, run_incremental_rtl
+from solouvm.check.incremental import (
+    _write_incremental_dotf,
+    plan_rtl_incremental,
+    run_incremental_rtl,
+)
 from solouvm.check.slang import generate_check_dotf
 from solouvm.cli import main
 from solouvm.config import load_config
@@ -34,10 +38,13 @@ def _write(path: Path, text: str = "// fixture\n") -> None:
 
 
 def _project(root: Path, declarations: str) -> None:
-    _write(root / "solouvm.conf.py", (
-        'CFG = {"top": "tb_top", "simulators": [{"name": "fake", "builtin": "fake"}], '
-        f"{declarations}}}\n"
-    ))
+    _write(
+        root / "solouvm.conf.py",
+        (
+            'CFG = {"top": "tb_top", "simulators": [{"name": "fake", "builtin": "fake"}], '
+            f"{declarations}}}\n"
+        ),
+    )
     _write(root / "case.py", 'from solouvm import Case\nCASES = [Case(name="smoke")]\n')
 
 
@@ -58,35 +65,63 @@ def _run(root: Path, capsys: pytest.CaptureFixture[str], *args: str, code: int =
     return envelope["data" if "data" in envelope else "error"]
 
 
-def test_pkg_diagnostic_order_filters_and_columns(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _project(tmp_path, """"pkgs": {
+def test_pkg_diagnostic_order_filters_and_columns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _project(
+        tmp_path,
+        """"pkgs": {
         "late": {"path": "late", "kind": "sim"},
         "zeta": {"dir": "zeta", "kind": "vip"},
         "alpha": {"path": "alpha", "kind": "rtl"},
         "base": {"path": "base", "kind": "vendor"},
-    }, "use": [use("late", priority=-1), use("zeta"), use("alpha"), use("base")]""")
+    }, "use": [use("late", priority=-1), use("zeta"), use("alpha"), use("base")]""",
+    )
     _pkg(tmp_path, "late", metadata='DEPENDS = ["base"]\n')
     _pkg(tmp_path, "zeta", metadata="PRIORITY = 10\n")
-    _pkg(tmp_path, "alpha", metadata='PRIORITY = 10\nINCDIRS = ["inc"]\nDEFINES = ["FLAG"]\n',
-         files='{"top": ["top.sv"], "rtl": ["-v cells.v", "src.sv"]}')
+    _pkg(
+        tmp_path,
+        "alpha",
+        metadata='PRIORITY = 10\nINCDIRS = ["inc"]\nDEFINES = ["FLAG"]\n',
+        files='{"top": ["top.sv"], "rtl": ["-v cells.v", "src.sv"]}',
+    )
     _pkg(tmp_path, "base")
     for path in ("alpha/inc/defs.svh", "alpha/top.sv", "alpha/cells.v"):
         _write(tmp_path / path)
 
     data = _run(tmp_path, capsys, "files")
     assert data["sources"][1] == {
-        "pkg": "alpha", "kind": "rtl", "source": "alpha", "source_kind": "dir", "ref": None,
-        "commit": None, "priority": 10, "priority_source": "pkg", "use_index": 2,
-        "files": 2, "incdirs": 1, "defines": 1, "libs": 1, "options": 0, "status": "ready",
+        "pkg": "alpha",
+        "kind": "rtl",
+        "source": "alpha",
+        "source_kind": "dir",
+        "ref": None,
+        "commit": None,
+        "priority": 10,
+        "priority_source": "pkg",
+        "use_index": 2,
+        "files": 2,
+        "incdirs": 1,
+        "defines": 1,
+        "libs": 1,
+        "options": 0,
+        "status": "ready",
     }
-    assert [(row["pkg"], row["priority"], row["priority_source"], row["use_index"])
-            for row in data["sources"]] == [
-        ("zeta", 10, "pkg", 1), ("alpha", 10, "pkg", 2),
-        ("base", 100, "default", 3), ("late", -1, "use", 0),
+    assert [
+        (row["pkg"], row["priority"], row["priority_source"], row["use_index"])
+        for row in data["sources"]
+    ] == [
+        ("zeta", 10, "pkg", 1),
+        ("alpha", 10, "pkg", 2),
+        ("base", 100, "default", 3),
+        ("late", -1, "use", 0),
     ]
     assert [(row["pkg"], row["group"], row["pkg_path"]) for row in data["entries"]] == [
-        ("zeta", "rtl", "src.sv"), ("alpha", "rtl", "src.sv"), ("alpha", "top", "top.sv"),
-        ("base", "rtl", "src.sv"), ("late", "rtl", "src.sv"),
+        ("zeta", "rtl", "src.sv"),
+        ("alpha", "rtl", "src.sv"),
+        ("alpha", "top", "top.sv"),
+        ("base", "rtl", "src.sv"),
+        ("late", "rtl", "src.sv"),
     ]
     assert data["entries"][1]["path"] == "../../../../../alpha/src.sv"
     assert data["entries"][1]["priority"] == 10
@@ -95,10 +130,12 @@ def test_pkg_diagnostic_order_filters_and_columns(tmp_path: Path, capsys: pytest
     assert data["directives"]["incdirs"][0]["pkg"] == "alpha"
     assert data["directives"]["defines"][0]["value"] == "FLAG"
     assert data["directives"]["libs"][0]["value"] == "-v cells.v"
-    assert [row["pkg"] for row in _run(tmp_path, capsys, "files", "--kind", "rtl,sim")["sources"]] == [
-        "alpha", "late"
+    assert [
+        row["pkg"] for row in _run(tmp_path, capsys, "files", "--kind", "rtl,sim")["sources"]
+    ] == ["alpha", "late"]
+    assert [row["pkg"] for row in _run(tmp_path, capsys, "files", "--pkg", "alpha")["sources"]] == [
+        "alpha"
     ]
-    assert [row["pkg"] for row in _run(tmp_path, capsys, "files", "--pkg", "alpha")["sources"]] == ["alpha"]
     assert _run(tmp_path, capsys, "files", "--pkg", "missing", code=2)["code"] == "CFG_INVALID"
     assert _run(tmp_path, capsys, "validate")["valid"]
     assert main(["-c", str(tmp_path), "files", "--pkg", "alpha", "--verbose", "--libs"]) == 0
@@ -117,27 +154,44 @@ def test_pkg_diagnostic_order_filters_and_columns(tmp_path: Path, capsys: pytest
 
 
 def test_overrides_replace_use_and_implicit_root_is_opt_in(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _project(tmp_path, """"pkgs": {"first": {"dir": "first"}, "second": {"path": "second"}},
+    _project(
+        tmp_path,
+        """"pkgs": {"first": {"dir": "first"}, "second": {"path": "second"}},
         "use": [use("first")], "default_simulator": "fake",
         "simulators": [
             {"name": "fake", "builtin": "fake"},
             {"name": "other", "builtin": "fake", "use": [use("second", opts=["reserved"])]},
-        ]""")
+        ]""",
+    )
     _pkg(tmp_path, "first")
-    _pkg(tmp_path, "second", metadata='from solouvm import current_simulator\nassert current_simulator() == "other"\n')
-    _write(tmp_path / "filelist.py", 'raise RuntimeError("explicit pkgs replaces implicit project")\n')
+    _pkg(
+        tmp_path,
+        "second",
+        metadata='from solouvm import current_simulator\nassert current_simulator() == "other"\n',
+    )
+    _write(
+        tmp_path / "filelist.py", 'raise RuntimeError("explicit pkgs replaces implicit project")\n'
+    )
     assert [row["pkg"] for row in _run(tmp_path, capsys, "files")["sources"]] == ["first"]
-    assert [row["pkg"] for row in _run(tmp_path, capsys, "files", "--sim", "other")["sources"]] == ["second"]
+    assert [row["pkg"] for row in _run(tmp_path, capsys, "files", "--sim", "other")["sources"]] == [
+        "second"
+    ]
     _project(tmp_path, '"use": [use("project")]')
     _write(tmp_path / "filelist.py", 'FILES = ["src.sv"]\n')
     _write(tmp_path / "src.sv")
     assert _run(tmp_path, capsys, "files")["entries"][0]["pkg"] == "project"
 
 
-def test_nested_ownership_exclusions_and_glob_order(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _project(tmp_path, '"pkgs": {"parent": {"path": "."}, "child": {"path": "child"}}, "use": [use("parent")]')
+def test_nested_ownership_exclusions_and_glob_order(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _project(
+        tmp_path,
+        '"pkgs": {"parent": {"path": "."}, "child": {"path": "child"}}, "use": [use("parent")]',
+    )
     _pkg(tmp_path, "child")
     for file in ("z.sv", "a/nested.sv", "a.sv", ".solouvm/generated/old.sv"):
         _write(tmp_path / file)
@@ -162,14 +216,19 @@ def test_nested_ownership_exclusions_and_glob_order(tmp_path: Path, capsys: pyte
 
 @pytest.mark.parametrize("style", ["abs", "root", "dotslash"])
 def test_recursive_dotf_and_export_styles(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], style: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    style: str,
 ) -> None:
     root = tmp_path / "project"
     ext = tmp_path / "shared"
-    _project(root, f""""pkgs": {{
+    _project(
+        root,
+        f""""pkgs": {{
         "external": {{"path": {str(ext)!r}, "b_path": "/farm/ip", "kind": "vip"}},
         "nested": {{"dotf": "lists/start.f", "depends": ["external"], "priority": 5}},
-    }}, "use": [use("nested"), use("external")]""")
+    }}, "use": [use("nested"), use("external")]""",
+    )
     _pkg(tmp_path, "shared")
     for path, text in {
         "lists/start.f": "-F sub/local.f\n-v cells.v\n",
@@ -194,7 +253,10 @@ def test_recursive_dotf_and_export_styles(
         f"+incdir+{prefix}lists/inc\n+define+SIM=1\n-v {prefix}lists/cells.v\n"
         f"{ext.resolve()}/src.sv\n{prefix}lists/sub/sub.sv\n{prefix}lists/base.sv\n"
     )
-    assert _run(root, capsys, "files", "--export-f", str(root / "lists/sub/path.f"), code=2)["code"] == "CFG_INVALID"
+    assert (
+        _run(root, capsys, "files", "--export-f", str(root / "lists/sub/path.f"), code=2)["code"]
+        == "CFG_INVALID"
+    )
     assert not (root / ".solouvm").exists()
 
 
@@ -205,7 +267,11 @@ def test_local_pkg_merge_normalizes_source_aliases(tmp_path: Path) -> None:
     _pkg(tmp_path, original.name)
     _pkg(tmp_path, override.name)
     base = {"git_pkg": "example/vip", "external": {"dir": str(original), "b_path": "/farm/ip"}}
-    local = {"git_pkg": {"ref": "local-ref"}, "external": {"path": str(override)}, "new": "example/new"}
+    local = {
+        "git_pkg": {"ref": "local-ref"},
+        "external": {"path": str(override)},
+        "new": "example/new",
+    }
     _project(root, f'"pkgs": {base!r}, "use": [use("git_pkg"), use("external"), use("new")]')
     _write(root / "solouvm.local.py", f'LOCAL = {{"pkgs": {local!r}}}\n')
     config = load_config(root, materialize=False).for_simulator("fake")
@@ -238,10 +304,16 @@ def test_config_rejects_invalid_use(tmp_path: Path, selections: str, message: st
     [("", "not in the effective use list"), ('DEPENDS = ["one"]\n', "cycle: one -> two -> one")],
 )
 def test_dependency_errors_shared_by_files_and_validate(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], right: str, message: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    right: str,
+    message: str,
 ) -> None:
     deps = '"two"' if right else '"unknown"'
-    _project(tmp_path, '"pkgs": {"one": {"path": "one"}, "two": {"path": "two"}}, "use": [use("one"), use("two")]')
+    _project(
+        tmp_path,
+        '"pkgs": {"one": {"path": "one"}, "two": {"path": "two"}}, "use": [use("one"), use("two")]',
+    )
     _pkg(tmp_path, "one", metadata=f"DEPENDS = [{deps}]\n")
     _pkg(tmp_path, "two", metadata=right)
     with pytest.raises(ConfigError) as load_error:
@@ -255,9 +327,20 @@ def test_dependency_errors_shared_by_files_and_validate(
     assert files["file"].endswith("one/filelist.py")
 
 
-@pytest.mark.parametrize("raw", ["/tmp/external.sv", "$IP_ROOT/x.sv", "${IP_ROOT}/x.sv", "~/x.sv",
-                                 "../outside.sv", "link.sv", "-f /tmp/external.f", "-v $VIP/cells.v",
-                                 "-y vendor"])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "/tmp/external.sv",
+        "$IP_ROOT/x.sv",
+        "${IP_ROOT}/x.sv",
+        "~/x.sv",
+        "../outside.sv",
+        "link.sv",
+        "-f /tmp/external.f",
+        "-v $VIP/cells.v",
+        "-y vendor",
+    ],
+)
 def test_strict_pkg_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str], raw: str) -> None:
     _project(tmp_path, '"pkgs": {"one": {"path": "one"}}, "use": [use("one")]')
     _pkg(tmp_path, "one", files=repr([raw]))
@@ -272,8 +355,13 @@ def test_strict_pkg_paths(tmp_path: Path, capsys: pytest.CaptureFixture[str], ra
         assert error["excluded"][0]["reason"] == "unsupported"
 
 
-def test_physical_duplicates_and_case_conflicts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _project(tmp_path, '"pkgs": {"one": {"path": "one"}, "two": {"path": "two"}}, "use": [use("one"), use("two")]')
+def test_physical_duplicates_and_case_conflicts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _project(
+        tmp_path,
+        '"pkgs": {"one": {"path": "one"}, "two": {"path": "two"}}, "use": [use("one"), use("two")]',
+    )
     _pkg(tmp_path, "one")
     _write(tmp_path / "two/filelist.py", 'FILES = ["alias.sv"]\n')
     os.link(tmp_path / "one/src.sv", tmp_path / "two/alias.sv")
@@ -286,9 +374,13 @@ def test_physical_duplicates_and_case_conflicts(tmp_path: Path, capsys: pytest.C
     assert "case-insensitive path collision" in error["message"]
 
 
-@pytest.mark.parametrize(("b_path", "error"), [(None, "required"), ("/$IP", "literal"), ("/farm/ip", "unreadable")])
+@pytest.mark.parametrize(
+    ("b_path", "error"), [(None, "required"), ("/$IP", "literal"), ("/farm/ip", "unreadable")]
+)
 def test_external_path_checks_at_load(
-    tmp_path: Path, b_path: str | None, error: str,
+    tmp_path: Path,
+    b_path: str | None,
+    error: str,
 ) -> None:
     root = tmp_path / "project"
     pkg = {"path": str(tmp_path / "missing")}
@@ -319,8 +411,15 @@ def test_invalid_package_declarations(tmp_path: Path, packages: str, message: st
 
 
 def test_option_and_define_conflicts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _project(tmp_path, '"pkgs": {"one": {"path": "one"}, "two": {"path": "two"}}, "use": [use("one"), use("two")]')
-    _pkg(tmp_path, "one", metadata='DEFINES = ["FLAG=1"]\nOPTIONS = ["-timescale 1ns/1ps", "-ntb_opts uvm-1.2"]\n')
+    _project(
+        tmp_path,
+        '"pkgs": {"one": {"path": "one"}, "two": {"path": "two"}}, "use": [use("one"), use("two")]',
+    )
+    _pkg(
+        tmp_path,
+        "one",
+        metadata='DEFINES = ["FLAG=1"]\nOPTIONS = ["-timescale 1ns/1ps", "-ntb_opts uvm-1.2"]\n',
+    )
     _pkg(tmp_path, "two", metadata='DEFINES = ["FLAG=2"]\nOPTIONS = ["-timescale", "10ns/1ns"]\n')
     assert "macro 'FLAG' conflicts" in _run(tmp_path, capsys, "files", code=2)["message"]
     _write(tmp_path / "solouvm.local.py", 'LOCAL = {"defines": ["FLAG=3"]}\n')
@@ -330,13 +429,21 @@ def test_option_and_define_conflicts(tmp_path: Path, capsys: pytest.CaptureFixtu
     _pkg(tmp_path, "two", metadata='OPTIONS = ["-timescale=1ns/1ps", "-other"]\n')
     directives = _run(tmp_path, capsys, "files")["directives"]
     assert [item["value"] for item in directives["defines"]] == ["FLAG=3"]
-    assert [item["value"] for item in directives["options"]] == ["-timescale 1ns/1ps", "-ntb_opts uvm-1.2", "-other"]
+    assert [item["value"] for item in directives["options"]] == [
+        "-timescale 1ns/1ps",
+        "-ntb_opts uvm-1.2",
+        "-other",
+    ]
 
 
 def test_git_checkout_view_and_missing_checkout(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _project(tmp_path, '"pkgs": {"vip": {"git": "example/vip", "ref": "stable"}}, "use": [use("vip")]')
+    _project(
+        tmp_path, '"pkgs": {"vip": {"git": "example/vip", "ref": "stable"}}, "use": [use("vip")]'
+    )
     assert _run(tmp_path, capsys, "files", code=2)["code"] == "FILES_MISSING"
     assert not (tmp_path / ".solouvm").exists()
     _pkg(tmp_path, ".solouvm/packages/vip")
@@ -349,16 +456,24 @@ def test_git_checkout_view_and_missing_checkout(
     monkeypatch.setattr("solouvm.pkg_view._git_metadata", git_metadata)
     source = _run(tmp_path, capsys, "files")["sources"][0]
     assert (source["source_kind"], source["source"], source["ref"], source["commit"]) == (
-        "git", "example/vip", "stable", "a" * 40,
+        "git",
+        "example/vip",
+        "stable",
+        "a" * 40,
     )
 
 
 def _compile_key(root: Path) -> str:
     config = load_config(root)
     return compute_build_keys(
-        config=config, files=package_files(config), backend=config.profile.backend,
-        modes=["default"], run_id="test", save_cache=False,
-        sim_version="FAKE-SIM 1.0", tool_abi="test-abi",
+        config=config,
+        files=package_files(config),
+        backend=config.profile.backend,
+        modes=["default"],
+        run_id="test",
+        save_cache=False,
+        sim_version="FAKE-SIM 1.0",
+        tool_abi="test-abi",
     ).keys["default"]
 
 
@@ -373,18 +488,24 @@ def _generate(root: Path, run_id: str):
 def _pkg_root_project(tmp_path: Path) -> Path:
     root = tmp_path / "project"
     mirror = tmp_path / "external mirror"
-    _project(root, f'''"pkgs": {{
+    _project(
+        root,
+        f""""pkgs": {{
         "local": {{"path": "local pkg"}},
         "external": {{"path": {str(mirror)!r}, "b_path": "/farm/shared pkg",
                       "files": ["ext.sv"], "options": ["-ntb_incdir", "{{pkg_root}}/include"]}},
-    }}, "use": [use("local"), use("external")]''')
+    }}, "use": [use("local"), use("external")]""",
+    )
     _write(root / "local pkg/src.sv")
-    _write(root / "local pkg/filelist.py", '''
+    _write(
+        root / "local pkg/filelist.py",
+        """
 OPTIONS = ["-CFLAGS", "-I{pkg_root}/src", "{pkg_root}/dpi/x.cc", "+OTHER={other}",
            "+SHELL=${pkg_root}", "+BRACES={{pkg_root}}"]
 def files():
     return ["src.sv"]
-''')
+""",
+    )
     _write(mirror / "ext.sv")
     return root
 
@@ -395,18 +516,32 @@ def test_pkg_root_options_in_build_recipe_and_key(tmp_path: Path) -> None:
     files = package_files(config)
     raw = package_options(files)
     assert raw == [
-        "-CFLAGS", "-I{pkg_root}/src", "{pkg_root}/dpi/x.cc", "+OTHER={other}",
-        "+SHELL=${pkg_root}", "+BRACES={{pkg_root}}", "-ntb_incdir", "{pkg_root}/include",
+        "-CFLAGS",
+        "-I{pkg_root}/src",
+        "{pkg_root}/dpi/x.cc",
+        "+OTHER={other}",
+        "+SHELL=${pkg_root}",
+        "+BRACES={{pkg_root}}",
+        "-ntb_incdir",
+        "{pkg_root}/include",
     ]
 
     build_dir = root / build_path("default", "fake", key)
     run_mk = (root / ".solouvm/runs/first/run.mk").read_text()
-    command = next(line.strip() for line in run_mk.splitlines()
-                   if line.lstrip().startswith("-- ") and "-CFLAGS" in line)
-    assert shlex.split(command.replace("$$", "$"))[-len(raw):] == [
-        "-CFLAGS", "-I../../../../../local pkg/src", "../../../../../local pkg/dpi/x.cc",
-        "+OTHER={other}", "+SHELL=${pkg_root}", "+BRACES={{pkg_root}}",
-        "-ntb_incdir", f"{os.path.relpath('/farm/shared pkg', build_dir.resolve())}/include",
+    command = next(
+        line.strip()
+        for line in run_mk.splitlines()
+        if line.lstrip().startswith("-- ") and "-CFLAGS" in line
+    )
+    assert shlex.split(command.replace("$$", "$"))[-len(raw) :] == [
+        "-CFLAGS",
+        "-I../../../../../local pkg/src",
+        "../../../../../local pkg/dpi/x.cc",
+        "+OTHER={other}",
+        "+SHELL=${pkg_root}",
+        "+BRACES={{pkg_root}}",
+        "-ntb_incdir",
+        f"{os.path.relpath('/farm/shared pkg', build_dir.resolve())}/include",
     ]
     assert _generate(root, "second")[2] == key
     semantic_key = _compile_key(root)
@@ -415,17 +550,24 @@ def test_pkg_root_options_in_build_recipe_and_key(tmp_path: Path) -> None:
     assert _compile_key(moved) == semantic_key
 
 
-@pytest.mark.parametrize(("layer", "where", "b_root", "external"), [
-    ("faketop", "local", "", "../../../../external mirror"),
-    ("incremental", "local", "", "../../../../external mirror"),
-    ("faketop", "remote", "/farm/project", "../../../../shared pkg"),
-    ("incremental", "remote", "/farm/project", "../../../../shared pkg"),
-    ("faketop", "remote", "", "/farm/shared pkg"),
-    ("incremental", "remote", "", "/farm/shared pkg"),
-])
+@pytest.mark.parametrize(
+    ("layer", "where", "b_root", "external"),
+    [
+        ("faketop", "local", "", "../../../../external mirror"),
+        ("incremental", "local", "", "../../../../external mirror"),
+        ("faketop", "remote", "/farm/project", "../../../../shared pkg"),
+        ("incremental", "remote", "/farm/project", "../../../../shared pkg"),
+        ("faketop", "remote", "", "/farm/shared pkg"),
+        ("incremental", "remote", "", "/farm/shared pkg"),
+    ],
+)
 def test_pkg_root_options_in_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    layer: str, where: str, b_root: str, external: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    layer: str,
+    where: str,
+    b_root: str,
+    external: str,
 ) -> None:
     root = _pkg_root_project(tmp_path)
     config = load_config(root)
@@ -462,18 +604,27 @@ def test_pkg_root_options_in_check(
             _write(root / ".solouvm/check/fake/fast_state.json", "{}")
 
     result = run_check(
-        config=config, files=package_files(config), backend=backend, provider=provider, where=where,
+        config=config,
+        files=package_files(config),
+        backend=backend,
+        provider=provider,
+        where=where,
     )
     assert result.ok and not result.skipped
     if layer == "incremental" and where == "remote" and not b_root:
         assert result.full_fallback
         assert not (root / ".solouvm/check/fake/fast_state.json").exists()
-    command, = commands
+    (command,) = commands
     offset = command.index("-CFLAGS")
-    assert command[offset:offset + 8] == [
-        "-CFLAGS", "-I../../../local pkg/src", "../../../local pkg/dpi/x.cc",
-        "+OTHER={other}", "+SHELL=${pkg_root}", "+BRACES={{pkg_root}}",
-        "-ntb_incdir", f"{external}/include",
+    assert command[offset : offset + 8] == [
+        "-CFLAGS",
+        "-I../../../local pkg/src",
+        "../../../local pkg/dpi/x.cc",
+        "+OTHER={other}",
+        "+SHELL=${pkg_root}",
+        "+BRACES={{pkg_root}}",
+        "-ntb_incdir",
+        f"{external}/include",
     ]
 
 
@@ -481,15 +632,22 @@ def test_pkg_compile_key_uses_effective_order_and_content(tmp_path: Path) -> Non
     root = tmp_path / "checkout"
     external = tmp_path / "mirror"
     _pkg(tmp_path, "mirror", metadata='DEFINES = ["EXT=1"]\n')
-    _pkg(root, "first", metadata='INCDIRS = ["inc"]\nDEFINES = ["FLAG=1"]\n',
-         files='["-v cells.v", "src.sv"]')
+    _pkg(
+        root,
+        "first",
+        metadata='INCDIRS = ["inc"]\nDEFINES = ["FLAG=1"]\n',
+        files='["-v cells.v", "src.sv"]',
+    )
     _write(root / "first/cells.v")
     _write(root / "first/inc/nested/header.txt", "A")
     _write(root / "first/inc/.git/ignored", "A")
 
     def declare(path: Path, use: str, b_path: str = "/farm/ip") -> None:
-        _project(path, f'"pkgs": {{"first": {{"path": "first"}}, '
-                 f'"external": {{"path": {str(external)!r}, "b_path": {b_path!r}}}}}, "use": {use}')
+        _project(
+            path,
+            f'"pkgs": {{"first": {{"path": "first"}}, '
+            f'"external": {{"path": {str(external)!r}, "b_path": {b_path!r}}}}}, "use": {use}',
+        )
 
     original_use = '[use("first", priority=1), use("external", priority=2)]'
     declare(root, original_use)
@@ -515,8 +673,12 @@ def test_pkg_compile_key_uses_effective_order_and_content(tmp_path: Path) -> Non
     _write(root / "first/cells.v", "// changed library source")
     assert _compile_key(root) != baseline
     _write(root / "first/cells.v")
-    _pkg(root, "first", metadata='INCDIRS = ["inc"]\nDEFINES = ["FLAG=2"]\n',
-         files='["-v cells.v", "src.sv"]')
+    _pkg(
+        root,
+        "first",
+        metadata='INCDIRS = ["inc"]\nDEFINES = ["FLAG=2"]\n',
+        files='["-v cells.v", "src.sv"]',
+    )
     assert _compile_key(root) != baseline
 
 
@@ -526,19 +688,30 @@ def test_pkg_generation_and_check_paths(tmp_path: Path) -> None:
     _pkg(tmp_path, "mirror", metadata='INCDIRS = ["include"]\n', files='["-v cells.v", "src.sv"]')
     _write(mirror / "include/header.svh")
     _write(mirror / "cells.v")
-    _project(root, f""""pkgs": {{
+    _project(
+        root,
+        f""""pkgs": {{
         "grouped": {{"path": "grouped"}},
         "nested": {{"dotf": "lists/start.f", "depends": ["grouped"]}},
         "external": {{"path": {str(mirror)!r}, "b_path": "/farm/ip"}},
         "managed": {{"git": "example/vip"}},
-    }}, "use": [use("grouped"), use("nested"), use("external"), use("managed")]""")
-    _pkg(root, "grouped", metadata='OPTIONS = ["-timescale 1ns/1ps", "-example"]\n',
-         files='{"top": ["top.sv"], "rtl": ["src.sv"], "tb": ["tb.sv"]}')
+    }}, "use": [use("grouped"), use("nested"), use("external"), use("managed")]""",
+    )
+    _pkg(
+        root,
+        "grouped",
+        metadata='OPTIONS = ["-timescale 1ns/1ps", "-example"]\n',
+        files='{"top": ["top.sv"], "rtl": ["src.sv"], "tb": ["tb.sv"]}',
+    )
     _pkg(root, ".solouvm/packages/managed")
     for rel, text in {
-        "grouped/top.sv": "", "grouped/tb.sv": "", "lists/start.f": "-F sub/local.f\n",
-        "lists/sub/local.f": "local.sv\n-f nested.f\n", "lists/sub/nested.f": "base.sv\n",
-        "lists/sub/local.sv": "", "lists/base.sv": "",
+        "grouped/top.sv": "",
+        "grouped/tb.sv": "",
+        "lists/start.f": "-F sub/local.f\n",
+        "lists/sub/local.f": "local.sv\n-f nested.f\n",
+        "lists/sub/nested.f": "base.sv\n",
+        "lists/sub/local.sv": "",
+        "lists/base.sv": "",
     }.items():
         _write(root / rel, text)
 
@@ -546,9 +719,13 @@ def test_pkg_generation_and_check_paths(tmp_path: Path) -> None:
     build = root / build_path("default", "fake", key)
     assert (build / "filelist.f").read_text().splitlines() == [
         "+incdir+/farm/ip/include",
-        "../../../../../grouped/src.sv", "../../../../../grouped/tb.sv", "../../../../../grouped/top.sv",
-        "../../../../../lists/sub/local.sv", "../../../../../lists/base.sv",
-        "-v /farm/ip/cells.v", "/farm/ip/src.sv",
+        "../../../../../grouped/src.sv",
+        "../../../../../grouped/tb.sv",
+        "../../../../../grouped/top.sv",
+        "../../../../../lists/sub/local.sv",
+        "../../../../../lists/base.sv",
+        "-v /farm/ip/cells.v",
+        "/farm/ip/src.sv",
         "../../../../packages/managed/src.sv",
     ]
     assert ".solouvm/packages/managed/src.sv" in manifest
@@ -560,7 +737,10 @@ def test_pkg_generation_and_check_paths(tmp_path: Path) -> None:
         check_external_packages(files, provider)
     for local, external in ((True, str(mirror)), (False, "/farm/ip")):
         dotf, count = generate_check_dotf(
-            config=config, files=files, provider=provider, expand_local=local,
+            config=config,
+            files=files,
+            provider=provider,
+            expand_local=local,
         )
         text = dotf.read_text()
         assert count == 8
@@ -568,8 +748,10 @@ def test_pkg_generation_and_check_paths(tmp_path: Path) -> None:
         assert f"{external}/src.sv" in text
         assert text.index("grouped/top.sv") < text.index("lists/sub/local.sv")
         rtl = _write_incremental_dotf(
-            config=config, files=package_files(config, files, local=local),
-            files_to_compile=[str(mirror / "src.sv")], expand_local=local,
+            config=config,
+            files=package_files(config, files, local=local),
+            files_to_compile=[str(mirror / "src.sv")],
+            expand_local=local,
         ).read_text()
         assert f"{external}/src.sv" in rtl and f"-v {external}/cells.v" in rtl
         assert "grouped/src.sv" not in rtl
@@ -584,11 +766,17 @@ def test_pkg_flat_filelist_runs_faketop(tmp_path: Path, entry: str) -> None:
     backend = config.profile.backend
     provider = get_provider(config)
     result = run_faketop(
-        config=config, files=files, backend=backend, provider=provider, where="local",
+        config=config,
+        files=files,
+        backend=backend,
+        provider=provider,
+        where="local",
     )
     assert result.ok and not result.skipped
     assert "first/src.sv" in (tmp_path / ".solouvm/check/fake/filelist.tb.f").read_text()
-    assert plan_rtl_incremental(config, files, backend, provider).files_to_compile == ["first/src.sv"]
+    assert plan_rtl_incremental(config, files, backend, provider).files_to_compile == [
+        "first/src.sv"
+    ]
 
 
 def test_pkg_cache_preserves_artifacts_from_another_b_root(tmp_path: Path) -> None:
@@ -601,7 +789,10 @@ def test_pkg_cache_preserves_artifacts_from_another_b_root(tmp_path: Path) -> No
     def make(root: Path, run_id: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["make", "-f", f".solouvm/runs/{run_id}/run.mk", "build"],
-            cwd=root, capture_output=True, text=True, check=False,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
         )
 
     initial = make(left, "initial")
@@ -637,7 +828,8 @@ def test_pkg_cache_preserves_artifacts_from_another_b_root(tmp_path: Path) -> No
 
 
 def test_implicit_and_explicit_project_have_equal_semantic_keys(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     root = tmp_path / "project"
     _project(root, "")
@@ -648,7 +840,9 @@ def test_implicit_and_explicit_project_have_equal_semantic_keys(
     assert explicit_key == implicit_key
 
 
-def test_smoke_project_files_validate_and_gen(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_smoke_project_files_validate_and_gen(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     smoke = Path(__file__).resolve().parents[1] / "smoke_test"
     root = tmp_path / "smoke"
     shutil.copytree(smoke, root, ignore=shutil.ignore_patterns(".solouvm", "__pycache__"))
@@ -662,7 +856,9 @@ def test_smoke_project_files_validate_and_gen(tmp_path: Path, capsys: pytest.Cap
         assert (root / directory / "filelist.f").is_file()
         readme = f"{directory}/filelist.f.README"
         assert readme in generated["manifest"]
-        assert (root / readme).read_text() == f"filelist*.f are generated by solouvm {__version__}. Do not edit.\n"
+        assert (
+            root / readme
+        ).read_text() == f"filelist*.f are generated by solouvm {__version__}. Do not edit.\n"
 
 
 def test_pkg_cli_execution_and_judge(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -670,8 +866,11 @@ def test_pkg_cli_execution_and_judge(tmp_path: Path, capsys: pytest.CaptureFixtu
     slang = tmp_path / "slang"
     _write(slang, "#!/bin/sh\nprintf '[]\\n'\n")
     slang.chmod(0o755)
-    _project(root, f'''"pkgs": {{"rtl": {{"path": "rtl"}}}}, "use": [use("rtl")],
-        "check": {{"slang": {str(slang)!r}}}''')
+    _project(
+        root,
+        f""""pkgs": {{"rtl": {{"path": "rtl"}}}}, "use": [use("rtl")],
+        "check": {{"slang": {str(slang)!r}}}""",
+    )
     _write(root / "rtl/filelist.py", 'def files():\n    return ["src.sv"]\n')
     _write(root / "rtl/src.sv", "module tb_top; endmodule\n")
     _write(root / "filelist.py", 'raise RuntimeError("legacy filelist was loaded")\n')
@@ -698,7 +897,8 @@ def test_pkg_cli_execution_and_judge(tmp_path: Path, capsys: pytest.CaptureFixtu
 
 
 def test_pkg_doctor_reports_b_path_and_strict_a_errors(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     root = tmp_path / "project"
     readable = tmp_path / "B pkg's directory"
@@ -734,7 +934,9 @@ def test_pkg_doctor_reports_b_path_and_strict_a_errors(
     assert error["code"] == "CFG_INVALID" and "unreadable on A" in error["message"]
 
 
-def test_pkg_cli_rejects_library_request(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_pkg_cli_rejects_library_request(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     _project(tmp_path, '"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl", lib=True)]')
     _pkg(tmp_path, "rtl")
     error = _run(tmp_path, capsys, "gen", code=2)
@@ -743,13 +945,20 @@ def test_pkg_cli_rejects_library_request(tmp_path: Path, capsys: pytest.CaptureF
 
 @pytest.mark.parametrize("origin", ["global", "mode", "pkg"])
 def test_pkg_root_incdir_ignores_generated_files(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], origin: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    origin: str,
 ) -> None:
-    extra = {"global": ', "incdirs": ["."]',
-             "mode": ', "builds": {"default": {"incdirs": ["."]}}', "pkg": ""}[origin]
+    extra = {
+        "global": ', "incdirs": ["."]',
+        "mode": ', "builds": {"default": {"incdirs": ["."]}}',
+        "pkg": "",
+    }[origin]
     _project(tmp_path, f'"pkgs": {{"project": {{"path": "."}}}}, "use": [use("project")]{extra}')
-    _write(tmp_path / "filelist.py",
-           ('INCDIRS = ["."]\n' if origin == "pkg" else "") + 'FILES = ["src.sv"]\n')
+    _write(
+        tmp_path / "filelist.py",
+        ('INCDIRS = ["."]\n' if origin == "pkg" else "") + 'FILES = ["src.sv"]\n',
+    )
     _write(tmp_path / "src.sv")
     first = _run(tmp_path, capsys, "gen")["builds"]
     for directory in (".solouvm", ".git", ".svn", "__pycache__"):
@@ -759,30 +968,40 @@ def test_pkg_root_incdir_ignores_generated_files(
     assert _run(tmp_path, capsys, "gen")["builds"] != first
 
 
-@pytest.mark.parametrize("explicit", ['"defines": ["FOO=2"]', '"builds": {"default": {"defines": ["FOO=2"]}}'])
+@pytest.mark.parametrize(
+    "explicit", ['"defines": ["FOO=2"]', '"builds": {"default": {"defines": ["FOO=2"]}}']
+)
 def test_pkg_explicit_define_wins(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], explicit: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    explicit: str,
 ) -> None:
     _project(tmp_path, f'"pkgs": {{"rtl": {{"path": "rtl"}}}}, "use": [use("rtl")], {explicit}')
     _pkg(tmp_path, "rtl", metadata='DEFINES = ["FOO=1", "KEEP=1"]\n')
     key = _run(tmp_path, capsys, "gen")["builds"]["default"]
     dotf = tmp_path / build_path("default", "fake", key) / "filelist.f"
     assert [line for line in dotf.read_text().splitlines() if line.startswith("+define+")] == [
-        "+define+KEEP=1", "+define+FOO=2",
+        "+define+KEEP=1",
+        "+define+FOO=2",
     ]
     _pkg(tmp_path, "rtl", metadata='DEFINES = ["FOO=3", "KEEP=1"]\n')
     assert _run(tmp_path, capsys, "gen")["builds"]["default"] == key
 
 
 def test_pkg_git_list_sync_and_auto_fetch(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _project(tmp_path, '''"pkgs": {
+    _project(
+        tmp_path,
+        """"pkgs": {
         "vip": {"git": "example/vip", "ref": "stable", "subdir": "src"},
         "extra": {"git": "example/extra", "subdir": "src"},
     }, "use": [use("vip")], "default_simulator": "fake",
         "simulators": [{"name": "fake", "builtin": "fake"},
-                       {"name": "other", "builtin": "fake", "use": [use("extra")]}]''')
+                       {"name": "other", "builtin": "fake", "use": [use("extra")]}]""",
+    )
     fetched = []
 
     def clone(name: str, url: str, ref: str | None, checkout: Path) -> str:
@@ -796,7 +1015,8 @@ def test_pkg_git_list_sync_and_auto_fetch(
         ("vip", "git", "not fetched"),
     ]
     assert [row["name"] for row in _run(tmp_path, capsys, "pkg", "list", "--all")["packages"]] == [
-        "vip", "extra",
+        "vip",
+        "extra",
     ]
     assert "pkg sync vip" in _run(tmp_path, capsys, "build", "--dry-run", code=2)["hint"]
     assert fetched == []
@@ -814,7 +1034,9 @@ def test_pkg_git_list_sync_and_auto_fetch(
 
 @pytest.mark.parametrize("workdir", ["~", "~/work's tree", "~/work's tree/new", "work's tree"])
 def test_pkg_b_root_expands_remote_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workdir: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: str,
 ) -> None:
     _project(tmp_path, '"use": []')
     home = tmp_path / "remote home"
@@ -834,11 +1056,15 @@ def test_pkg_b_root_expands_remote_home(
 
 
 def test_pkg_incremental_expands_local_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _project(tmp_path, '''"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")],
+    _project(
+        tmp_path,
+        """"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")],
         "defines": ["FOO=$PKG_DEFINE"], "incdirs": ["$PKG_INCLUDE"],
-        "builds": {"default": {"defines": ["MODE=$PKG_DEFINE"], "incdirs": ["$PKG_MODE_INCLUDE"]}}''')
+        "builds": {"default": {"defines": ["MODE=$PKG_DEFINE"], "incdirs": ["$PKG_MODE_INCLUDE"]}}""",  # noqa: E501  # fixture config literal
+    )
     _pkg(tmp_path, "rtl")
     monkeypatch.setenv("PKG_DEFINE", "3")
     monkeypatch.setenv("PKG_INCLUDE", "global_include")
@@ -846,8 +1072,10 @@ def test_pkg_incremental_expands_local_environment(
     config = load_config(tmp_path)
     for local in (True, False):
         dotf = _write_incremental_dotf(
-            config=config, files=package_files(config, local=local),
-            files_to_compile=["rtl/src.sv"], expand_local=local,
+            config=config,
+            files=package_files(config, local=local),
+            files_to_compile=["rtl/src.sv"],
+            expand_local=local,
         ).read_text()
         if local:
             assert "+define+FOO=3\n+define+MODE=3\n" in dotf
@@ -858,7 +1086,8 @@ def test_pkg_incremental_expands_local_environment(
 
 
 def test_pkg_dotf_symlink_uses_target_parent(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     _project(tmp_path, '"pkgs": {"rtl": {"dotf": "rtl/root.f"}}, "use": [use("rtl")]')
     _write(tmp_path / "rtl/root.f", "-F link.f\n")
@@ -880,13 +1109,22 @@ def test_pkg_compile_key_covers_tool_options_and_adjacent_headers(tmp_path: Path
 
     def key(view=config, tool=backend, abi="test-abi") -> str:
         return compute_build_keys(
-            config=view, files=package_files(view), backend=tool, modes=["default"],
-            run_id="test", save_cache=False, sim_version="FAKE-SIM 1.0", tool_abi=abi,
+            config=view,
+            files=package_files(view),
+            backend=tool,
+            modes=["default"],
+            run_id="test",
+            save_cache=False,
+            sim_version="FAKE-SIM 1.0",
+            tool_abi=abi,
         ).keys["default"]
 
     baseline = key()
     assert key(replace(config, top="another_top")) != baseline
-    assert key(replace(config, builds={"default": replace(config.builds["default"], coverage=True)})) != baseline
+    assert (
+        key(replace(config, builds={"default": replace(config.builds["default"], coverage=True)}))
+        != baseline
+    )
     assert key(tool=replace(backend, build=backend.build + " +compile")) != baseline
     assert key(tool=replace(backend, cov_build="+coverage")) != baseline
     assert key(abi="other-abi") != baseline
@@ -898,7 +1136,9 @@ def test_pkg_compile_key_covers_tool_options_and_adjacent_headers(tmp_path: Path
 
 
 def test_inline_pkg_external_env_files_validate_gen_and_check(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = tmp_path / "project"
     mirror = tmp_path / "ext_uvm"
@@ -908,7 +1148,9 @@ def test_inline_pkg_external_env_files_validate_gen_and_check(
     assert not (mirror / "filelist.py").exists()
 
     monkeypatch.setenv("EXT_UVM", str(mirror))
-    _project(root, '''"pkgs": {
+    _project(
+        root,
+        """"pkgs": {
         "uvm": {
             "path": "$EXT_UVM",
             "b_path": "/farm/uvm",
@@ -918,7 +1160,8 @@ def test_inline_pkg_external_env_files_validate_gen_and_check(
             "defines": ["UVM_NO_DPI"],
             "options": ["-timescale 1ns/1ps"],
         },
-    }, "use": [use("uvm", priority=10)]''')
+    }, "use": [use("uvm", priority=10)]""",
+    )
 
     assert _run(root, capsys, "validate")["valid"]
     listed = _run(root, capsys, "files")
@@ -938,13 +1181,18 @@ def test_inline_pkg_external_env_files_validate_gen_and_check(
         "-v /farm/uvm/cells.v",
         "/farm/uvm/src/uvm_pkg.sv",
     ]
-    assert "-timescale 1ns/1ps" in (root / ".solouvm/runs" / generated["run_id"] / "run.mk").read_text()
+    assert (
+        "-timescale 1ns/1ps"
+        in (root / ".solouvm/runs" / generated["run_id"] / "run.mk").read_text()
+    )
 
     config = load_config(root)
     files = package_files(config)
     provider = get_provider(config)
     for local, prefix in ((True, str(mirror)), (False, "/farm/uvm")):
-        dotf, count = generate_check_dotf(config=config, files=files, provider=provider, expand_local=local)
+        dotf, count = generate_check_dotf(
+            config=config, files=files, provider=provider, expand_local=local
+        )
         text = dotf.read_text()
         assert count == 2
         assert f"-v {prefix}/cells.v" in text and f"{prefix}/src/uvm_pkg.sv" in text
@@ -955,7 +1203,8 @@ def test_inline_pkg_external_env_files_validate_gen_and_check(
 
 
 def test_inline_pkg_compile_key_covers_name_relpath_content_and_metadata(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = tmp_path / "checkout"
     mirror = tmp_path / "mirror"
@@ -1006,7 +1255,9 @@ def test_inline_pkg_compile_key_covers_name_relpath_content_and_metadata(
     assert _compile_key(root) != baseline
 
 
-def test_inline_pkg_mutual_exclusion_and_validation(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_inline_pkg_mutual_exclusion_and_validation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     _project(tmp_path, '"pkgs": {"rtl": {"path": "rtl", "defines": ["X=1"]}}, "use": [use("rtl")]')
     _pkg(tmp_path, "rtl")
     with pytest.raises(ConfigError, match="conflicts with existing filelist.py") as exc:
@@ -1021,13 +1272,19 @@ def test_inline_pkg_mutual_exclusion_and_validation(tmp_path: Path, capsys: pyte
     _project(tmp_path, '"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")]')
     assert _run(tmp_path, capsys, "files", code=2)["code"] == "FILES_MISSING"
 
-    _project(tmp_path, '"pkgs": {"vip": {"git": "example/vip", "files": ["src.sv"]}}, "use": [use("vip")]')
+    _project(
+        tmp_path,
+        '"pkgs": {"vip": {"git": "example/vip", "files": ["src.sv"]}}, "use": [use("vip")]',
+    )
     _write(tmp_path / ".solouvm/packages/vip/src.sv", "// git src\n")
     assert _run(tmp_path, capsys, "files")["entries"][0]["pkg_path"] == "src.sv"
     assert _run(tmp_path, capsys, "pkg", "list")["packages"][0]["filelist_ok"]
     _pkg(tmp_path, ".solouvm/packages/vip")
     git_conflict = _run(tmp_path, capsys, "files", code=2)
-    assert git_conflict["code"] == "CFG_INVALID" and "conflicts with existing filelist.py" in git_conflict["message"]
+    assert (
+        git_conflict["code"] == "CFG_INVALID"
+        and "conflicts with existing filelist.py" in git_conflict["message"]
+    )
     row = _run(tmp_path, capsys, "pkg", "list")["packages"][0]
     assert not row["filelist_ok"] and "conflicts with existing filelist.py" in row["error"]
 
@@ -1039,26 +1296,39 @@ def test_inline_pkg_mutual_exclusion_and_validation(tmp_path: Path, capsys: pyte
         ({"dotf": "rtl/a.f", "files": ["src.sv"]}, "unsupported field(s) for dotf: files"),
         ({"path": "/tmp/nonexistent_ext_dir", "b_path": "/$EXT", "files": ["src.sv"]}, "literal"),
     ):
-        _write(tmp_path / "solouvm.conf.py", (
-            'CFG = {"top": "tb_top", "simulators": [{"name": "fake", "builtin": "fake"}], '
-            f'"pkgs": {{"bad": {decl!r}}}, "use": [use("bad")]}}\n'
-        ) if not callable(decl.get("files")) else (
-            'CFG = {"top": "tb_top", "simulators": [{"name": "fake", "builtin": "fake"}], '
-            '"pkgs": {"bad": {"path": "rtl", "files": lambda: ["src.sv"]}}, "use": [use("bad")]}\n'
-        ))
-        with pytest.raises(ConfigError, match=expected.replace("(", r"\(").replace(")", r"\)")) as err:
+        _write(
+            tmp_path / "solouvm.conf.py",
+            (
+                'CFG = {"top": "tb_top", "simulators": [{"name": "fake", "builtin": "fake"}], '
+                f'"pkgs": {{"bad": {decl!r}}}, "use": [use("bad")]}}\n'
+            )
+            if not callable(decl.get("files"))
+            else (
+                'CFG = {"top": "tb_top", "simulators": [{"name": "fake", "builtin": "fake"}], '
+                '"pkgs": {"bad": {"path": "rtl", "files": lambda: ["src.sv"]}}, "use": [use("bad")]}\n'  # noqa: E501  # fixture config literal
+            ),
+        )
+        with pytest.raises(
+            ConfigError, match=expected.replace("(", r"\(").replace(")", r"\)")
+        ) as err:
             load_config(tmp_path)
         assert err.value.code == "CFG_INVALID"
 
 
-@pytest.mark.parametrize("raw", ["/tmp/external.sv", "$IP_ROOT/x.sv", "~/x.sv", "../outside.sv", "link.sv", "-y vendor"])
+@pytest.mark.parametrize(
+    "raw", ["/tmp/external.sv", "$IP_ROOT/x.sv", "~/x.sv", "../outside.sv", "link.sv", "-y vendor"]
+)
 def test_inline_pkg_rejects_invalid_paths_and_duplicates(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    raw: str,
 ) -> None:
     _write(tmp_path / "outside.sv")
     _write(tmp_path / "one/src.sv")
     (tmp_path / "one/link.sv").symlink_to("../outside.sv")
-    _project(tmp_path, f'"pkgs": {{"one": {{"path": "one", "files": [{raw!r}]}}}}, "use": [use("one")]')
+    _project(
+        tmp_path, f'"pkgs": {{"one": {{"path": "one", "files": [{raw!r}]}}}}, "use": [use("one")]'
+    )
     error = _run(tmp_path, capsys, "files", "--show-excluded", code=2)
     assert error["code"] == "CFG_INVALID"
     assert error["file"].endswith("solouvm.conf.py")
@@ -1066,14 +1336,22 @@ def test_inline_pkg_rejects_invalid_paths_and_duplicates(
     (tmp_path / "one/link.sv").unlink()
     _pkg(tmp_path, "two")
     os.link(tmp_path / "two/src.sv", tmp_path / "one/dup.sv")
-    _project(tmp_path, '"pkgs": {"one": {"path": "one", "files": ["dup.sv"]}, "two": {"path": "two"}}, '
-             '"use": [use("one"), use("two")]')
+    _project(
+        tmp_path,
+        '"pkgs": {"one": {"path": "one", "files": ["dup.sv"]}, "two": {"path": "two"}}, '
+        '"use": [use("one"), use("two")]',
+    )
     dup = _run(tmp_path, capsys, "files", "--show-excluded", code=2)
     assert dup["code"] == "CFG_INVALID" and "excluded:duplicate" in dup["message"]
 
     (tmp_path / "one/dup.sv").unlink()
     _write(tmp_path / "one/sub/list.f", "sub/more.sv\n")
     _write(tmp_path / "one/sub/more.sv", "// from -f\n")
-    _project(tmp_path, '"pkgs": {"one": {"path": "one", "files": ["*.sv", "-f sub/list.f"]}}, "use": [use("one")]')
-    assert [row["pkg_path"] for row in _run(tmp_path, capsys, "files")["entries"]] == ["src.sv", "sub/more.sv"]
-
+    _project(
+        tmp_path,
+        '"pkgs": {"one": {"path": "one", "files": ["*.sv", "-f sub/list.f"]}}, "use": [use("one")]',
+    )
+    assert [row["pkg_path"] for row in _run(tmp_path, capsys, "files")["entries"]] == [
+        "src.sv",
+        "sub/more.sv",
+    ]

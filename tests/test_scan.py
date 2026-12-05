@@ -22,8 +22,9 @@ UVM_FATAL :    0
 
 
 def test_streaming_waivers_keep_counts_and_first_unwaived_error():
-    checks = Checks(waivers=(Waiver(id="KNOWN", reason="expected diagnostic", severity=("ERROR",),
-                                    max=2),))
+    checks = Checks(
+        waivers=(Waiver(id="KNOWN", reason="expected diagnostic", severity=("ERROR",), max=2),)
+    )
     backend = get_backend("vcs")
     today = date(2026, 11, 22)
     lines = [

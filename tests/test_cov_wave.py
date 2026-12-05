@@ -428,10 +428,13 @@ def test_cov_xrun_verilator_and_custom_sim(tmp_path: Path, monkeypatch: pytest.M
     r_v = cov_report(config=cfg_v, plan=plan_v, provider=prov_v)
     assert r_v["metrics"]["total"] == 84.0
 
-    cfg_v.simulators[cfg_v.active_simulator] = replace(cfg_v.profile, extras={
-        "cov_merge": "mycov merge -o {out_dir}/custom.db {dbs}",
-        "cov_report": ("mycov", "report", "{merged_dir}"),
-    })
+    cfg_v.simulators[cfg_v.active_simulator] = replace(
+        cfg_v.profile,
+        extras={
+            "cov_merge": "mycov merge -o {out_dir}/custom.db {dbs}",
+            "cov_report": ("mycov", "report", "{merged_dir}"),
+        },
+    )
     m_c = cov_merge(config=cfg_v, plan=plan_v, provider=prov_v, results_data=res_v)
     assert m_c["tool"] == "mycov"
     r_c = cov_report(config=cfg_v, plan=plan_v, provider=prov_v)

@@ -139,7 +139,7 @@ def test_build_reuses_ok_and_rebuild_forces_new_dir_and_fail_reports_line(tmp_pa
             "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"build": "bash {comp_script}"}}}}],
             "top": "tb_top",
         }}
-        """,
+        """,  # noqa: E501  # fixture config literal
     )
 
     cfg, files, plan1, prov = _make_plan(root, "r-b1")
@@ -181,7 +181,8 @@ def test_build_reuses_ok_and_rebuild_forces_new_dir_and_fail_reports_line(tmp_pa
 
 @pytest.mark.parametrize("json_mode", [False, True])
 def test_regress_mixed_build_failure_runs_healthy_mode_and_exits_2(
-    tmp_path: Path, json_mode: bool,
+    tmp_path: Path,
+    json_mode: bool,
 ) -> None:
     root = _setup_project(
         tmp_path / "proj",
@@ -331,7 +332,7 @@ def test_retry_wave_on_fail_and_rerun_and_log_and_clean(tmp_path: Path) -> None:
             "top": "tb_top",
             "regress": {{"retry_on": ["error"], "wave_on_fail": "per_signature"}},
         }}
-        """,
+        """,  # noqa: E501  # fixture config literal
     )
     _write(
         root / "case.py",
@@ -581,7 +582,7 @@ def test_regress_budget_shared_across_retry_and_wave_on_fail(tmp_path: Path) -> 
             "top": "tb_top",
             "regress": {{"retry_on": ["error"], "wave_on_fail": "per_signature"}},
         }}
-        """,
+        """,  # noqa: E501  # fixture config literal
     )
     _write(
         root / "case.py",
@@ -669,7 +670,7 @@ def test_max_fail_counts_zero_exit_uvm_error(tmp_path: Path) -> None:
             "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"run": "bash {sim_sh}"}}}}],
             "top": "tb_top",
         }}
-        """,
+        """,  # noqa: E501  # fixture config literal
     )
     _write(
         root / "case.py",
@@ -769,7 +770,7 @@ def test_build_live_log_streaming_cached_multimode_json_and_quiet(
                 "cov": {{"coverage": True}},
             }},
         }}
-        """,
+        """,  # noqa: E501  # fixture config literal
     )
     _write(
         root / "case.py",
@@ -829,9 +830,7 @@ def test_build_live_log_streaming_cached_multimode_json_and_quiet(
         assert ("build_start", "cov") in ev_names
         assert ("build_done", "cov") in ev_names
         stages_seen = [
-            (e["event"], e.get("stage"))
-            for e in events
-            if str(e["event"]).startswith("stage_")
+            (e["event"], e.get("stage")) for e in events if str(e["event"]).startswith("stage_")
         ]
         assert stages_seen == [
             ("stage_start", "gen"),
@@ -907,7 +906,7 @@ def test_run_regression_streams_build_and_sim_logs_without_duplication(
             "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"build": "bash {comp_sh}", "run": "bash {sim_sh}"}}}}],
             "top": "tb_top",
         }}
-        """,
+        """,  # noqa: E501  # fixture config literal
     )
     _write(
         root / "case.py",
@@ -945,13 +944,15 @@ def test_run_regression_streams_build_and_sim_logs_without_duplication(
     ],
 )
 def test_cli_json_captures_launcher_output(
-    tmp_path: Path, cli_args: tuple[str, ...], fail_stage: str,
+    tmp_path: Path,
+    cli_args: tuple[str, ...],
+    fail_stage: str,
 ) -> None:
     root = _setup_project(tmp_path / "proj")
     if fail_stage in {"RETRY", "WAVE"}:
         _write(
             root / "case.py",
-            'from solouvm import Case\n'
+            "from solouvm import Case\n"
             'CASES = [Case(name="smoke", opts=["+SOLOUVM_FAKE_MODE=uvm_error"])]\n',
         )
         wave_on_fail = "all" if fail_stage == "WAVE" else False
@@ -1047,9 +1048,7 @@ def test_cli_json_captures_launcher_output(
         stages = ("COMPILE", "SIM")
     log_lines = log_path.read_text(encoding="utf-8").splitlines()
     assert [line for line in log_lines if line.startswith("TEST_LAUNCH_")] == [
-        f"TEST_LAUNCH_{stage}_{stream}"
-        for stage in stages
-        for stream in ("STDOUT", "STDERR")
+        f"TEST_LAUNCH_{stage}_{stream}" for stage in stages for stream in ("STDOUT", "STDERR")
     ]
 
 
@@ -1125,7 +1124,7 @@ def test_pty_live_build_and_regress_with_rich(tmp_path: Path, rows: int) -> None
             "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"build": "bash {comp_sh}", "run": "bash {sim_sh}"}}}}],
             "top": "tb_top",
         }}
-        """,
+        """,  # noqa: E501  # fixture config literal
     )
     _write(
         proj / "case.py",
@@ -1240,7 +1239,7 @@ def test_pty_live_build_and_regress_with_rich(tmp_path: Path, rows: int) -> None
         left or right
         for left, right in zip(
             run_screen[compile_idx:judge_idx],
-            run_screen[compile_idx + 1:judge_idx],
+            run_screen[compile_idx + 1 : judge_idx],
             strict=False,  # intentional offset-by-one pairs; lengths differ by one
         )
     ), run_screen

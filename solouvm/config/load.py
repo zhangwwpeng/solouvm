@@ -67,11 +67,19 @@ _NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 # ${VAR:-默认值}、${VAR}、$VAR
 _ENV_RE = re.compile(r"\$\{(?P<braced>\w+)(?::-(?P<default>[^}]*))?\}|\$(?P<bare>[A-Za-z_]\w*)")
 
-_PKG_MIGRATION = """旧写法 → 新写法
-{"packages": {"vip": "https://example.org/vip.git"}} → {"pkgs": {"vip": {"git": "https://example.org/vip.git"}}, "use": [use("vip")]}
-{"rootdirs": {"rtl": "rtl"}} → {"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")]}
-{"filelist_dirs": ["rtl"]} → {"pkgs": {"project": {"path": "."}, "rtl": {"path": "rtl"}}, "use": [use("rtl"), use("project")]}
-{"simulators": [{"name": "vcs", "builtin": "vcs", "packages": ["vip"]}]} → {"pkgs": {"vip": {"path": "vip"}}, "simulators": [{"name": "vcs", "builtin": "vcs", "use": [use("vip")]}]}"""
+_PKG_MIGRATION = (
+    "旧写法 → 新写法\n"
+    '{"packages": {"vip": "https://example.org/vip.git"}} → '
+    '{"pkgs": {"vip": {"git": "https://example.org/vip.git"}}, "use": [use("vip")]}\n'
+    '{"rootdirs": {"rtl": "rtl"}} → '
+    '{"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")]}\n'
+    '{"filelist_dirs": ["rtl"]} → '
+    '{"pkgs": {"project": {"path": "."}, "rtl": {"path": "rtl"}}, '
+    '"use": [use("rtl"), use("project")]}\n'
+    '{"simulators": [{"name": "vcs", "builtin": "vcs", "packages": ["vip"]}]} → '
+    '{"pkgs": {"vip": {"path": "vip"}}, "simulators": '
+    '[{"name": "vcs", "builtin": "vcs", "use": [use("vip")]}]}'
+)
 
 
 # ---------------------------------------------------------------- 公共函数
@@ -284,16 +292,21 @@ def load_config(
     for _, data, file in layers:
         removed = sorted({"packages", "rootdirs", "filelist_dirs"} & data.keys())
         if isinstance(entries := data.get("simulators"), list):
-            removed.extend(f"simulators[{index}].packages" for index, entry in enumerate(entries)
-                           if isinstance(entry, dict) and "packages" in entry)
+            removed.extend(
+                f"simulators[{index}].packages"
+                for index, entry in enumerate(entries)
+                if isinstance(entry, dict) and "packages" in entry
+            )
         if removed:
-            raise ConfigError(f"removed configuration keys: {', '.join(removed)}",
-                              file=file, hint=_PKG_MIGRATION)
+            raise ConfigError(
+                f"removed configuration keys: {', '.join(removed)}", file=file, hint=_PKG_MIGRATION
+            )
         if legacy := ({"simulator", "sim"} & data.keys()):
             raise ConfigError(
                 f"legacy configuration keys: {', '.join(sorted(legacy))}",
                 file=file,
-                hint='use default_simulator and simulators (e.g. [{"name": "vcs", "builtin": "vcs", '
+                hint="use default_simulator and simulators (e.g. "
+                '[{"name": "vcs", "builtin": "vcs", '
                 '"overrides": {...}, "setup": "module load vcs/..."}]); move sim into overrides '
                 "and tool-specific provider setup into the simulator entry",
             )
@@ -386,7 +399,9 @@ def _merge_simulators(base: list, layer: object) -> list:
         if not isinstance(name, str) or not SIMULATOR_NAME.fullmatch(name):
             raise invalid(f"{path}.name", f"name matching {SIMULATOR_NAME.pattern}", name)
         if name in seen:
-            raise ConfigError(f"{path}.name: duplicate {name!r} also at simulators[{seen[name]}].name")
+            raise ConfigError(
+                f"{path}.name: duplicate {name!r} also at simulators[{seen[name]}].name"
+            )
         seen[name] = index
         previous = entries.get(name, {})
         entries[name] = deep_merge(previous, entry)
@@ -400,15 +415,19 @@ def _execute(path: Path, name: str) -> dict:
     sys.path.insert(0, root)
     try:
         with runtime.loading_config(str(path)):
-            namespace = runpy.run_path(str(path), run_name="__solouvm_config__", init_globals={"use": use})
+            namespace = runpy.run_path(
+                str(path), run_name="__solouvm_config__", init_globals={"use": use}
+            )
     except ConfigError as exc:
         if exc.file is not None:
             if exc.line is None:
                 exc.line = _user_line(exc, path)
             raise
         raise ConfigError(
-            f"{path.name} raised an exception: {exc}", code="CFG_LOAD_FAILED",
-            file=path, line=_user_line(exc, path),
+            f"{path.name} raised an exception: {exc}",
+            code="CFG_LOAD_FAILED",
+            file=path,
+            line=_user_line(exc, path),
         ) from exc
     except BaseException as exc:
         if isinstance(exc, KeyboardInterrupt):
@@ -541,13 +560,13 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
             hint=f"defined providers: {', '.join(sorted(providers))}",
         )
     implicit_project = not (
-        "pkgs" in merged or "use" in merged
-        or any("use" in entry for entry in merged["simulators"])
+        "pkgs" in merged or "use" in merged or any("use" in entry for entry in merged["simulators"])
     )
     pkgs = build_pkgs(root, merged.get("pkgs", {"project": {"path": "."}}), expand=_expand)
     global_use = (
         validate_uses(merged.get("use", [use("project")]), pkgs, "use")
-        if "use" in merged or "pkgs" not in merged else None
+        if "use" in merged or "pkgs" not in merged
+        else None
     )
     pkg_uses = {}
     baseline = SimulatorSettings(
@@ -569,7 +588,8 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         )
         if profile.provider is not None and profile.provider not in providers:
             raise ConfigError(
-                f"simulators[{index}] ({profile.name}).provider: unknown provider {profile.provider!r}"
+                f"simulators[{index}] ({profile.name}).provider: "
+                f"unknown provider {profile.provider!r}"
             )
         simulators[profile.name] = profile
         path = f"{entry_path} ({profile.name})"
@@ -584,10 +604,17 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
             for selection in pkg_uses[profile.name]:
                 pkg = pkgs[selection.name]
                 checkout = root.resolve() / ".solouvm/packages" / pkg.name
-                subdir = pkg.root.relative_to(checkout).as_posix() if pkg.git and pkg.root != checkout else None
+                subdir = (
+                    pkg.root.relative_to(checkout).as_posix()
+                    if pkg.git and pkg.root != checkout
+                    else None
+                )
                 view_settings.packages[pkg.name] = PackageConfig(
-                    name=pkg.name, git=pkg.git, ref=pkg.ref,
-                    path=None if pkg.git else str(pkg.root), subdir=subdir,
+                    name=pkg.name,
+                    git=pkg.git,
+                    ref=pkg.ref,
+                    path=None if pkg.git else str(pkg.root),
+                    subdir=subdir,
                 )
         changes = view_settings.resolve_commits(lambda _: "absent", path=path)
         _validate_option_placeholders(replace(view_settings, **changes), path=path)
@@ -663,13 +690,17 @@ def _build_simulator_settings(
         packages={},
         top=overrides.get("top", baseline.top),
         defines=list(dict.fromkeys([*baseline.defines, *overrides["defines"]]))
-        if "defines" in overrides else baseline.defines,
+        if "defines" in overrides
+        else baseline.defines,
         incdirs=list(dict.fromkeys([*baseline.incdirs, *overrides["incdirs"]]))
-        if "incdirs" in overrides else baseline.incdirs,
+        if "incdirs" in overrides
+        else baseline.incdirs,
         builds=_build_modes(deep_merge(merged["builds"], overrides["builds"]))
-        if "builds" in overrides else baseline.builds,
+        if "builds" in overrides
+        else baseline.builds,
         run=RunConfig(**deep_merge(merged["run"], overrides["run"]))
-        if "run" in overrides else baseline.run,
+        if "run" in overrides
+        else baseline.run,
         checks=checks,
     )
 

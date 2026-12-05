@@ -99,7 +99,12 @@ def probe_absolute_root(config: Config, provider: Provider, *, where: str) -> st
 
 
 def expand_absolute(
-    name: str, values: Mapping[str, str], *, b_root: str | None, run_dir: str, where: str,
+    name: str,
+    values: Mapping[str, str],
+    *,
+    b_root: str | None,
+    run_dir: str,
+    where: str,
 ) -> str:
     base = name.removeprefix("abs:")
     if base not in ABS_PATH_FIELDS or base not in values:
@@ -109,22 +114,32 @@ def expand_absolute(
 
 
 def expand_options(
-    options: Sequence[str], values: Mapping[str, str], *, where: str,
-    b_root: str | None = None, run_dir: str = ".",
+    options: Sequence[str],
+    values: Mapping[str, str],
+    *,
+    where: str,
+    b_root: str | None = None,
+    run_dir: str = ".",
 ) -> list[str]:
     expanded = []
     for index, option in enumerate(options):
         parts: list[str] = []
         end = 0
         for token in _option_tokens(option):
-            parts.append(option[end:token.start()])
+            parts.append(option[end : token.start()])
             name = token[1]
             if name is None:
                 parts.append(token[0][0])
             elif name.startswith("abs:"):
-                parts.append(expand_absolute(
-                    name, values, b_root=b_root, run_dir=run_dir, where=f"{where}[{index}]",
-                ))
+                parts.append(
+                    expand_absolute(
+                        name,
+                        values,
+                        b_root=b_root,
+                        run_dir=run_dir,
+                        where=f"{where}[{index}]",
+                    )
+                )
             else:
                 _require_field(name, values, where=where, index=index)
                 parts.append(values[name])
@@ -135,7 +150,11 @@ def expand_options(
 
 
 def build_placeholders(
-    *, rel_build_dir: str, run_dir: str, config: Config, backend: Backend,
+    *,
+    rel_build_dir: str,
+    run_dir: str,
+    config: Config,
+    backend: Backend,
 ) -> dict[str, str]:
     return {
         "root": relpath(".", run_dir),

@@ -46,9 +46,7 @@ def _read_meta_file(meta_path: Path) -> dict[str, str] | None:
 def read_install_meta(package_root: Path | None = None) -> dict[str, str] | None:
     """Read ``.install-meta`` next to the installed ``solouvm/`` package, if present."""
     root = (
-        Path(package_root)
-        if package_root is not None
-        else Path(__file__).resolve().parent.parent
+        Path(package_root) if package_root is not None else Path(__file__).resolve().parent.parent
     )
     return _read_meta_file(root / ".install-meta")
 
@@ -71,9 +69,7 @@ def resolve_update_target(
         raise ConfigError(f"invalid install mode {mode!r}", code="CFG_INVALID")
 
     resolved_python = (
-        check_no_newlines(python_bin.strip(), field="python")
-        if python_bin is not None
-        else None
+        check_no_newlines(python_bin.strip(), field="python") if python_bin is not None else None
     )
     if python_bin is not None and not resolved_python:
         raise ConfigError("--python cannot be empty", code="CFG_INVALID")
@@ -90,8 +86,8 @@ def resolve_update_target(
     elif mode == "user":
         eff_mode = "user"
         eff_prefix = str(Path.home() / ".local")
-    elif meta is not None and meta.get("mode") in ("user", "system", "prefix") and meta.get(
-        "prefix"
+    elif (
+        meta is not None and meta.get("mode") in ("user", "system", "prefix") and meta.get("prefix")
     ):
         eff_mode = meta["mode"]
         eff_prefix = meta["prefix"]
@@ -153,9 +149,7 @@ def _clone_repo(repo: str, ref: str | None, clone_dir: Path) -> str:
                 hint=_OFFLINE_HINT,
             )
     else:
-        proc = _run_git_cmd(
-            ["clone", "--depth", "1", "--branch", ref, "--", repo, str(clone_dir)]
-        )
+        proc = _run_git_cmd(["clone", "--depth", "1", "--branch", ref, "--", repo, str(clone_dir)])
         if proc.returncode != 0:
             if clone_dir.exists():
                 shutil.rmtree(clone_dir)
@@ -238,11 +232,7 @@ def run_update(
     eff_prefix = str(target["prefix"])
     eff_python = target["python"]
 
-    install_args = (
-        ["--prefix", eff_prefix]
-        if eff_mode == "prefix"
-        else [f"--{eff_mode}"]
-    )
+    install_args = ["--prefix", eff_prefix] if eff_mode == "prefix" else [f"--{eff_mode}"]
     if eff_python:
         install_args.extend(["--python", eff_python])
 
@@ -250,9 +240,7 @@ def run_update(
     target_bin = Path(eff_prefix) / "bin" / "solouvm"
     target_meta = _read_meta_file(target_lib / ".install-meta")
     prev_version = (
-        (target_meta or {}).get("version")
-        or (current_meta or {}).get("version")
-        or __version__
+        (target_meta or {}).get("version") or (current_meta or {}).get("version") or __version__
     )
 
     if dry_run:

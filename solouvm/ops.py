@@ -185,21 +185,31 @@ def _check_duplicate_sv_modules(
             )
 
 
-def _check_top_group(root: Path, top: str, resolved: PkgResolution, issues: list[ValidationIssue]) -> None:
+def _check_top_group(
+    root: Path, top: str, resolved: PkgResolution, issues: list[ValidationIssue]
+) -> None:
     files = [(item.path, item.group) for item in resolved.entries]
     files.extend((lib.path.path, lib.group) for lib in resolved.directives["libs"] if lib.path)
     sources = {
-        (path, group): strip_sv_comments(path.read_text(encoding="utf-8", errors="replace"), blank_strings=True)
-        for path, group in files if path.suffix.lower() in {".sv", ".svh", ".v", ".vh"}
+        (path, group): strip_sv_comments(
+            path.read_text(encoding="utf-8", errors="replace"), blank_strings=True
+        )
+        for path, group in files
+        if path.suffix.lower() in {".sv", ".svh", ".v", ".vh"}
     }
     modules = {
-        name for (_, group), text in sources.items() if group == "rtl"
+        name
+        for (_, group), text in sources.items()
+        if group == "rtl"
         for name in _SV_MODULE_RE.findall(text)
     }
     roots = {top, "$root"}
     roots.update(
-        name for (_, group), text in sources.items() if group == "top"
-        for module, name in _SV_INSTANCE_RE.findall(text) if module in modules
+        name
+        for (_, group), text in sources.items()
+        if group == "top"
+        for module, name in _SV_INSTANCE_RE.findall(text)
+        if module in modules
     )
     hierarchy = "|".join(re.escape(name) for name in sorted(roots))
     restricted = re.compile(
@@ -209,11 +219,17 @@ def _check_top_group(root: Path, top: str, resolved: PkgResolution, issues: list
         if group == "top":
             continue
         for match in restricted.finditer(text):
-            issues.append(ValidationIssue(
-                file=_rel_display(root, path), line=text.count("\n", 0, match.start()) + 1,
-                severity="error", code="CFG_INVALID", req="F-04a",
-                message=f"{match.group().strip()!r} requires the 'top' file group (found {group!r})",
-            ))
+            issues.append(
+                ValidationIssue(
+                    file=_rel_display(root, path),
+                    line=text.count("\n", 0, match.start()) + 1,
+                    severity="error",
+                    code="CFG_INVALID",
+                    req="F-04a",
+                    message=f"{match.group().strip()!r} requires the 'top' file group "
+                    f"(found {group!r})",
+                )
+            )
 
 
 def _collect_cases_resilient(config: Config, issues: list[ValidationIssue]) -> list[CaseSource]:
@@ -293,7 +309,10 @@ def _collect_cases_resilient(config: Config, issues: list[ValidationIssue]) -> l
 
 
 def validate_project(
-    root_or_conf: Path, *, cli: dict[str, object] | None = None, config: Config | None = None,
+    root_or_conf: Path,
+    *,
+    cli: dict[str, object] | None = None,
+    config: Config | None = None,
     warn_missing_packages: bool = False,
 ) -> ValidationReport:
     """Validate configuration, file lists, cases, records and SVH consistency (Z-10)."""
@@ -323,16 +342,28 @@ def validate_project(
         resolved = resolve_pkgs(config)
     except ConfigError as exc:
         warn = warn_missing_packages and exc.code == "FILES_MISSING" and exc.hint is not None
-        issues.append(ValidationIssue(
-            file=_rel_display(root, exc.file), line=exc.line, severity="warning" if warn else "error",
-            message=exc.message, code=exc.code, hint=exc.hint,
-        ))
+        issues.append(
+            ValidationIssue(
+                file=_rel_display(root, exc.file),
+                line=exc.line,
+                severity="warning" if warn else "error",
+                message=exc.message,
+                code=exc.code,
+                hint=exc.hint,
+            )
+        )
     else:
         _check_top_group(root, config.top, resolved, issues)
-        _check_duplicate_sv_modules(root, [
-            str(item.path.relative_to(root.resolve())) if not item.pkg.external else str(item.path)
-            for item in resolved.entries
-        ], issues)
+        _check_duplicate_sv_modules(
+            root,
+            [
+                str(item.path.relative_to(root.resolve()))
+                if not item.pkg.external
+                else str(item.path)
+                for item in resolved.entries
+            ],
+            issues,
+        )
 
     return _validate_project_cases(config, issues)
 
@@ -345,14 +376,16 @@ def _validate_project_cases(config: Config, issues: list[ValidationIssue]) -> Va
         try:
             validate_options(case.opts, RUN_FIELDS, where=f"case {case.name!r}.opts")
         except ConfigError as exc:
-            issues.append(ValidationIssue(
-                file=rel,
-                line=cs.line,
-                severity="error",
-                message=exc.message,
-                code=exc.code,
-                hint=exc.hint,
-            ))
+            issues.append(
+                ValidationIssue(
+                    file=rel,
+                    line=cs.line,
+                    severity="error",
+                    message=exc.message,
+                    code=exc.code,
+                    hint=exc.hint,
+                )
+            )
 
         try:
             validate_records(case)
@@ -455,8 +488,10 @@ def _serialize_config_value(value: object) -> object:
     if isinstance(value, Path):
         return str(value)
     if is_dataclass(value) and not isinstance(value, type):
-        return {name: _serialize_config_value(getattr(value, name))
-                for name in value.__dataclass_fields__}
+        return {
+            name: _serialize_config_value(getattr(value, name))
+            for name in value.__dataclass_fields__
+        }
     if isinstance(value, tuple):
         return [_serialize_config_value(v) for v in value]
     if isinstance(value, list):
@@ -480,9 +515,19 @@ def _flatten_config(obj: object, prefix: str = "") -> list[tuple[str, object]]:
 
     out: list[tuple[str, object]] = []
     for k, v in raw_dict.items():
-        if prefix == "" and (k in ("root", "sources", "provider_override", "_sim_settings", "_pkg_uses",
-                                  "implicit_project", "packages")
-                             or (k == "pkgs" and v is None)):
+        if prefix == "" and (
+            k
+            in (
+                "root",
+                "sources",
+                "provider_override",
+                "_sim_settings",
+                "_pkg_uses",
+                "implicit_project",
+                "packages",
+            )
+            or (k == "pkgs" and v is None)
+        ):
             continue
         sub_key = f"{prefix}.{k}" if prefix else str(k)
         if (is_dataclass(v) and not isinstance(v, type)) or (isinstance(v, dict) and v):
@@ -515,12 +560,16 @@ def show_config(config: Config, key: str | None = None) -> list[dict[str, object
             }
         )
     if config.pkgs is not None:
-        entries.append({
-            "key": "use",
-            "value": _serialize_config_value(config.pkg_use),
-            "source": config.sources.get(f"simulators.{config.active_simulator}.use",
-                                         _lookup_source(config.sources, "use")),
-        })
+        entries.append(
+            {
+                "key": "use",
+                "value": _serialize_config_value(config.pkg_use),
+                "source": config.sources.get(
+                    f"simulators.{config.active_simulator}.use",
+                    _lookup_source(config.sources, "use"),
+                ),
+            }
+        )
 
     if key is None:
         return entries
@@ -584,13 +633,17 @@ def format_placeholders(groups: Mapping[str, Mapping[str, Sequence[str]]]) -> st
         for field, values in fields.items():
             lines.extend(wrap_prefixed(f"  {field} → ", " ".join(values)))
         sections.append("\n".join(lines))
-    sections.append("\n".join([
-        "{{ and }} escape braces only in option lists. ${VAR} is preserved.",
-        "Unknown placeholders in command templates and option lists are errors.",
-        "Package options preserve other brace expressions. Custom names are unsupported.",
-        "For the package commit placeholder, use an active package name.",
-        "The value is its 12-character Git HEAD or absent when no clone is available.",
-    ]))
+    sections.append(
+        "\n".join(
+            [
+                "{{ and }} escape braces only in option lists. ${VAR} is preserved.",
+                "Unknown placeholders in command templates and option lists are errors.",
+                "Package options preserve other brace expressions. Custom names are unsupported.",
+                "For the package commit placeholder, use an active package name.",
+                "The value is its 12-character Git HEAD or absent when no clone is available.",
+            ]
+        )
+    )
     return "\n\n".join(sections)
 
 
@@ -617,12 +670,19 @@ SCHEMAS: dict[str, dict[str, object]] = {
             "project": {"type": ["string", "null"]},
             "default_simulator": {"type": "string"},
             "simulators": {
-                "type": "array", "minItems": 1, "items": {
-                    "type": "object", "required": ["name"], "additionalProperties": False,
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "required": ["name"],
+                    "additionalProperties": False,
                     "properties": {
                         "name": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
-                        "builtin": {"enum": ["vcs", "xrun", "questa", "xezim", "verilator", "fake"]},
-                        "overrides": {"type": "object"}, "setup": {"type": "string"},
+                        "builtin": {
+                            "enum": ["vcs", "xrun", "questa", "xezim", "verilator", "fake"]
+                        },
+                        "overrides": {"type": "object"},
+                        "setup": {"type": "string"},
                         "provider": {"type": "string"},
                         "top": {"type": "string", "minLength": 1},
                         "defines": {"type": "array", "items": {"type": "string"}},
@@ -1042,7 +1102,8 @@ def run_doctor(
     if missing_pkgs:
         package_hint = (
             f"run 'solouvm pkg sync --sim {config.active_simulator}'"
-            if any(pkg.git for pkg in missing_pkgs) else "prepare the selected pkg directories on A"
+            if any(pkg.git for pkg in missing_pkgs)
+            else "prepare the selected pkg directories on A"
         )
     _record(
         DoctorCheck(
@@ -1153,14 +1214,18 @@ def run_doctor(
         path = sh_quote(str(pkg.b_path), field=f"pkgs.{pkg.name}.b_path")
         rc, out, err = _b_exec(f"test -d {path} && test -r {path} && test -x {path}", cwd="/")
         err_msg = _err_detail(out, err)
-        detail = f"b_path {pkg.b_path} is readable" if rc == 0 else f"b_path {pkg.b_path} is unreadable"
-        _record(DoctorCheck(
-            name=f"external_pkg:{pkg.name}",
-            location="B",
-            ok=rc == 0,
-            detail=f"{detail}: {err_msg}" if err_msg and rc else detail,
-            hint=None if rc == 0 else "mount the pkg on B or configure a readable b_path",
-        ))
+        detail = (
+            f"b_path {pkg.b_path} is readable" if rc == 0 else f"b_path {pkg.b_path} is unreadable"
+        )
+        _record(
+            DoctorCheck(
+                name=f"external_pkg:{pkg.name}",
+                location="B",
+                ok=rc == 0,
+                detail=f"{detail}: {err_msg}" if err_msg and rc else detail,
+                hint=None if rc == 0 else "mount the pkg on B or configure a readable b_path",
+            )
+        )
 
     rc, out, err = _b_exec("test -w . && command -v bash && command -v make")
     err_msg = _err_detail(out, err)
@@ -1169,7 +1234,9 @@ def run_doctor(
             name="b_tools_and_workdir",
             location="B",
             ok=rc == 0,
-            detail="bash, make and writable workdir verified" if rc == 0 else (err_msg or f"rc={rc}"),
+            detail="bash, make and writable workdir verified"
+            if rc == 0
+            else (err_msg or f"rc={rc}"),
             hint=None if rc == 0 else "ensure bash, make exist on B and workdir is writable",
         )
     )
@@ -1263,7 +1330,9 @@ def run_doctor(
         )
 
     if pcfg.launcher.kind == "lsf":
-        rc_lsf, out_lsf, err_lsf = _b_exec("command -v bsub && command -v bjobs && command -v bkill")
+        rc_lsf, out_lsf, err_lsf = _b_exec(
+            "command -v bsub && command -v bjobs && command -v bkill"
+        )
         lsf_err = _err_detail(out_lsf, err_lsf)
         _record(
             DoctorCheck(

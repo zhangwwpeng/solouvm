@@ -14,7 +14,9 @@ from solouvm.report.json import (
 __all__ = ["render_text"]
 
 
-def _append_wrapped_tokens(lines: list[str], prefix: str, items: list[str], max_width: int = 100) -> None:
+def _append_wrapped_tokens(
+    lines: list[str], prefix: str, items: list[str], max_width: int = 100
+) -> None:
     if not items:
         lines.append(f"{prefix}-")
         return

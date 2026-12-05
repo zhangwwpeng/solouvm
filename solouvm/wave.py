@@ -748,6 +748,7 @@ def query_wave(
     wave_path = find_waveform(provider, run_id, job_id, try_num=try_num)
     ext = posixpath.splitext(wave_path)[1].lower()
     from dataclasses import replace
+
     from solouvm.backends import combine_setup
 
     custom_export = config.profile.extras.get("wave_export")

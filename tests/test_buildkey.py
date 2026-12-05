@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from solouvm import buildkey
-from solouvm.backends import resolve_sim_profile, get_backend
+from solouvm.backends import get_backend, resolve_sim_profile
 from solouvm.buildkey import BUILDKEY_LEN, BuildKeyResult, compute_build_key, compute_build_keys
 from solouvm.collect.files import FileEntry, FileList
 from solouvm.config.schema import (
@@ -114,13 +114,24 @@ def test_buildkey_option_placeholders_are_independent_of_root_and_run(tmp_path: 
         root = tmp_path / dirname
         files = _make_files(root)
         for placeholder, use_keys in keys.items():
-            cfg = _make_config(root, builds={"default": BuildConfig(
-                compile_opts=["-CFLAGS", f'-I"{placeholder}/my headers"'],
-                run_opts=[f"+DIR={{job_dir}}/{run_id}"],
-            )})
-            use_keys.append(compute_build_key(
-                config=cfg, files=files, backend=backend, mode="default", run_id=run_id,
-            ))
+            cfg = _make_config(
+                root,
+                builds={
+                    "default": BuildConfig(
+                        compile_opts=["-CFLAGS", f'-I"{placeholder}/my headers"'],
+                        run_opts=[f"+DIR={{job_dir}}/{run_id}"],
+                    )
+                },
+            )
+            use_keys.append(
+                compute_build_key(
+                    config=cfg,
+                    files=files,
+                    backend=backend,
+                    mode="default",
+                    run_id=run_id,
+                )
+            )
     assert keys["{root}"][0] == keys["{root}"][1]
     assert keys["{abs:root}"][0] == keys["{abs:root}"][1]
     assert keys["{root}"][0] != keys["{abs:root}"][0]

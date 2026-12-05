@@ -63,9 +63,11 @@ def _make_config(
     return Config(
         root=root,
         project="demo",
-        simulators={simulator: resolve_sim_profile(
-            {"name": simulator, "builtin": simulator, "overrides": sim or {}}
-        )},
+        simulators={
+            simulator: resolve_sim_profile(
+                {"name": simulator, "builtin": simulator, "overrides": sim or {}}
+            )
+        },
         default_simulator=simulator,
         active_simulator=simulator,
         top="tb_top",
@@ -770,8 +772,12 @@ def test_incremental_rtl_propagation_fallback_and_state_update(
     assert rc1 == 0
     assert res1.layers == ["slang", "incremental"]
     assert vlogan_args.read_text().splitlines() == [
-        "-full64", "-sverilog", "+ROOT=../../../rtl cfg", "+FILES=filelist.rtl.inc.f",
-        "-f", "filelist.rtl.inc.f",
+        "-full64",
+        "-sverilog",
+        "+ROOT=../../../rtl cfg",
+        "+FILES=filelist.rtl.inc.f",
+        "-f",
+        "filelist.rtl.inc.f",
     ]
     assert res1.incremental_files == [
         "rtl/pkg_a.sv",
@@ -1012,13 +1018,18 @@ def test_faketop_remote_and_untrackable_macro_include(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("where", ["local", "remote", "missing"])
 def test_check_absolute_placeholders_across_layers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
 ) -> None:
     root = tmp_path / "local project"
     files = _make_stub_project(root)
-    cfg = _make_config(root, sim={
-        "compile_only": "vcs -f {abs:filelist_tb} {abs:fake_top} -o {abs:check_dir}/simv",
-    })
+    cfg = _make_config(
+        root,
+        sim={
+            "compile_only": "vcs -f {abs:filelist_tb} {abs:fake_top} -o {abs:check_dir}/simv",
+        },
+    )
     cfg.builds["default"].compile_opts = ["+ROOT={abs:root}", "+DIR={abs:build_dir}"]
     provider = _local_provider(root)
     b_root = str(root.resolve()) if where == "local" else "/farm/project"
@@ -1038,7 +1049,10 @@ def test_check_absolute_placeholders_across_layers(
     monkeypatch.setattr("solouvm.check.faketop.run_check_job", run_stub)
     monkeypatch.setattr("solouvm.check.incremental.run_check_job", run_stub)
     args = {
-        "config": cfg, "files": files, "backend": cfg.profile.backend, "provider": provider,
+        "config": cfg,
+        "files": files,
+        "backend": cfg.profile.backend,
+        "provider": provider,
         "where": "local" if where == "local" else "remote",
     }
     for check in (run_faketop, run_incremental_rtl):
@@ -1053,8 +1067,12 @@ def test_check_absolute_placeholders_across_layers(
     check_dir = f"{b_root}/.solouvm/check/vcs"
     faketop = calls["check_faketop.log"]
     assert faketop[:6] == [
-        "vcs", "-f", f"{check_dir}/filelist.tb.f", f"{check_dir}/fake_top.sv",
-        "-o", f"{check_dir}/simv",
+        "vcs",
+        "-f",
+        f"{check_dir}/filelist.tb.f",
+        f"{check_dir}/fake_top.sv",
+        "-o",
+        f"{check_dir}/simv",
     ]
     assert len(calls) == 2
     for argv in calls.values():

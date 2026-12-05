@@ -173,8 +173,12 @@ def test_invalid_case_alias(alias: object) -> None:
     ],
 )
 def test_case_alias_conflict_reports_both_sources(
-    project: Path, first_alias: str, second_alias: str | None,
-    line: int, other_line: int, other_name: str,
+    project: Path,
+    first_alias: str,
+    second_alias: str | None,
+    line: int,
+    other_line: int,
+    other_name: str,
 ) -> None:
     case_file = _write(
         project / "case.py",
@@ -276,7 +280,7 @@ def test_collect_cases_from_case_dirs_without_case_py(project: Path) -> None:
 def test_collect_cases_merges_case_py_and_case_dirs(project: Path) -> None:
     _write(
         project / "solouvm.conf.py",
-        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',  # noqa: E501  # fixture config literal
     )
     _write(project / "case.py", 'from solouvm import Case\nCASES = [Case(name="root_case")]\n')
     _write(project / "cases" / "sub.py", 'from solouvm import Case\nCASE = Case(name="sub_case")\n')
@@ -289,7 +293,7 @@ def test_collect_cases_merges_case_py_and_case_dirs(project: Path) -> None:
 def test_collect_cases_allows_importing_project_modules(project: Path) -> None:
     _write(
         project / "solouvm.conf.py",
-        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',  # noqa: E501  # fixture config literal
     )
     _write(project / "case_helpers_t1a.py", 'SHARED_OWNER = "team-axi"\n')
     _write(
@@ -312,7 +316,7 @@ def test_collect_cases_missing_files_raises_cfg_not_found(project: Path) -> None
 
     _write(
         project / "solouvm.conf.py",
-        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',  # noqa: E501  # fixture config literal
     )
     (project / "cases").mkdir()
     _raises("CFG_NOT_FOUND", collect_cases, _load(project))
@@ -340,7 +344,7 @@ def test_collect_cases_load_errors_and_line_numbers(project: Path) -> None:
 def test_collect_cases_validates_duplicates_and_builds(project: Path) -> None:
     _write(
         project / "solouvm.conf.py",
-        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top", "case_dirs": ["cases"]}\n',  # noqa: E501  # fixture config literal
     )
     _write(
         project / "case.py",

@@ -138,8 +138,12 @@ class LocalTransport:
         return proc.returncode, proc.stdout, proc.stderr
 
     def spawn(
-        self, argv: Sequence[str], *, cwd: str = ".",
-        stdout: int | None = None, stderr: int | None = None,
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str = ".",
+        stdout: int | None = None,
+        stderr: int | None = None,
     ) -> Process:
         """Spawn ``argv`` in a new session so the process tree can be terminated cleanly."""
         if not argv:

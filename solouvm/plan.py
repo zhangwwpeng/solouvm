@@ -495,7 +495,11 @@ def _plan_to_dict(plan: Plan) -> dict[str, object]:
         "created_at": stamp.isoformat(timespec="seconds"),
         "parent_run": plan.parent_run,
         "provider": plan.provider,
-        **({"simulator": plan.simulator, "sim_builtin": plan.sim_builtin} if not plan.legacy else {}),
+        **(
+            {"simulator": plan.simulator, "sim_builtin": plan.sim_builtin}
+            if not plan.legacy
+            else {}
+        ),
         **({"packages": plan.packages} if plan.packages is not None and not plan.legacy else {}),
         "selection": _ordered_selection(plan.selection),
         "builds": {k: plan.builds[k] for k in sorted(plan.builds)},
@@ -739,14 +743,18 @@ def read_plan(path: Path) -> Plan:
         builtin = data.get("sim_builtin")
         if not SIMULATOR_NAME.fullmatch(simulator):
             raise ConfigError(f"invalid plan simulator {simulator!r}", file=path)
-        if "sim_builtin" not in data or (builtin is not None and (
-            not isinstance(builtin, str) or builtin not in BACKENDS
-        )):
+        if "sim_builtin" not in data or (
+            builtin is not None and (not isinstance(builtin, str) or builtin not in BACKENDS)
+        ):
             raise ConfigError(f"invalid plan sim_builtin {builtin!r}", file=path)
         if "packages" in data:
             packages = data["packages"]
-            if not isinstance(packages, list) or not all(isinstance(name, str) for name in packages):
-                raise ConfigError("plan field 'packages' must be a list of package names", file=path)
+            if not isinstance(packages, list) or not all(
+                isinstance(name, str) for name in packages
+            ):
+                raise ConfigError(
+                    "plan field 'packages' must be a list of package names", file=path
+                )
             for name in packages:
                 _validate_safe_segment(name, "package name", path)
             if len(set(packages)) != len(packages):

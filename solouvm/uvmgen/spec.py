@@ -266,9 +266,15 @@ class Env:
         agents = _to_tuple(owner, "agents", self.agents, Agent, "Agent")
         by_name: dict[str, Agent] = {}
         reserved = {"cfg", "vsqr", "has_scoreboard", "build_sub_cfgs"}
-        reserved.update(name for name, enabled in (
-            ("scb", self.scoreboard), ("ref_model", self.ref_model), ("cov", self.coverage),
-        ) if enabled)
+        reserved.update(
+            name
+            for name, enabled in (
+                ("scb", self.scoreboard),
+                ("ref_model", self.ref_model),
+                ("cov", self.coverage),
+            )
+            if enabled
+        )
         for ag in agents:
             if ag.name in reserved:
                 raise _spec_error(f"{owner}: agent name {ag.name!r} is reserved")

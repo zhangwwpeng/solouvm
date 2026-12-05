@@ -10,7 +10,12 @@ from dataclasses import replace
 from pathlib import Path
 
 from solouvm import runtime
-from solouvm.collect.files import DEFAULT_FILELIST_PRIORITY, FILELIST_NAME, FileList, load_filelist_meta
+from solouvm.collect.files import (
+    DEFAULT_FILELIST_PRIORITY,
+    FILELIST_NAME,
+    FileList,
+    load_filelist_meta,
+)
 from solouvm.config.pkg import Pkg, check_inline_filelist
 from solouvm.config.schema import Config, PackageConfig
 from solouvm.errors import ConfigError, InfraError, SolouvmError
@@ -18,6 +23,7 @@ from solouvm.providers.base import log_command
 
 PACKAGES_DIR = ".solouvm/packages"
 IGNORED_DIRS = {".git", ".svn", "__pycache__"}
+
 
 def _run_git(args: Sequence[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     cmd = ["git", *args] if cwd is None else ["git", "-C", str(cwd), *args]
@@ -51,9 +57,7 @@ def _clone_package_repo(pkg_name: str, repo: str, ref: str | None, clone_dir: Pa
                 hint=f"check pkgs.{pkg_name}.git URL and git access",
             )
     else:
-        proc = _run_git(
-            ["clone", "--depth", "1", "--branch", ref, "--", repo, str(clone_dir)]
-        )
+        proc = _run_git(["clone", "--depth", "1", "--branch", ref, "--", repo, str(clone_dir)])
         if proc.returncode != 0:
             if clone_dir.exists():
                 shutil.rmtree(clone_dir)
@@ -144,15 +148,17 @@ def package_snapshot(config: Config) -> list[dict[str, object]]:
         repo = _pkg_repo_dir(config.root, package)
         commit = _git_metadata(repo, "rev-parse", "HEAD") or None
         status = _git_metadata(repo, "status", "--porcelain") if commit is not None else None
-        result.append({
-            "name": package.name,
-            "source_kind": "git" if package.git is not None else "path",
-            "source": package.git if package.git is not None else package.path,
-            "ref": package.ref,
-            "subdir": package.subdir,
-            "commit": commit,
-            "dirty": bool(status) if status is not None else None,
-        })
+        result.append(
+            {
+                "name": package.name,
+                "source_kind": "git" if package.git is not None else "path",
+                "source": package.git if package.git is not None else package.path,
+                "ref": package.ref,
+                "subdir": package.subdir,
+                "commit": commit,
+                "dirty": bool(status) if status is not None else None,
+            }
+        )
     return result
 
 
@@ -298,7 +304,9 @@ def package_sync_files(root: Path, config: Config) -> list[str]:
 
 
 def _unified_pkg_variants(
-    config: Config, *, all_simulators: bool = False,
+    config: Config,
+    *,
+    all_simulators: bool = False,
 ) -> dict[str, tuple[Pkg, list[str]]]:
     assert config.pkgs is not None
     variants: dict[str, tuple[Pkg, list[str]]] = {}
@@ -312,10 +320,14 @@ def _unified_pkg_variants(
 
 
 def _unified_git_config(config: Config, variants: Iterable[tuple[Pkg, list[str]]]) -> Config:
-    return replace(config, packages={
-        pkg.name: PackageConfig(name=pkg.name, git=pkg.git, ref=pkg.ref)
-        for pkg, _ in variants if pkg.git is not None
-    })
+    return replace(
+        config,
+        packages={
+            pkg.name: PackageConfig(name=pkg.name, git=pkg.git, ref=pkg.ref)
+            for pkg, _ in variants
+            if pkg.git is not None
+        },
+    )
 
 
 def list_packages(config: Config, *, all_simulators: bool = False) -> list[dict[str, object]]:
@@ -334,7 +346,9 @@ def list_packages(config: Config, *, all_simulators: bool = False) -> list[dict[
                 check_inline_filelist(filelist, f"pkg {pkg.name!r} FILES")
             except ConfigError as exc:
                 error = exc.message
-            if error is None and (not pkg.root.is_dir() or not os.access(pkg.root, os.R_OK | os.X_OK)):
+            if error is None and (
+                not pkg.root.is_dir() or not os.access(pkg.root, os.R_OK | os.X_OK)
+            ):
                 error = f"source directory missing or unreadable: {pkg.root}"
         elif not filelist.is_file() or not os.access(filelist, os.R_OK):
             error = f"filelist missing or unreadable: {filelist}"
@@ -346,16 +360,24 @@ def list_packages(config: Config, *, all_simulators: bool = False) -> list[dict[
                 depends = list(meta.depends)
             except SolouvmError as exc:
                 error = exc.message
-        rows.append({
-            "name": pkg.name, "source_kind": "git" if pkg.git else "dotf" if pkg.dotf else "path",
-            "source": pkg.source, "ref": pkg.ref,
-            "subdir": str(pkg.root.relative_to(checkout)) if pkg.root != checkout else None,
-            "path": str(checkout), "root_dir": str(pkg.root), "exists": pkg.root.is_dir(),
-            "commit": _best_effort_commit(checkout) if pkg.git and checkout.is_dir() else None,
-            "priority": DEFAULT_FILELIST_PRIORITY if priority is None else priority,
-            "depends": depends, "filelist_ok": error is None, "error": error,
-            "simulators": simulators,
-        })
+        rows.append(
+            {
+                "name": pkg.name,
+                "source_kind": "git" if pkg.git else "dotf" if pkg.dotf else "path",
+                "source": pkg.source,
+                "ref": pkg.ref,
+                "subdir": str(pkg.root.relative_to(checkout)) if pkg.root != checkout else None,
+                "path": str(checkout),
+                "root_dir": str(pkg.root),
+                "exists": pkg.root.is_dir(),
+                "commit": _best_effort_commit(checkout) if pkg.git and checkout.is_dir() else None,
+                "priority": DEFAULT_FILELIST_PRIORITY if priority is None else priority,
+                "depends": depends,
+                "filelist_ok": error is None,
+                "error": error,
+                "simulators": simulators,
+            }
+        )
     return rows
 
 

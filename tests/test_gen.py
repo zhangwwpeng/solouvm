@@ -105,30 +105,60 @@ def _make_files() -> FileList:
     )
 
 
-@pytest.mark.parametrize(("override", "expected"), [
-    ({}, ["-ntb_opts", "uvm-1.2"]),
-    ({"ntb_opts": ""}, []),
-    ({"ntb_opts": "-ntb_opts uvm-1.1d"}, ["-ntb_opts", "uvm-1.1d"]),
-    ({"ntb_opts": '-ntb_opts "custom version"'}, ["-ntb_opts", "custom version"]),
-])
-def test_vcs_ntb_opts_in_compile_commands(tmp_path: Path, override: dict, expected: list[str]) -> None:
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        ({}, ["-ntb_opts", "uvm-1.2"]),
+        ({"ntb_opts": ""}, []),
+        ({"ntb_opts": "-ntb_opts uvm-1.1d"}, ["-ntb_opts", "uvm-1.1d"]),
+        ({"ntb_opts": '-ntb_opts "custom version"'}, ["-ntb_opts", "custom version"]),
+    ],
+)
+def test_vcs_ntb_opts_in_compile_commands(
+    tmp_path: Path, override: dict, expected: list[str]
+) -> None:
     config = _make_config(tmp_path)
     backend = get_backend("vcs", override)
     plan = _make_plan()
     recipe = render_run_mk(
-        plan=plan, config=config, files=_make_files(), build_keys=plan.builds,
-        backend=backend, version="0.1.0",
+        plan=plan,
+        config=config,
+        files=_make_files(),
+        build_keys=plan.builds,
+        backend=backend,
+        version="0.1.0",
     )
     build = next(line for line in recipe.splitlines() if line.lstrip().startswith("-- vcs "))
     assert shlex.split(build) == [
-        "--", "vcs", "-full64", "-sverilog", *expected, "-timescale=1ns/1ps",
-        "-kdb", "-debug_access+all", "-f", "filelist.f", "-top", "tb_top", "-o", "simv",
+        "--",
+        "vcs",
+        "-full64",
+        "-sverilog",
+        *expected,
+        "-timescale=1ns/1ps",
+        "-kdb",
+        "-debug_access+all",
+        "-f",
+        "filelist.f",
+        "-top",
+        "tb_top",
+        "-o",
+        "simv",
     ]
     check, primary_bin = expand_compile_only_cmd(backend, config)
     assert primary_bin == "vcs"
     assert check == [
-        "vcs", "-full64", "-sverilog", *expected, "-f", "filelist.tb.f", "fake_top.sv",
-        "-top", "solouvm_fake_top", "-o", "./simv",
+        "vcs",
+        "-full64",
+        "-sverilog",
+        *expected,
+        "-f",
+        "filelist.tb.f",
+        "fake_top.sv",
+        "-top",
+        "solouvm_fake_top",
+        "-o",
+        "./simv",
     ]
 
 
@@ -151,8 +181,12 @@ def test_vcs_ntb_opts_build_key_tracks_effective_words(tmp_path: Path) -> None:
 
     def key(overrides: dict) -> str:
         return compute_build_keys(
-            config=config, files=files, backend=get_backend("vcs", overrides),
-            modes=["default"], run_id="test", save_cache=False,
+            config=config,
+            files=files,
+            backend=get_backend("vcs", overrides),
+            modes=["default"],
+            run_id="test",
+            save_cache=False,
         ).keys["default"]
 
     legacy_build = (
@@ -523,13 +557,19 @@ def test_option_placeholders_survive_plan_and_make(tmp_path: Path, launcher: str
     root = tmp_path / "with space"
     root.mkdir()
     (root / "record.sh").write_text('printf "%s\\n" "$@" > argv.txt\n', encoding="utf-8")
-    backend = get_backend("fake", {
-        "build": "bash {root}/record.sh",
-        "run": "true && bash {root}/record.sh",
-    })
+    backend = get_backend(
+        "fake",
+        {
+            "build": "bash {root}/record.sh",
+            "run": "true && bash {root}/record.sh",
+        },
+    )
     build_raw = [
-        "+ROOT={root}", "+DIR={build_dir}", "+LISTS={filelist},{filelist_rtl},"
-        "{filelist_tb},{filelist_top}", "+TOP={top}", "+SIM={simv}/{simv_name}",
+        "+ROOT={root}",
+        "+DIR={build_dir}",
+        "+LISTS={filelist},{filelist_rtl},{filelist_tb},{filelist_top}",
+        "+TOP={top}",
+        "+SIM={simv}/{simv_name}",
     ]
     mode_args = ["+BUILD={build_dir}"]
     global_args = ["+JOB={job_dir}", "+ROOT={root}"]
@@ -545,15 +585,23 @@ def test_option_placeholders_survive_plan_and_make(tmp_path: Path, launcher: str
     provider = ProviderConfig(name="local")
     provider.launcher.kind = launcher
     cfg = _make_config(
-        root, simulator="fake", providers={"local": provider},
+        root,
+        simulator="fake",
+        providers={"local": provider},
         builds={"default": BuildConfig(compile_opts=build_raw, run_opts=mode_args)},
         run=RunConfig(opts=global_args),
     )
     plan = build_plan(
-        cases=Suite(name="suite", opts=suite_args, cases=[
-            Case(name="burst", seeds=[7], opts=case_args),
-        ]).expand(),
-        config=cfg, run_id="args-test", builds={"default": "3c9e1f2a1234"},
+        cases=Suite(
+            name="suite",
+            opts=suite_args,
+            cases=[
+                Case(name="burst", seeds=[7], opts=case_args),
+            ],
+        ).expand(),
+        config=cfg,
+        run_id="args-test",
+        builds={"default": "3c9e1f2a1234"},
     )
     plan_path = root / "plan.json"
     write_plan(plan_path, plan)
@@ -564,24 +612,35 @@ def test_option_placeholders_survive_plan_and_make(tmp_path: Path, launcher: str
     submit = ["SUBMIT=bash -c"] if launcher == "lsf" else []
     result = subprocess.run(
         ["make", "-f", ".solouvm/runs/args-test/run.mk", "regress", "TRY=2", "WAVE=1", *submit],
-        cwd=root, capture_output=True, text=True, timeout=30, check=False,
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     build = root / ".solouvm/build/default/fake/3c9e1f2a1234"
     assert (build / "argv.txt").read_text().splitlines() == [
-        "+ROOT=../../../../..", "+DIR=.",
+        "+ROOT=../../../../..",
+        "+DIR=.",
         "+LISTS=filelist.f,filelist.rtl.f,filelist.tb.f,filelist.top.f",
-        "+TOP=tb_top", "+SIM=fake_sim.sh/fake_sim.sh",
+        "+TOP=tb_top",
+        "+SIM=fake_sim.sh/fake_sim.sh",
     ]
     attempt = root / ".solouvm/runs/args-test/burst__7/try2"
     argv = (attempt / "argv.txt").read_text().splitlines()
     assert argv[4:-2] == [
-        "+JOB=.", "+ROOT=../../../../..", "+BUILD=../../../../build/default/fake/3c9e1f2a1234",
-        "+ID=burst__7", "+CASE=burst:7:axi_smoke_test",
+        "+JOB=.",
+        "+ROOT=../../../../..",
+        "+BUILD=../../../../build/default/fake/3c9e1f2a1234",
+        "+ID=burst__7",
+        "+CASE=burst:7:axi_smoke_test",
         "+LITERAL={root} {1,2} {pkg_commit:vip} {}",
         "+ENV=${VAR:-{root}} $ORIGIN $(ROOT)",
         '+TEXT=burst says "it\'s $5"',
-        "$(printf surprise)", "&&", "+fake_wave",
+        "$(printf surprise)",
+        "&&",
+        "+fake_wave",
     ]
 
 
@@ -590,20 +649,26 @@ def test_absolute_placeholders_execute_at_local_attempt(tmp_path: Path, launcher
     root = (tmp_path / "project with space").resolve()
     root.mkdir()
     (root / "record.sh").write_text('printf "%s\\n" "$@" > argv.txt\n', encoding="utf-8")
-    profile = resolve_sim_profile({
-        "name": "fake", "builtin": "fake",
-        "overrides": {
-            "build": "bash {abs:root}/record.sh {abs:filelist}",
-            "run": "true && bash {abs:root}/record.sh {abs:job_dir}",
-            "wave": "+WAVE={abs:job_dir}/trace",
-            "version": 'printf "%s" "{abs:root}"',
-        },
-    })
+    profile = resolve_sim_profile(
+        {
+            "name": "fake",
+            "builtin": "fake",
+            "overrides": {
+                "build": "bash {abs:root}/record.sh {abs:filelist}",
+                "run": "true && bash {abs:root}/record.sh {abs:job_dir}",
+                "wave": "+WAVE={abs:job_dir}/trace",
+                "version": 'printf "%s" "{abs:root}"',
+            },
+        }
+    )
     provider = ProviderConfig(name="local")
     provider.launcher.kind = launcher
     raw = ["{abs:build_dir}", "{job_dir}", "{{abs:root}}", "${VAR:-{abs:root}}", "$(TRY)"]
     config = _make_config(
-        root, simulator="fake", simulators={"fake": profile}, providers={"local": provider},
+        root,
+        simulator="fake",
+        simulators={"fake": profile},
+        providers={"local": provider},
         builds={"default": BuildConfig(compile_opts=["{abs:build_dir}", "{root}"])},
     )
     plan = _make_plan(jobs=[_make_job(opts=raw)])
@@ -614,25 +679,40 @@ def test_absolute_placeholders_execute_at_local_attempt(tmp_path: Path, launcher
     submit = ["SUBMIT=bash -c"] if launcher == "lsf" else []
     result = subprocess.run(
         ["make", "-f", str(run_dir / "run.mk"), "regress", "TRY=2", "WAVE=1", *submit],
-        cwd=root, capture_output=True, text=True, timeout=30, check=False,
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     build = root / ".solouvm/build/default/fake" / plan.builds["default"]
     assert (build / "argv.txt").read_text().splitlines() == [
-        str(build / "filelist.f"), str(build), "../../../../..",
+        str(build / "filelist.f"),
+        str(build),
+        "../../../../..",
     ]
     assert (build / ".b-root").read_text().strip() == str(root)
     attempt = root / plan.jobs[0].dir / "try2"
     args = (attempt / "argv.txt").read_text().splitlines()
     assert args[0] == str(attempt)
     assert args[-8:-2] == [
-        str(build), ".", "{abs:root}", "${VAR:-{abs:root}}", "$(TRY)", f"+WAVE={attempt}/trace",
+        str(build),
+        ".",
+        "{abs:root}",
+        "${VAR:-{abs:root}}",
+        "$(TRY)",
+        f"+WAVE={attempt}/trace",
     ]
     if launcher == "make":
         (build / ".b-root").write_text("/previous/root\n", encoding="utf-8")
         stale = subprocess.run(
             ["make", "-f", str(run_dir / "run.mk"), "build"],
-            cwd=root, capture_output=True, text=True, timeout=30, check=False,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
         )
         assert stale.returncode != 0
         assert "another B project root; run solouvm gen again" in stale.stdout + stale.stderr
@@ -640,13 +720,19 @@ def test_absolute_placeholders_execute_at_local_attempt(tmp_path: Path, launcher
 
 @pytest.mark.parametrize("b_root", ["/farm/resolved project", None])
 def test_gen_probes_remote_root_for_absolute_placeholders(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, b_root: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    b_root: str | None,
 ) -> None:
     provider_cfg = ProviderConfig(
-        name="farm", transport=TransportConfig(kind="ssh", host="test", workdir="relative"),
+        name="farm",
+        transport=TransportConfig(kind="ssh", host="test", workdir="relative"),
     )
     config = _make_config(
-        tmp_path, simulator="fake", provider="farm", providers={"farm": provider_cfg},
+        tmp_path,
+        simulator="fake",
+        provider="farm",
+        providers={"farm": provider_cfg},
         builds={"default": BuildConfig(compile_opts=["+ROOT={abs:root}"])},
     )
     plan = _make_plan(provider="farm", jobs=[_make_job(opts=["+RUN={abs:build_dir}"])])
@@ -683,14 +769,21 @@ def test_gen_probes_remote_root_for_absolute_placeholders(
     ],
 )
 def test_render_run_mk_rejects_invalid_option_placeholders(
-    tmp_path: Path, compile_opts: list[str], case_opts: list[str], field: str, name: str,
+    tmp_path: Path,
+    compile_opts: list[str],
+    case_opts: list[str],
+    field: str,
+    name: str,
 ) -> None:
     cfg = _make_config(tmp_path, builds={"default": BuildConfig(compile_opts=compile_opts)})
     plan = _make_plan(jobs=[_make_job(opts=case_opts)])
     with pytest.raises(ConfigError) as caught:
         render_run_mk(
-            plan=plan, config=cfg, files=_make_files(),
-            build_keys=plan.builds, backend=get_backend("vcs"),
+            plan=plan,
+            config=cfg,
+            files=_make_files(),
+            build_keys=plan.builds,
+            backend=get_backend("vcs"),
         )
     assert caught.value.code == "CFG_INVALID"
     assert field in caught.value.message
@@ -908,7 +1001,7 @@ def test_render_run_mk_wraps_compound_shell_commands(tmp_path: Path) -> None:
         backend=compound_run,
     )
     assert "bash -c 'echo prep && vsim -c tb_top " in mk_run
-    assert "+SOLOUVM_JOB_ID=smoke__1 \"$$@\"' _ " in mk_run
+    assert '+SOLOUVM_JOB_ID=smoke__1 "$$@"\' _ ' in mk_run
     assert "$(if $(filter 1,$(WAVE)),-wlf ./wave.wlf" in mk_run
 
 

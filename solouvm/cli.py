@@ -52,6 +52,8 @@ from solouvm.notes import (
 )
 from solouvm.ops import (
     DoctorCheck,
+    ValidationIssue,
+    ValidationReport,
     format_doctor_check,
     format_doctor_summary,
     format_placeholders,
@@ -62,8 +64,6 @@ from solouvm.ops import (
     show_config,
     show_help,
     validate_project,
-    ValidationIssue,
-    ValidationReport,
 )
 from solouvm.packages import (
     collect_project_files,
@@ -71,8 +71,8 @@ from solouvm.packages import (
     sync_packages,
     update_packages,
 )
-from solouvm.plan import Plan, build_plan, check_plan_packages, read_plan
 from solouvm.pkg_view import show_pkg_files
+from solouvm.plan import Plan, build_plan, check_plan_packages, read_plan
 from solouvm.providers import Provider, get_provider
 from solouvm.report import render_report, write_reports
 from solouvm.report.json import compare_results, read_results_json
@@ -94,7 +94,18 @@ __all__ = ["VERSION", "main"]
 
 VERSION = __version__
 _DEFAULT_LIMIT = 50
-_HISTORICAL = {"judge", "wave", "explain", "status", "log", "stop", "cov merge", "cov report", "report", "rerun"}
+_HISTORICAL = {
+    "judge",
+    "wave",
+    "explain",
+    "status",
+    "log",
+    "stop",
+    "cov merge",
+    "cov report",
+    "report",
+    "rerun",
+}
 _LEGACY_READS = {"status", "log", "explain", "report"}
 _PACKAGE_CHECK_COMMANDS = {"judge", "rerun", "cov merge", "cov report"}
 
@@ -120,7 +131,9 @@ def _load_ctx(args: argparse.Namespace) -> tuple[Config, Provider]:
     config = args.project_config
     plan = getattr(args, "historical_plan", None)
     requested = getattr(args, "sim", None)
-    if plan is not None and not (args.canon_cmd == "rerun" and requested and requested != plan.simulator):
+    if plan is not None and not (
+        args.canon_cmd == "rerun" and requested and requested != plan.simulator
+    ):
         return config, get_provider(config, config.provider_override or plan.provider)
     return config, get_provider(config)
 
@@ -139,9 +152,13 @@ def _select_command(args: argparse.Namespace, config: Config) -> None:
         args.historical_plan = plan
         if plan.legacy:
             if command not in _LEGACY_READS:
-                raise ConfigError(f"run {actual} is a legacy record; regenerate it with the current configuration")
+                raise ConfigError(
+                    f"run {actual} is a legacy record; regenerate it with the current configuration"
+                )
             if requested:
-                raise ConfigError(f"run {actual} is a legacy record with no recorded simulator instance")
+                raise ConfigError(
+                    f"run {actual} is a legacy record with no recorded simulator instance"
+                )
             return
         if command == "rerun" and requested and requested != plan.simulator:
             runtime.bind(config.select_simulator(requested))
@@ -152,12 +169,16 @@ def _select_command(args: argparse.Namespace, config: Config) -> None:
             )
         if plan.simulator not in config.simulators:
             raise ConfigError(
-                f"run {actual} used simulator {plan.simulator}, which is no longer declared in CFG['simulators']",
+                f"run {actual} used simulator {plan.simulator}, "
+                "which is no longer declared in CFG['simulators']",
                 hint="restore the entry or regenerate the run",
             )
         profile = config.select_simulator(plan.simulator)
         if profile.builtin != plan.sim_builtin:
-            raise ConfigError(f"run {actual}: simulator {plan.simulator} has been rebound to a different built-in family")
+            raise ConfigError(
+                f"run {actual}: simulator {plan.simulator} has been rebound "
+                "to a different built-in family"
+            )
         if command in _PACKAGE_CHECK_COMMANDS:
             check_plan_packages(config, plan)
         runtime.bind(profile)
@@ -253,7 +274,8 @@ def _resolve_run_provider(
         plan = read_plan(run_dir(config.root, actual_run) / "plan.json")
         if (
             args.canon_cmd in _PACKAGE_CHECK_COMMANDS
-            and plan.packages is not None and plan.simulator in config.simulators
+            and plan.packages is not None
+            and plan.simulator in config.simulators
         ):
             check_plan_packages(config.for_simulator(plan.simulator), plan)
     if getattr(args, "provider", None):
@@ -318,21 +340,32 @@ def _cmd_files(args: argparse.Namespace) -> int:
 
 def _cmd_validate(args: argparse.Namespace) -> int:
     if exc := getattr(args, "validation_error", None):
-        report = ValidationReport(issues=[
-            ValidationIssue(file=exc.file, line=exc.line, severity="error",
-                            message=exc.message, code=exc.code, hint=exc.hint)
-        ])
+        report = ValidationReport(
+            issues=[
+                ValidationIssue(
+                    file=exc.file,
+                    line=exc.line,
+                    severity="error",
+                    message=exc.message,
+                    code=exc.code,
+                    hint=exc.hint,
+                )
+            ]
+        )
     else:
         config = args.project_config
         report = ValidationReport(issues=[])
-        for name in ([args.sim] if args.sim else config.simulators):
+        for name in [args.sim] if args.sim else config.simulators:
             variant = config if name == config.active_simulator else config.for_simulator(name)
             with runtime.use_simulator(variant.profile):
                 checked = validate_project(
-                    config.root, config=variant,
+                    config.root,
+                    config=variant,
                     warn_missing_packages=args.sim is None and name != config.default_simulator,
                 )
-            report.issues.extend(replace(issue, message=f"[sim={name}] {issue.message}") for issue in checked.issues)
+            report.issues.extend(
+                replace(issue, message=f"[sim={name}] {issue.message}") for issue in checked.issues
+            )
     exit_code = 0 if report.ok else 2
     if ui.is_json_mode():
         data = {
@@ -400,32 +433,46 @@ def _cmd_list(args: argparse.Namespace) -> int:
         bugs = {"open": counts["open"], "fixed": counts["fixed"]}
         bugs["total"] = bugs["open"] + bugs["fixed"]
         if ui.is_json_mode():
-            records.append({
-                "name": case.name,
-                "alias": case.alias,
-                "group": list(case.groups),
-                "file": filename,
-                "line": source.line,
-                "stage": case.stage,
-                "tags": list(case.tags),
-                "owner": case.owner or None,
-                "bugs": bugs,
-            })
+            records.append(
+                {
+                    "name": case.name,
+                    "alias": case.alias,
+                    "group": list(case.groups),
+                    "file": filename,
+                    "line": source.line,
+                    "stage": case.stage,
+                    "tags": list(case.tags),
+                    "owner": case.owner or None,
+                    "bugs": bugs,
+                }
+            )
         else:
             location = f"{filename}:{source.line}" if source.line is not None else filename
-            rows.append([
-                case.name, case.alias or "-", ",".join(case.groups) or "-", location, case.stage,
-                ",".join(case.tags) or "-", case.owner or "-", str(bugs["total"]),
-            ])
+            rows.append(
+                [
+                    case.name,
+                    case.alias or "-",
+                    ",".join(case.groups) or "-",
+                    location,
+                    case.stage,
+                    ",".join(case.tags) or "-",
+                    case.owner or "-",
+                    str(bugs["total"]),
+                ]
+            )
     if ui.is_json_mode():
         output.emit_json(
-            "list", {"total_cases": len(sources), "cases": records},
-            truncated=trunc, next_=["solouvm plan", "solouvm gen"],
+            "list",
+            {"total_cases": len(sources), "cases": records},
+            truncated=trunc,
+            next_=["solouvm plan", "solouvm gen"],
         )
         return 0
     ui.table(
         ["CASE", "ALIAS", "GROUP", "FILE", "STAGE", "TAGS", "OWNER", "BUGS"],
-        rows, limit=0, right_align=[False, False, False, False, False, False, False, True],
+        rows,
+        limit=0,
+        right_align=[False, False, False, False, False, False, False, True],
     )
     if trunc:
         ui.info(f"... omitted {trunc['omitted']}; use {trunc['more']}")
@@ -450,7 +497,9 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         allow_empty=args.allow_empty,
         force=True,
         order=args.order,
-        durations=case_durations(config.root, simulator=config.active_simulator) if args.order == "duration" else None,
+        durations=case_durations(config.root, simulator=config.active_simulator)
+        if args.order == "duration"
+        else None,
         shard=args.shard,
         on_warning=warns.append,
         rng_seed=getattr(args, "shard_seed", None),
@@ -480,8 +529,13 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         return 0
     rows = [
         [
-            j.job_id, j.case, cmap[j.case].alias or "-", str(j.seed), j.build,
-            ",".join(j.tags) or "-", cmap[j.case].stage,
+            j.job_id,
+            j.case,
+            cmap[j.case].alias or "-",
+            str(j.seed),
+            j.build,
+            ",".join(j.tags) or "-",
+            cmap[j.case].stage,
         ]
         for j in shown
     ]
@@ -498,7 +552,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     config = args.project_config
     json_mode = ui.is_json_mode()
     checks: list[DoctorCheck] = []
-    for name in ([args.sim] if args.sim else config.simulators):
+    for name in [args.sim] if args.sim else config.simulators:
         variant = config if name == config.active_simulator else config.for_simulator(name)
         required = args.sim is not None or name == config.default_simulator
 
@@ -519,6 +573,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 probe, _ = run_doctor(variant, get_provider(variant))
             checks.extend(_decorate(check) for check in probe)
         else:
+
             def _on_check(check: DoctorCheck, *, _dec=_decorate) -> None:
                 decorated = _dec(check)
                 checks.append(decorated)
@@ -564,7 +619,9 @@ def _cmd_new(args: argparse.Namespace) -> int:
 
 def _cmd_uvm_sync(args: argparse.Namespace) -> int:
     config, _ = _load_ctx(args)
-    rep = uvm_sync(config.root, env=args.env_name, agent=args.agent_name, dry_run=args.dry_run, config=config)
+    rep = uvm_sync(
+        config.root, env=args.env_name, agent=args.agent_name, dry_run=args.dry_run, config=config
+    )
     data = {
         "dry_run": rep.dry_run,
         "updated": [p.as_posix() for p in rep.updated],
@@ -643,7 +700,8 @@ def _plan_for_exec(config: Config, provider: Provider, args: argparse.Namespace)
             order=getattr(args, "order", "name"),
             durations=(
                 case_durations(config.root, simulator=config.active_simulator)
-                if getattr(args, "order", None) == "duration" else None
+                if getattr(args, "order", None) == "duration"
+                else None
             ),
             shard=getattr(args, "shard", None),
             on_warning=warns.append,
@@ -814,17 +872,31 @@ def _cmd_check(args: argparse.Namespace) -> int:
 def _cmd_status(args: argparse.Namespace) -> int:
     config, provider = _load_ctx(args)
     if args.run_id is None and not args.watch:
-        entries = [entry for entry in list_history(config.root)
-                   if not args.sim or (not entry["legacy"] and entry["simulator"] == args.sim)]
-        shown, truncated = output.truncate_items(entries, _limit(args), more="solouvm status --limit 0")
+        entries = [
+            entry
+            for entry in list_history(config.root)
+            if not args.sim or (not entry["legacy"] and entry["simulator"] == args.sim)
+        ]
+        shown, truncated = output.truncate_items(
+            entries, _limit(args), more="solouvm status --limit 0"
+        )
         if ui.is_json_mode():
             output.emit_json("status", {"runs": shown}, truncated=truncated)
         else:
-            ui.table(["RUN", "SIMULATOR", "STATUS"], [
-                [str(entry["run_id"]),
-                 f"{entry['simulator'] or '-'} (legacy)" if entry["legacy"] else str(entry["simulator"] or "-"),
-                 str(entry["status"])] for entry in shown
-            ], limit=0)
+            ui.table(
+                ["RUN", "SIMULATOR", "STATUS"],
+                [
+                    [
+                        str(entry["run_id"]),
+                        f"{entry['simulator'] or '-'} (legacy)"
+                        if entry["legacy"]
+                        else str(entry["simulator"] or "-"),
+                        str(entry["status"]),
+                    ]
+                    for entry in shown
+                ],
+                limit=0,
+            )
             if truncated:
                 ui.info(f"... omitted {truncated['omitted']}; use {truncated['more']}")
         return 0
@@ -844,22 +916,27 @@ def _cmd_status(args: argparse.Namespace) -> int:
     s = snap["summary"]
     sim_val = f"{snap['simulator'] or '-'}{' (legacy)' if snap['legacy'] else ''}"
     ui.raw(
-        ui.format_kv([
-            ("RUN", snap["run_id"]),
-            ("SIMULATOR", sim_val),
-            ("DONE", f"{s['done']}/{s['total']}"),
-            ("RUNNING", s["running"]),
-            ("QUEUED", s["queued"]),
-            ("ACTIVE", snap["active"]),
-        ])
+        ui.format_kv(
+            [
+                ("RUN", snap["run_id"]),
+                ("SIMULATOR", sim_val),
+                ("DONE", f"{s['done']}/{s['total']}"),
+                ("RUNNING", s["running"]),
+                ("QUEUED", s["queued"]),
+                ("ACTIVE", snap["active"]),
+            ]
+        )
     )
     return 0
 
 
 def _cmd_log(args: argparse.Namespace) -> int:
     config, provider = _load_ctx(args)
-    actual_run = (_latest_sim_run(config, args.sim) if args.run_id is None and args.sim
-                  else resolve_run_id(config.root, args.run_id))
+    actual_run = (
+        _latest_sim_run(config, args.sim)
+        if args.run_id is None and args.sim
+        else resolve_run_id(config.root, args.run_id)
+    )
     provider, plan = _resolve_run_provider(config, provider, args, actual_run)
     data = pipeline.read_job_log(
         config=config,
@@ -877,7 +954,9 @@ def _cmd_log(args: argparse.Namespace) -> int:
         limit=_limit(args, 200),
     )
     if ui.is_json_mode():
-        output.emit_json("log", {**data, **run_identity(config.root, plan)}, truncated=data["truncated"])
+        output.emit_json(
+            "log", {**data, **run_identity(config.root, plan)}, truncated=data["truncated"]
+        )
         return 0
     if not args.follow:
         if plan.legacy:
@@ -1065,9 +1144,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
     actual_run = resolve_run_id(config.root, args.run_id)
     payload = _report_payload(config, actual_run, args.historical_plan)
     compare_payload = (
-        _report_payload(config, resolve_run_id(config.root, args.compare))
-        if args.compare
-        else None
+        _report_payload(config, resolve_run_id(config.root, args.compare)) if args.compare else None
     )
     compare_data = (
         compare_results(payload, compare_payload, mode=getattr(args, "compare_mode", "status"))
@@ -1129,7 +1206,9 @@ def _cmd_history(args: argparse.Namespace) -> int:
             entries, _limit(args), more=f"solouvm history {name or selector} --limit 0"
         )
         if ui.is_json_mode():
-            output.emit_json("history", {"case": name or selector, "entries": shown}, truncated=trunc)
+            output.emit_json(
+                "history", {"case": name or selector, "entries": shown}, truncated=trunc
+            )
             return 0
         rows = [
             [
@@ -1804,8 +1883,7 @@ def _main(argv: list[str] | None = None) -> int:
             rejected = [
                 f"--{name.replace('_', '-')}"
                 for name in ("seed", "seeds", "shard", "shard_seed", "order")
-                if getattr(args, name) is not None
-                and (name != "order" or args.order != "name")
+                if getattr(args, name) is not None and (name != "order" or args.order != "name")
             ]
             if rejected:
                 raise ConfigError(
@@ -1817,7 +1895,8 @@ def _main(argv: list[str] | None = None) -> int:
         hook_root: Path | None = None
         show_placeholder_reference = canon == "config" and args.placeholders
         if (
-            canon and canon not in {"init", "help", "update", "completion", "schema"}
+            canon
+            and canon not in {"init", "help", "update", "completion", "schema"}
             and not show_placeholder_reference
         ):
             try:

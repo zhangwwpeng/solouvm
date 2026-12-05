@@ -166,9 +166,8 @@ def scan(
             if is_sim_error:
                 sim_errors.append((lineno, line))
         else:
-            uvm_waived = (
-                uvm_message is not None
-                and accumulator.match(uvm_message[1], uvm_message[2], line)
+            uvm_waived = uvm_message is not None and accumulator.match(
+                uvm_message[1], uvm_message[2], line
             )
             sim_waived = is_sim_error and accumulator.match("SIM", None, line)
             if not uvm_waived and not sim_waived:
@@ -202,8 +201,7 @@ def scan(
         uvm_counts = {sev: summary_counts[sev] for sev in SEVERITIES}
     else:
         uvm_counts = {
-            sev: max(summary_counts.get(sev, 0), line_counts.get(sev, 0))
-            for sev in SEVERITIES
+            sev: max(summary_counts.get(sev, 0), line_counts.get(sev, 0)) for sev in SEVERITIES
         }
 
     sim_end_ns = _sim_time(test_done_time)

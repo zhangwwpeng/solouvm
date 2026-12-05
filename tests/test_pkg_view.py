@@ -28,7 +28,9 @@ def _project(root: Path, declarations: str) -> None:
 
 
 def test_files_two_table_layout_and_no_wrapping(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     long_repo = "gitea:zhangwwpeng/" + "very_long_amba_svt_vip_repository_name_" * 2 + "vip.git"
     long_sv = (
@@ -43,7 +45,7 @@ def test_files_two_table_layout_and_no_wrapping(
             "empty_bin": {{"path": "empty_bin", "kind": "vendor"}},
             "empty_two": {{"path": "empty_two", "kind": "vendor"}},
             "project": {{"path": ".", "kind": "tb"}},
-        }}, "use": [use("uvm-1.2"), use("amba_svt"), use("empty_bin"), use("empty_two"), use("project")]""",
+        }}, "use": [use("uvm-1.2"), use("amba_svt"), use("empty_bin"), use("empty_two"), use("project")]""",  # noqa: E501  # fixture config literal
     )
     _write(
         tmp_path / ".solouvm/packages/uvm-1.2/filelist.py",
@@ -78,13 +80,37 @@ def test_files_two_table_layout_and_no_wrapping(
     summary_idx = split_lines.index(summary_header)
     summary_rows = lines[summary_idx + 1 : summary_idx + 6]
     assert summary_rows[0].split() == [
-        "uvm-1.2", "git:gitea:zhangwwpeng/uvm-1.2.git", "@", "abcdef1", "10", "(pkg)", "1", "1", "ready",
+        "uvm-1.2",
+        "git:gitea:zhangwwpeng/uvm-1.2.git",
+        "@",
+        "abcdef1",
+        "10",
+        "(pkg)",
+        "1",
+        "1",
+        "ready",
     ]
     assert f"git:{long_repo} @ release/2026.12" in summary_rows[1]
     assert "(abcdef1)" not in summary_rows[1]
     assert len(summary_rows[1]) > 100
-    assert summary_rows[2].split() == ["empty_bin", "dir:empty_bin", "30", "(pkg)", "0", "0", "ready"]
-    assert summary_rows[3].split() == ["empty_two", "dir:empty_two", "40", "(pkg)", "0", "0", "ready"]
+    assert summary_rows[2].split() == [
+        "empty_bin",
+        "dir:empty_bin",
+        "30",
+        "(pkg)",
+        "0",
+        "0",
+        "ready",
+    ]
+    assert summary_rows[3].split() == [
+        "empty_two",
+        "dir:empty_two",
+        "40",
+        "(pkg)",
+        "0",
+        "0",
+        "ready",
+    ]
     assert summary_rows[4].split() == ["project", "dir:.", "100", "(default)", "1", "0", "ready"]
 
     # File detail table: single 3-column table (no NOTE when no notes/excluded), empty pkgs omitted
@@ -100,7 +126,8 @@ def test_files_two_table_layout_and_no_wrapping(
 
 
 def test_files_directives_tables_and_config(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     long_inc = "include/" + "nested_protocol_headers_" * 4 + "defs"
     _project(
@@ -153,7 +180,8 @@ def test_files_directives_tables_and_config(
 
 
 def test_files_show_excluded_and_outside_root_note_column(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     root = tmp_path / "proj"
     ext = tmp_path / "ext_ip"
@@ -188,7 +216,8 @@ def test_files_show_excluded_and_outside_root_note_column(
 
 
 def test_files_limit_truncation_and_filters(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     _project(
         tmp_path,
@@ -225,11 +254,13 @@ def test_files_limit_truncation_and_filters(
 
 
 def test_files_json_and_quiet_and_tty_no_wrap(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     long_file = "rtl/" + "sub_" * 25 + "module.sv"
     _project(tmp_path, '"pkgs": {"rtl": {"path": "rtl", "kind": "rtl"}}, "use": [use("rtl")]')
-    _write(tmp_path / "rtl/filelist.py", f'FILES = [{long_file!r}]\n')
+    _write(tmp_path / "rtl/filelist.py", f"FILES = [{long_file!r}]\n")
     _write(tmp_path / "rtl" / long_file)
 
     assert main(["-c", str(tmp_path), "--json", "files"]) == 0

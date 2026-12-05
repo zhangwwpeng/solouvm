@@ -338,8 +338,11 @@ def test_pkg_collect_with_symlink_base(root: Path) -> None:
     touch(root, "rtl/dut.sv")
     alias = root / "alias"
     alias.symlink_to("rtl", target_is_directory=True)
-    write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], '
-          '"top": "tb", "pkgs": {"rtl": {"path": "alias"}}, "use": [use("rtl")]}\n')
+    write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], '
+        '"top": "tb", "pkgs": {"rtl": {"path": "alias"}}, "use": [use("rtl")]}\n',
+    )
     assert collect_project_files(load_config(root)).files == ["rtl/dut.sv"]
 
 
@@ -347,8 +350,11 @@ def test_pkg_reports_missing_nested_dotf_entry(root: Path) -> None:
     write(root / "rtl/filelist.py", 'FILES = ["-F top.f"]\n')
     write(root / "rtl/top.f", "-F nested/inner.f\n")
     write(root / "rtl/nested/inner.f", "missing.sv\n")
-    write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], '
-          '"top": "tb", "pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")]}\n')
+    write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], '
+        '"top": "tb", "pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")]}\n',
+    )
     err = raises("CFG_INVALID", load_config, root)
     assert "pkg 'rtl' FILES" in err.message and "missing.sv" in err.message
     assert err.file == str(root / "rtl/nested/inner.f")

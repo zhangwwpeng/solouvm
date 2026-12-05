@@ -46,7 +46,10 @@ def _write(path: Path, text: str) -> Path:
 
 def _make_project(tmp_path: Path, name: str = "proj") -> Path:
     root = tmp_path / name
-    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
+    _write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n',
+    )
     _write(root / "case.py", "from solouvm import Case\nCASES = [Case(name='smoke')]\n")
     return root
 
@@ -201,7 +204,10 @@ def test_capture_and_write_env_non_git_and_git_dirty(tmp_path: Path) -> None:
     }
     assert env["git"] == {"commit": None, "branch": None, "dirty": False, "diff": None}
     assert env["simulator"] == {
-        "name": "fake", "builtin": "fake", "setup": "", "version": "FAKE-SIM 1.0",
+        "name": "fake",
+        "builtin": "fake",
+        "setup": "",
+        "version": "FAKE-SIM 1.0",
         "coverage": {"simv": "fake_sim.sh", "build": "", "run": ""},
     }
     assert env["b_host"] == env["a_host"]
@@ -289,12 +295,14 @@ def test_detect_sim_version_success_and_failure(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("mode", ["local", "ssh", "missing_root", "relative_only"])
 def test_coverage_version_probe_uses_canonical_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
 ) -> None:
     root = _make_project(tmp_path, "project with space")
     config = load_config(root)
     version_path = "{root}/tool" if mode == "relative_only" else "{abs:root}/tool"
-    version = "printf '%s\\n' " f'"{{root}}" "{version_path}"'
+    version = f'printf \'%s\\n\' "{{root}}" "{version_path}"'
     backend = get_backend("fake", {"version": version})
     b_root = str(root.resolve()) if mode == "local" else "/canonical B/project"
     expected_path = "./tool" if mode == "relative_only" else f"{b_root}/tool"
@@ -303,7 +311,10 @@ def test_coverage_version_probe_uses_canonical_root(
     else:
         transport = SshTransport(host="test-host", workdir="/requested", root=root)
         provider = Provider(
-            name="farm", transport=transport, launcher=MakeLauncher(), sync=NoneSync(),
+            name="farm",
+            transport=transport,
+            launcher=MakeLauncher(),
+            sync=NoneSync(),
         )
 
         def probe(argv, *, cwd, check):
@@ -324,7 +335,11 @@ def test_coverage_version_probe_uses_canonical_root(
     run_path = _write_plan_file(root, run_id, datetime(2026, 12, 5, tzinfo=timezone.utc))
     plan = read_plan(run_path / "plan.json")
     env = capture_env(
-        root, run_id=run_id, config=config, provider=provider, backend=backend,
+        root,
+        run_id=run_id,
+        config=config,
+        provider=provider,
+        backend=backend,
         sim_version="previous version",
     )
     write_env(run_path, env)
@@ -530,7 +545,8 @@ def test_prune_keeps_run_while_compiling_before_first_job(tmp_path: Path) -> Non
 
 
 def test_clean_passed_jobs_honors_retention_and_preserves_diagnostics(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     root = _make_project(tmp_path)
     _write(root / "solouvm.local.py", 'LOCAL = {"history": {"keep": 3}}\n')
@@ -540,9 +556,23 @@ def test_clean_passed_jobs_honors_retention_and_preserves_diagnostics(
         pass_dir = f".solouvm/runs/{run}/pass__1"
         fail_dir = f".solouvm/runs/{run}/fail__1"
         jobs = [
-            {"job_id": job_id, "case": case, "seed": 1, "build": "default", "params": {},
-             "opts": [], "env": {}, "timeout_s": 60, "retry": 0, "tags": [], "dir": directory}
-            for job_id, case, directory in (("pass__1", "pass", pass_dir), ("fail__1", "fail", fail_dir))
+            {
+                "job_id": job_id,
+                "case": case,
+                "seed": 1,
+                "build": "default",
+                "params": {},
+                "opts": [],
+                "env": {},
+                "timeout_s": 60,
+                "retry": 0,
+                "tags": [],
+                "dir": directory,
+            }
+            for job_id, case, directory in (
+                ("pass__1", "pass", pass_dir),
+                ("fail__1", "fail", fail_dir),
+            )
         ]
         _write_plan_file(root, run, date, jobs=jobs)
         attempts = []
@@ -550,18 +580,36 @@ def test_clean_passed_jobs_honors_retention_and_preserves_diagnostics(
             attempt_dir = root / pass_dir / f"try{number}"
             for name in ("sim.log", "ucli.key", "wave.vcd"):
                 _write(attempt_dir / name, "retention fixture\n")
-            attempts.append({"try": number, "status": status, "wave": wave,
-                             "log": f"{pass_dir}/try{number}/sim.log"})
+            attempts.append(
+                {
+                    "try": number,
+                    "status": status,
+                    "wave": wave,
+                    "log": f"{pass_dir}/try{number}/sim.log",
+                }
+            )
         _write(root / fail_dir / "try1/sim.log", "failed job\n")
-        _write_results_file(root, run, date, [
-            {"job_id": "pass__1", "status": "pass", "attempts": attempts},
-            {"job_id": "fail__1", "status": "fail",
-             "attempts": [{"try": 1, "status": "pass", "log": f"{fail_dir}/try1/sim.log"}]},
-        ], partial=run == "partial", simulator="fake")
+        _write_results_file(
+            root,
+            run,
+            date,
+            [
+                {"job_id": "pass__1", "status": "pass", "attempts": attempts},
+                {
+                    "job_id": "fail__1",
+                    "status": "fail",
+                    "attempts": [{"try": 1, "status": "pass", "log": f"{fail_dir}/try1/sim.log"}],
+                },
+            ],
+            partial=run == "partial",
+            simulator="fake",
+        )
 
-    _write(root / ".solouvm/runs/active/pass__1/try2/job.facts",
-           "schema=1\ngenerator=solouvm 0.1.0\nkind=job\nrun_id=active\njob_id=pass__1\n"
-           "try=2\nhost=box\npid=11\ntimeout_impl=builtin\nstarted_at=2026-11-29T00:00:00Z\nstate=running\n")
+    _write(
+        root / ".solouvm/runs/active/pass__1/try2/job.facts",
+        "schema=1\ngenerator=solouvm 0.1.0\nkind=job\nrun_id=active\njob_id=pass__1\n"
+        "try=2\nhost=box\npid=11\ntimeout_impl=builtin\nstarted_at=2026-11-29T00:00:00Z\nstate=running\n",
+    )
     command = ["--json", "-c", str(root), "clean", "--passed-jobs", "--local-only"]
     assert main(command) == 0
     retained = run_dir(root, "retained")
@@ -571,11 +619,21 @@ def test_clean_passed_jobs_honors_retention_and_preserves_diagnostics(
         path.relative_to(root).as_posix() for path in removed
     ]
     assert all(not path.exists() for path in removed)
-    assert all((retained / name).is_file() for name in (
-        "plan.json", "results.json", "pass__1/try1/sim.log", "pass__1/try2/wave.vcd",
-        "pass__1/try3/sim.log", "fail__1/try1/sim.log",
-    ))
-    assert all((run_dir(root, run) / "pass__1/try2/sim.log").is_file() for run in ("active", "partial", "older"))
+    assert all(
+        (retained / name).is_file()
+        for name in (
+            "plan.json",
+            "results.json",
+            "pass__1/try1/sim.log",
+            "pass__1/try2/wave.vcd",
+            "pass__1/try3/sim.log",
+            "fail__1/try1/sim.log",
+        )
+    )
+    assert all(
+        (run_dir(root, run) / "pass__1/try2/sim.log").is_file()
+        for run in ("active", "partial", "older")
+    )
     assert main(command) == 0
     assert json.loads(capsys.readouterr().out)["data"]["removed"] == []
     _write(root / "solouvm.local.py", 'LOCAL = {"history": {"keep": 1}}\n')

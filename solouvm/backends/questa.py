@@ -7,12 +7,9 @@ from solouvm.backends.base import Backend
 # 不确定：各版本的确切选项需逐一核对（S-10）
 QUESTA = Backend(
     name="questa",
-    build=(
-        "qrun -64 -sv -optimize +acc -outdir qrun.out -f {filelist} -top {top} -o {simv_name}"
-    ),
+    build=("qrun -64 -sv -optimize +acc -outdir qrun.out -f {filelist} -top {top} -o {simv_name}"),
     run=(
-        "qrun -64 -c -simulate -outdir {build_dir}/qrun.out -o {simv_name}"
-        " -do 'run -all; quit -f'"
+        "qrun -64 -c -simulate -outdir {build_dir}/qrun.out -o {simv_name} -do 'run -all; quit -f'"
     ),
     simv="solouvm_opt",
     seed="-sv_seed {seed}",

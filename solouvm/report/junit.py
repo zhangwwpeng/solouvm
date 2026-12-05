@@ -40,8 +40,12 @@ def render_junit(payload: dict[str, object], *, project: str = "solouvm") -> str
     if "simulator" in payload or payload.get("legacy"):
         properties = ET.SubElement(suite, "properties")
         name = str(payload.get("simulator") or "-")
-        ET.SubElement(properties, "property", name="simulator",
-                      value=f"{name} (legacy)" if payload.get("legacy") else name)
+        ET.SubElement(
+            properties,
+            "property",
+            name="simulator",
+            value=f"{name} (legacy)" if payload.get("legacy") else name,
+        )
 
     for job in jobs:
         dur = job_duration(job)

@@ -46,11 +46,28 @@ def test_config_placeholders_text(tmp_path: Path, capsys: pytest.CaptureFixture[
     captured = capsys.readouterr()
     assert captured.err == ""
     for text in (
-        "Command templates", "Option lists", "Package options", "Special placeholders",
-        "overrides.compile_only", "{fake_top}", "overrides.wave_export", "{wave_file}",
-        "compile_opts", "run_opts", "run.opts", "case.opts", "{seed}",
-        "OPTIONS", "inline options", "{pkg_root}", "{pkg_commit:NAME}",
-        "{{", "}}", "${VAR}", "Unknown placeholders", "Custom names are unsupported",
+        "Command templates",
+        "Option lists",
+        "Package options",
+        "Special placeholders",
+        "overrides.compile_only",
+        "{fake_top}",
+        "overrides.wave_export",
+        "{wave_file}",
+        "compile_opts",
+        "run_opts",
+        "run.opts",
+        "case.opts",
+        "{seed}",
+        "OPTIONS",
+        "inline options",
+        "{pkg_root}",
+        "{pkg_commit:NAME}",
+        "{{",
+        "}}",
+        "${VAR}",
+        "Unknown placeholders",
+        "Custom names are unsupported",
     ):
         assert text in captured.out
 
@@ -62,7 +79,11 @@ def test_config_placeholders_json(tmp_path: Path, capsys: pytest.CaptureFixture[
     build = [f"{{{name}}}" for name in sorted(BUILD_FIELDS)]
     run = [f"{{{name}}}" for name in sorted(RUN_FIELDS)]
     assert json.loads(captured.out) == {
-        "schema": 1, "command": "config", "ok": True, "truncated": None, "next": [],
+        "schema": 1,
+        "command": "config",
+        "ok": True,
+        "truncated": None,
+        "next": [],
         "data": {
             "placeholders": {
                 "command_templates": {
@@ -70,7 +91,10 @@ def test_config_placeholders_json(tmp_path: Path, capsys: pytest.CaptureFixture[
                     for key, fields in _TEMPLATE_FIELDS.items()
                 },
                 "option_lists": {
-                    "compile_opts": build, "run_opts": run, "run.opts": run, "case.opts": run,
+                    "compile_opts": build,
+                    "run_opts": run,
+                    "run.opts": run,
+                    "case.opts": run,
                 },
                 "package_options": {"OPTIONS": ["{pkg_root}"], "inline options": ["{pkg_root}"]},
                 "special": {
@@ -84,7 +108,8 @@ def test_config_placeholders_json(tmp_path: Path, capsys: pytest.CaptureFixture[
 
 
 def test_config_placeholders_rejects_key(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert main(["-c", str(tmp_path), "config", "top", "--placeholders", "--json"]) == 2
     payload = json.loads(capsys.readouterr().out)
@@ -110,24 +135,41 @@ def test_config_key_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     ("argv", "operation", "inline", "summary", "path_key", "result"),
     [
         (
-            ["cov", "merge"], "cov_merge", "merged fake coverage from 1 job to ",
-            "merged fake coverage from 1 job", "merged_dir",
+            ["cov", "merge"],
+            "cov_merge",
+            "merged fake coverage from 1 job to ",
+            "merged fake coverage from 1 job",
+            "merged_dir",
             {"simulator": "fake", "job_count": 1},
         ),
         (
-            ["cov", "report"], "cov_report", "fake coverage report in ",
-            "fake coverage report generated", "report_dir", {"simulator": "fake"},
+            ["cov", "report"],
+            "cov_report",
+            "fake coverage report in ",
+            "fake coverage report generated",
+            "report_dir",
+            {"simulator": "fake"},
         ),
         (
-            ["update"], "run_update", "updated solouvm to 1.2.3 (abcdef0) at ",
-            "updated solouvm to 1.2.3 (abcdef0)", "bin_path",
+            ["update"],
+            "run_update",
+            "updated solouvm to 1.2.3 (abcdef0) at ",
+            "updated solouvm to 1.2.3 (abcdef0)",
+            "bin_path",
             {"version": "1.2.3", "commit": "abcdef0"},
         ),
     ],
 )
 def test_summary_path_splits_after_column_100(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-    argv, operation, inline, summary, path_key, result,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv,
+    operation,
+    inline,
+    summary,
+    path_key,
+    result,
 ) -> None:
     project = _make_project(tmp_path)
     if argv[0] == "cov":
@@ -143,9 +185,7 @@ def test_summary_path_splits_after_column_100(
 
     data[path_key] = path + "x"
     assert main(["-c", str(project), *argv]) == 0
-    assert capsys.readouterr().out == (
-        f"[info]  {summary}\n[info]  {path_key}: {data[path_key]}\n"
-    )
+    assert capsys.readouterr().out == (f"[info]  {summary}\n[info]  {path_key}: {data[path_key]}\n")
     assert main(["-c", str(project), "--quiet", *argv]) == 0
     assert capsys.readouterr().out == f"[info]  {summary}\n"
 
@@ -154,7 +194,8 @@ def test_summary_path_splits_after_column_100(
 
 
 def test_runtime_requires_binding_and_reentrant_json_preserves_outer_state(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     project = _make_project(tmp_path)
     profile = load_config(project).profile
@@ -270,7 +311,14 @@ def test_list_case_catalog(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].split() == ["CASE", "ALIAS", "GROUP", "FILE", "STAGE", "TAGS", "OWNER", "BUGS"]
     assert lines[1].split() == [
-        "a_grouped", "tb_000", "nightly", "case.py:5", "ready", "nightly,fast", "owner-a", "2",
+        "a_grouped",
+        "tb_000",
+        "nightly",
+        "case.py:5",
+        "ready",
+        "nightly,fast",
+        "owner-a",
+        "2",
     ]
     assert lines[3].split() == ["y_dynamic", "-", "-", "case.py", "wip", "-", "-", "0"]
     assert lines[0].index("BUGS") + len("BUGS") == len(lines[1]) == len(lines[3])
@@ -284,22 +332,51 @@ def test_list_case_catalog(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert payload["data"]["total_cases"] == 4
     assert payload["data"]["cases"] == [
         {
-            "name": "a_grouped", "alias": "tb_000", "group": ["nightly"], "file": "case.py", "line": 5,
-            "stage": "ready", "tags": ["nightly", "fast"], "owner": "owner-a",
+            "name": "a_grouped",
+            "alias": "tb_000",
+            "group": ["nightly"],
+            "file": "case.py",
+            "line": 5,
+            "stage": "ready",
+            "tags": ["nightly", "fast"],
+            "owner": "owner-a",
             "bugs": {"open": 1, "fixed": 1, "total": 2},
         },
         {
-            "name": "m_retired", "alias": None, "group": [], "file": "case.py", "line": 13,
-            "stage": "deprecated", "tags": ["slow"], "owner": None,
+            "name": "m_retired",
+            "alias": None,
+            "group": [],
+            "file": "case.py",
+            "line": 13,
+            "stage": "deprecated",
+            "tags": ["slow"],
+            "owner": None,
             "bugs": {"open": 0, "fixed": 0, "total": 0},
         },
     ]
     assert main([*argv, "--json", "--stage", "planned", "--case", "z_*"]) == 0
     assert json.loads(capsys.readouterr().out)["data"]["cases"][0]["name"] == "z_future"
-    assert main([
-        *argv, "--json", "--tag", "nightly", "--tag", "slow", "--exclude-tag", "slow",
-        "--stage", "ready,deprecated", "--build", "default", "--owner", "owner-a",
-    ]) == 0
+    assert (
+        main(
+            [
+                *argv,
+                "--json",
+                "--tag",
+                "nightly",
+                "--tag",
+                "slow",
+                "--exclude-tag",
+                "slow",
+                "--stage",
+                "ready,deprecated",
+                "--build",
+                "default",
+                "--owner",
+                "owner-a",
+            ]
+        )
+        == 0
+    )
     assert json.loads(capsys.readouterr().out)["data"]["total_cases"] == 1
     for pattern in ("tb_000", "tb_*"):
         assert main([*argv, "--case", pattern, "--json"]) == 0
@@ -309,15 +386,30 @@ def test_list_case_catalog(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert main(plan_argv) == 0
     plan_text = capsys.readouterr().out
     assert "\x1b[" not in plan_text
-    assert plan_text.splitlines()[0].split() == ["JOB", "CASE", "ALIAS", "SEED", "BUILD", "TAGS", "STAGE"]
+    assert plan_text.splitlines()[0].split() == [
+        "JOB",
+        "CASE",
+        "ALIAS",
+        "SEED",
+        "BUILD",
+        "TAGS",
+        "STAGE",
+    ]
     assert plan_text.splitlines()[1].split()[:4] == ["a_grouped__7", "a_grouped", "tb_000", "7"]
     assert main([*plan_argv, "--json"]) == 0
     captured = capsys.readouterr()
     assert captured.err == ""
-    assert json.loads(captured.out)["data"]["jobs"] == [{
-        "job_id": "a_grouped__7", "case": "a_grouped", "alias": "tb_000",
-        "seed": 7, "build": "default", "tags": ["nightly", "fast"], "stage": "ready",
-    }]
+    assert json.loads(captured.out)["data"]["jobs"] == [
+        {
+            "job_id": "a_grouped__7",
+            "case": "a_grouped",
+            "alias": "tb_000",
+            "seed": 7,
+            "build": "default",
+            "tags": ["nightly", "fast"],
+            "stage": "ready",
+        }
+    ]
 
     assert main([*argv, "--json", "--owner", "missing"]) == 2
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "SELECT_EMPTY"
@@ -330,13 +422,18 @@ def test_history_case_alias(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     proj = _make_project(tmp_path, 'CASES.append(Case("long_name", alias="tb_000"))')
     run = proj / ".solouvm" / "runs" / "r1"
     run.mkdir(parents=True)
-    (run / "results.json").write_text(json.dumps({
-        "judged_at": "2026-12-03T00:00:00+00:00",
-        "jobs": [
-            {"case": "long_name", "job_id": "long_name__7", "seed": 7, "status": "pass"},
-            {"case": "removed", "job_id": "removed__1", "seed": 1, "status": "pass"},
-        ],
-    }), encoding="utf-8")
+    (run / "results.json").write_text(
+        json.dumps(
+            {
+                "judged_at": "2026-12-03T00:00:00+00:00",
+                "jobs": [
+                    {"case": "long_name", "job_id": "long_name__7", "seed": 7, "status": "pass"},
+                    {"case": "removed", "job_id": "removed__1", "seed": 1, "status": "pass"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
 
     argv = ["-c", str(proj), "history", "--json"]
     assert main([*argv, "long_name"]) == 0
@@ -353,11 +450,18 @@ def test_history_case_alias(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
 
 @pytest.mark.parametrize(
     ("flag", "value"),
-    [("--seed", "1"), ("--seeds", "1-5"), ("--shard", "1/2"),
-     ("--shard-seed", "key"), ("--order", "duration")],
+    [
+        ("--seed", "1"),
+        ("--seeds", "1-5"),
+        ("--shard", "1/2"),
+        ("--shard-seed", "key"),
+        ("--order", "duration"),
+    ],
 )
 def test_list_rejects_job_options(
-    flag: str, value: str, capsys: pytest.CaptureFixture[str],
+    flag: str,
+    value: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert main(["list", flag, value, "--json"]) == 2
     error = json.loads(capsys.readouterr().out)["error"]
@@ -498,7 +602,9 @@ def test_ops_and_records_cli_smoke(
     assert (proj / "out_docs" / "smoke.md").is_file()
 
 
-def test_record_commands_resolve_case_alias(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_record_commands_resolve_case_alias(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     proj = _make_project(tmp_path, 'CASES.append(Case("long_name", alias="tb_000"))')
     argv = ["-c", str(proj), "--json"]
     for cmd, field, expected in (
@@ -524,11 +630,20 @@ def test_cli_report_text_html_output_and_compare(
     for rid, cur_status in (("r_base", "pass"), ("r_cur", "false_pass")):
         rdir = proj / ".solouvm" / "runs" / rid
         rdir.mkdir(parents=True, exist_ok=True)
-        write_plan(rdir / "plan.json", Plan(
-            run_id=rid, created_at=datetime(2026, 11, 18, tzinfo=timezone.utc),
-            parent_run=None, provider="local", selection={}, builds={}, jobs=[],
-            simulator="fake", sim_builtin="fake",
-        ))
+        write_plan(
+            rdir / "plan.json",
+            Plan(
+                run_id=rid,
+                created_at=datetime(2026, 11, 18, tzinfo=timezone.utc),
+                parent_run=None,
+                provider="local",
+                selection={},
+                builds={},
+                jobs=[],
+                simulator="fake",
+                sim_builtin="fake",
+            ),
+        )
         payload = {
             "schema": 1,
             "run_id": rid,
@@ -617,9 +732,7 @@ def test_cli_report_text_html_output_and_compare(
     assert "Comparison vs r_base" in html_out.read_text(encoding="utf-8")
 
     # JSON mode with --compare includes compare object
-    assert (
-        main(["-c", str(proj), "report", "--run", "r_cur", "--compare", "r_base", "--json"]) == 0
-    )
+    assert main(["-c", str(proj), "report", "--run", "r_cur", "--compare", "r_base", "--json"]) == 0
     json_out = json.loads(capsys.readouterr().out)
     assert json_out["ok"] is True
     assert json_out["data"]["compare"]["baseline_run_id"] == "r_base"
@@ -639,39 +752,44 @@ def test_cli_shard_seed_reconstructs_random_plan(
     proj = _make_project(tmp_path, extra)
 
     assert (
-        main(["--json", "-c", str(proj), "plan", "--seeds", "random:4", "--shard-seed", "s1"])
-        == 0
+        main(["--json", "-c", str(proj), "plan", "--seeds", "random:4", "--shard-seed", "s1"]) == 0
     )
     full = json.loads(capsys.readouterr().out)
-    assert main(
-        [
-            "--json",
-            "-c",
-            str(proj),
-            "plan",
-            "--seeds",
-            "random:4",
-            "--shard-seed",
-            "s1",
-            "--shard",
-            "1/2",
-        ]
-    ) == 0
+    assert (
+        main(
+            [
+                "--json",
+                "-c",
+                str(proj),
+                "plan",
+                "--seeds",
+                "random:4",
+                "--shard-seed",
+                "s1",
+                "--shard",
+                "1/2",
+            ]
+        )
+        == 0
+    )
     s1 = json.loads(capsys.readouterr().out)
-    assert main(
-        [
-            "--json",
-            "-c",
-            str(proj),
-            "plan",
-            "--seeds",
-            "random:4",
-            "--shard-seed",
-            "s1",
-            "--shard",
-            "2/2",
-        ]
-    ) == 0
+    assert (
+        main(
+            [
+                "--json",
+                "-c",
+                str(proj),
+                "plan",
+                "--seeds",
+                "random:4",
+                "--shard-seed",
+                "s1",
+                "--shard",
+                "2/2",
+            ]
+        )
+        == 0
+    )
     s2 = json.loads(capsys.readouterr().out)
 
     full_ids = [j["job_id"] for j in full["data"]["jobs"]]
@@ -843,7 +961,9 @@ def test_cli_post_run_commands_follow_plan_provider(
 
     assert main(["--json", "-c", str(proj), "clean", "--passed-jobs"]) == 0
     log = try_dir / "sim.log"
-    assert json.loads(capsys.readouterr().out)["data"]["removed"] == [log.relative_to(alt_root).as_posix()]
+    assert json.loads(capsys.readouterr().out)["data"]["removed"] == [
+        log.relative_to(alt_root).as_posix()
+    ]
     assert not log.exists()
     assert (try_dir / "job.facts").is_file()
 
@@ -909,7 +1029,7 @@ def test_doctor_human_streams_completed_checks_on_ssh_early_return(
 
     proj = _make_project(tmp_path)
     (proj / "solouvm.conf.py").write_text(
-        'CFG = {\n'
+        "CFG = {\n"
         '    "top": "tb_top",\n'
         '    "simulators": [{"name": "fake", "builtin": "fake"}],\n'
         '    "provider": "remote",\n'
@@ -918,9 +1038,9 @@ def test_doctor_human_streams_completed_checks_on_ssh_early_return(
         '            "transport": {"kind": "ssh", "host": "dead-host", "workdir": "/work"},\n'
         '            "sync": {"kind": "none"},\n'
         '            "launcher": {"kind": "make"},\n'
-        '        }\n'
-        '    },\n'
-        '}\n',
+        "        }\n"
+        "    },\n"
+        "}\n",
         encoding="utf-8",
     )
 

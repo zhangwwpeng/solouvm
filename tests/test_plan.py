@@ -73,13 +73,17 @@ def test_plan_alias_keeps_canonical_job_identity(tmp_path: Path) -> None:
     cfg = _make_config(tmp_path)
     case = Case(name="long_name", alias="tb_000", seeds=[7])
     plan = build_plan(
-        cases=[case], config=cfg, run_id="r1",
+        cases=[case],
+        config=cfg,
+        run_id="r1",
         selection={"case": ["tb_000", "tb_*", "long_name"]},
     )
     assert len(plan.jobs) == 1
     job = plan.jobs[0]
     assert (job.case, job.job_id, job.dir) == (
-        "long_name", "long_name__7", ".solouvm/runs/r1/long_name__7",
+        "long_name",
+        "long_name__7",
+        ".solouvm/runs/r1/long_name__7",
     )
 
 

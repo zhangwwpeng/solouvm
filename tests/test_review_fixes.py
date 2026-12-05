@@ -155,7 +155,10 @@ def test_p0_3_clean_project_prune_uses_full_solouvm_relative_paths(tmp_path: Pat
 
 def test_p0_5_buildkey_tracks_sv_include_headers_outside_incdirs(tmp_path: Path) -> None:
     root = tmp_path / "proj"
-    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
+    _write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n',
+    )
     _write(root / "filelist.py", 'FILES = {"rtl": ["rtl/dut.sv"], "tb": [], "top": []}\n')
     _write(root / "rtl" / "defs.svh", "localparam int W = 8;\n")
     _write(
@@ -206,7 +209,10 @@ def test_p1_7_and_p1_8_lsf_bsub_preserves_spaces_and_questa_wave_no_duplicate_do
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     q_cfg_dir = tmp_path / "qproj"
-    _write(q_cfg_dir / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "questa", "builtin": "questa"}], "top": "tb_top"}\n')
+    _write(
+        q_cfg_dir / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "questa", "builtin": "questa"}], "top": "tb_top"}\n',
+    )
     _write(q_cfg_dir / "filelist.py", 'FILES = {"rtl": ["dut.sv"], "tb": [], "top": []}\n')
     _write(q_cfg_dir / "dut.sv", "module tb_top; endmodule\n")
     _write(q_cfg_dir / "case.py", "from solouvm import Case\nCASES = [Case(name='smoke')]\n")
@@ -332,7 +338,10 @@ def test_judge_dead_local_pid_vs_live_pid_and_compare_random_seeds(tmp_path: Pat
     import socket
 
     root = tmp_path / "proj"
-    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
+    _write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n',
+    )
     _write(root / "case.py", "from solouvm import Case\nCASES = [Case(name='smoke')]\n")
     cfg = load_config(root)
     prov = Provider(
@@ -414,7 +423,10 @@ def test_judge_dead_local_pid_vs_live_pid_and_compare_random_seeds(tmp_path: Pat
 
 def test_wave_window_initial_snapshot_and_vcd_vector_extension(tmp_path: Path) -> None:
     root = tmp_path / "proj"
-    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
+    _write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n',
+    )
     cfg = load_config(root)
     prov = get_provider(cfg)
     vcd_path = root / ".solouvm" / "runs" / "r1" / "c__1" / "try1" / "wave.vcd"
@@ -522,7 +534,10 @@ def test_positional_case_bug_reopen_notes_triage_expect_and_json_cli_errors(
 
     # Positional Case("smoke") + bug_add / bug_update reopen + notes query
     root = tmp_path / "proj"
-    _write(root / "solouvm.conf.py", 'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n')
+    _write(
+        root / "solouvm.conf.py",
+        'CFG = {"simulators": [{"name": "fake", "builtin": "fake"}], "top": "tb_top"}\n',
+    )
     _write(
         root / "case.py",
         """
@@ -662,7 +677,11 @@ def test_questa_live_transcript_scan_and_makefile_cov_wave(tmp_path: Path) -> No
     files = collect_files(root, load_filelist(root))
     plan = build_plan(cases=collect_cases(cfg), config=cfg, run_id="r-q")
     mk = render_run_mk(
-        config=cfg, plan=plan, backend=backend, files=files, build_keys={"cov": "abc123"},
+        config=cfg,
+        plan=plan,
+        backend=backend,
+        files=files,
+        build_keys={"cov": "abc123"},
         b_root=str(root.resolve()),
     )
     assert "qrun -64 -sv -optimize +acc" in mk
