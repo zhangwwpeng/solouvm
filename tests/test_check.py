@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from solouvm import cli
+from solouvm import cli, ui
 from solouvm.backends import resolve_sim_profile
 from solouvm.collect.files import FileEntry, FileList
 from solouvm.config.schema import (
@@ -294,6 +294,7 @@ def test_generate_check_dotf_skips_missing_default_uvm_home(
 
 
 def test_slang_json_pass_and_fail(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    ui.reset()
     proj = tmp_path / "proj"
     files = _make_stub_project(proj)
 
@@ -351,6 +352,7 @@ def test_slang_json_pass_and_fail(tmp_path: Path, capsys: pytest.CaptureFixture[
         proj,
         check=CheckConfig(slang=str(stub_fail)),
     )
+    capsys.readouterr()
     res_fail, rc_fail = run_check(
         config=cfg_fail,
         files=files,
@@ -370,6 +372,7 @@ def test_slang_json_pass_and_fail(tmp_path: Path, capsys: pytest.CaptureFixture[
     )
     assert res_fail.diagnostics[1].file == "tb/pkg/axi_env_pkg.sv"
     logs = capsys.readouterr().out
+    assert "check: slang on local (4 files)" in logs
     assert "slang output" not in logs
     assert diag_payload not in logs
 
