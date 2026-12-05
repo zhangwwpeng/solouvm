@@ -45,7 +45,7 @@ solouvm [全局参数] <命令> [命令参数]
 
 | 参数 | 说明 |
 |------|------|
-| `--case PATTERN` | 按 case 名或别名选，支持通配，可重复（T-09） |
+| `--case PATTERN`（短写 `-i`） | 按 case 名或别名选，支持通配，可重复（T-09） |
 | `--tag TAG` | 只选带此 tag 的 case，可重复；多个 tag 之间为"或" |
 | `--exclude-tag TAG` | 排除带此 tag 的 case，可重复，优先于 `--tag` |
 | `--stage LIST` | 按开发阶段选，如 `ready,signoff`；默认 `wip,ready,signoff`（T-19、M-18） |

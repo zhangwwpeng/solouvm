@@ -106,7 +106,11 @@ def add_selection_flags(
 ) -> None:
     """Register shared case/job selection options (cli.md §1.3)."""
     parser.add_argument(
-        "--case", action="append", default=[], help="Case name or alias glob pattern"
+        "-i",
+        "--case",
+        action="append",
+        default=[],
+        help="Case name or alias glob pattern",
     )
     parser.add_argument("--tag", action="append", default=[], help="Select cases with tag")
     parser.add_argument("--exclude-tag", action="append", default=[], help="Exclude cases with tag")
@@ -271,7 +275,13 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     add_selection_flags(p)
 
     p = _add_sub(sub, "build", "build", handlers, common, "Compile selected build modes")
-    p.add_argument("--case", action="append", default=[], help="Case name or alias glob pattern")
+    p.add_argument(
+        "-i",
+        "--case",
+        action="append",
+        default=[],
+        help="Case name or alias glob pattern",
+    )
     p.add_argument("--tag", action="append", default=[])
     p.add_argument("--exclude-tag", action="append", default=[])
     p.add_argument("--stage", default=None)
