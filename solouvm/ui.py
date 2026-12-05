@@ -976,7 +976,7 @@ def _emit_tagged(
             if stream is not None
             else (_state.echo_stream if _state.echo_stream is not None else sys.stdout)
         )
-        print(plain, file=out)
+        print(plain, file=out, flush=True)
 
 
 def _emit_stderr_tagged(tag: str, message: str) -> None:
@@ -1016,16 +1016,22 @@ def _strip_legacy_prefix(message: str, prefixes: tuple[str, ...]) -> str:
     return message
 
 
-def raw(message: str, *, respect_quiet: bool = False) -> None:
+def raw(message: str, *, respect_quiet: bool = False, stderr: bool = False) -> None:
     """Print raw unprefixed data/tables unless ``--json`` (or optionally ``--quiet``) is active."""
     if _state.json_mode or (respect_quiet and _state.quiet):
         return
-    _emit_stdout(message)
+    if stderr:
+        print(message, file=sys.stderr)
+    else:
+        _emit_stdout(message)
 
 
-def info(message: str, *, source: str | None = None) -> None:
+def info(message: str, *, source: str | None = None, stderr: bool = False) -> None:
     """Print an ``[info]`` message unless ``--json`` or ``--quiet`` is active."""
     if _state.json_mode or _state.quiet:
+        return
+    if stderr:
+        _emit_stderr_tagged("info", str(message))
         return
     eff_source = source if source is not None else _state.echo_source
     if eff_source:

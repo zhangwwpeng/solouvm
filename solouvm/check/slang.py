@@ -15,7 +15,9 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
+from solouvm import ui
 from solouvm.collect.files import GROUPS
 from solouvm.config.load import expand_env
 from solouvm.errors import ConfigError, InfraError
@@ -775,18 +777,47 @@ def _read_transport_text(transport: Transport, path: str) -> str:
     return "\n".join(line for _, line in transport.read_lines(path))
 
 
+def _with_setup(setup: str, command: str, marker: str) -> list[str]:
+    ready = f"{marker}ready"
+    script = (
+        f"{setup} && {{ builtin printf %s {ready}; builtin printf %s {ready} >&2; {command}; }}"
+    )
+    return [
+        "bash",
+        "-c",
+        f"builtin printf %s {marker} >&2; builtin eval {shlex.quote(script)}",
+    ]
+
+
+def _slang_output(setup: str, marker: str, rc: int, stdout: str, stderr: str) -> tuple[str, str]:
+    if not setup:
+        return stdout, stderr
+
+    ready = f"{marker}ready"
+    if ready in stdout or ready in stderr:
+        return stdout.rpartition(ready)[2], stderr.rpartition(ready)[2]
+
+    if marker in stdout or marker in stderr:
+        detail = (stderr or stdout).partition(marker)[2]
+        tail = "\n".join(detail.splitlines()[-25:])
+        raise InfraError(
+            f"provider.setup {setup!r} stopped before slang (exit code {rc})"
+            + (f"\n{tail}" if tail else ""),
+            code="CHECK_SETUP_FAILED",
+        )
+    return stdout, stderr
+
+
 def _exec_slang_remote(
     *,
     provider: Provider,
     argv: list[str],
     check_rel: str,
+    marker: str,
 ) -> tuple[int, str, str]:
     transport = provider.transport
-    if provider.setup:
-        quoted = " ".join(sh_quote(part, field="slang") for part in argv)
-        exec_argv = ["bash", "-c", f"{provider.setup} && {quoted}"]
-    else:
-        exec_argv = argv
+    quoted = " ".join(sh_quote(part, field="slang") for part in argv)
+    exec_argv = _with_setup(provider.setup, quoted, marker) if provider.setup else argv
 
     exec_capture = getattr(transport, "exec_capture", None)
     if callable(exec_capture):
@@ -797,11 +828,8 @@ def _exec_slang_remote(
         rc, out = exec_output(exec_argv, cwd=check_rel, check=False)
         return rc, str(out), ""
 
-    cmd_str = " ".join(sh_quote(part, field="slang") for part in argv)
-    if provider.setup:
-        wrapped = f"{provider.setup} && {cmd_str} > slang.stdout 2> slang.stderr"
-    else:
-        wrapped = f"{cmd_str} > slang.stdout 2> slang.stderr"
+    cmd_str = shlex.join(exec_argv) if provider.setup else quoted
+    wrapped = f"{cmd_str} > slang.stdout 2> slang.stderr"
     rc = transport.exec(["bash", "-c", wrapped], cwd=check_rel, check=False)
     stdout = _read_transport_text(transport, f"{check_rel}/slang.stdout")
     stderr = _read_transport_text(transport, f"{check_rel}/slang.stderr")
@@ -814,6 +842,7 @@ def run_slang(
     files: FileList,
     provider: Provider,
     where: str | None = None,
+    log_to_stderr: bool = False,
 ) -> CheckResult:
     """Run the ``slang`` syntax and semantic check locally or remotely."""
     effective_where, local_bin, warnings = resolve_check_where(
@@ -833,6 +862,7 @@ def run_slang(
     )
     _ = dotf_path
 
+    ui.info(f"check: slang on {effective_where} ({files_checked} files)", stderr=log_to_stderr)
     if files_checked == 0:
         warnings.append("no source files left to check after exclusions")
         return CheckResult(
@@ -858,10 +888,11 @@ def run_slang(
 
     start = time.monotonic()
     check_rel = check_path(config.active_simulator)
+    marker = f"__solouvm_slang_{uuid4().hex}__" if provider.setup else ""
     if effective_where == "local":
         check_dir = root / check_rel
         if provider.setup:
-            argv = ["bash", "-c", f"{provider.setup} && {shlex.join(argv)}"]
+            argv = _with_setup(provider.setup, shlex.join(argv), marker)
         log_command(argv)
         try:
             proc = subprocess.run(
@@ -885,8 +916,17 @@ def run_slang(
         check_external_packages(files, provider)
         push_list = sorted({f"{check_rel}/check.f", *package_sync_files(root, config)})
         provider.sync.push(provider.transport, str(root), push_list)
-        rc, stdout, stderr = _exec_slang_remote(provider=provider, argv=argv, check_rel=check_rel)
+        rc, stdout, stderr = _exec_slang_remote(
+            provider=provider, argv=argv, check_rel=check_rel, marker=marker
+        )
     duration_s = time.monotonic() - start
+
+    stdout, stderr = _slang_output(provider.setup, marker, rc, stdout, stderr)
+    if rc != 0 or ui.verbosity():
+        tail = (stdout.splitlines() + stderr.splitlines())[-25:]
+        if tail:
+            ui.info("slang output", stderr=log_to_stderr)
+            ui.raw("\n".join(tail), respect_quiet=True, stderr=log_to_stderr)
 
     diagnostics = parse_slang_diagnostics(stdout, stderr, root, check_rel=check_rel)
     error_count = sum(1 for d in diagnostics if d.severity == "error")

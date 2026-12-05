@@ -41,7 +41,7 @@ def run_check(
 ) -> tuple[CheckResult, int]:
     """Run the ``slang`` fast-compile check and return ``(CheckResult, exit_code)``.
 
-    Raises ``InfraError(CHECK_UNAVAILABLE)`` (exit code 2) when ``slang`` cannot execute.
+    Raises ``InfraError`` (exit code 2) when setup fails or ``slang`` cannot execute.
     """
     if fmt not in VALID_FORMATS:
         raise ConfigError(
@@ -56,5 +56,6 @@ def run_check(
         files=package_files(config, files, local=True),
         provider=provider,
         where=where,
+        log_to_stderr=fmt != "text",
     )
     return result, (0 if result.ok else 1)

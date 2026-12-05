@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from solouvm import cli
 from solouvm.backends import resolve_sim_profile
 from solouvm.collect.files import FileEntry, FileList
 from solouvm.config.schema import (
@@ -412,6 +414,108 @@ def test_slang_text_fallback_and_formats(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as bad_fmt:
         format_check_result(res, fmt="xml")
     assert bad_fmt.value.code == "CFG_INVALID"
+
+
+@pytest.mark.parametrize("execution", ["local", "remote_capture", "remote_files"])
+def test_check_setup_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    execution: str,
+) -> None:
+    proj = tmp_path / "proj"
+    files = _make_stub_project(proj)
+    invoked = tmp_path / "invoked"
+    stub = _write_exec(tmp_path / "slang", f"#!/bin/bash\ntouch {invoked}\necho '[]'\n")
+    setup = "echo 'setup stdout'; echo 'error: setup stderr' >&2; exit 23"
+    cfg = _make_config(proj, check=CheckConfig(slang=str(stub), where=execution.split("_")[0]))
+    if execution == "local":
+        provider = _local_provider(proj, setup=setup)
+    else:
+        remote_root = tmp_path / "remote"
+
+        def execute(argv: list[str], cwd: str, root: Path) -> int:
+            return subprocess.run(argv, cwd=root / cwd, check=False).returncode
+
+        transport = _StubRemoteTransport(remote_root, handler=execute)
+        if execution == "remote_capture":
+
+            def capture(argv: list[str], *, cwd: str, check: bool) -> tuple[int, str, str]:
+                proc = subprocess.run(
+                    argv, cwd=remote_root / cwd, capture_output=True, text=True, check=check
+                )
+                return proc.returncode, proc.stdout, proc.stderr
+
+            monkeypatch.setattr(transport, "exec_capture", capture, raising=False)
+        provider = Provider(
+            name="farm",
+            transport=transport,
+            launcher=MakeLauncher(),
+            sync=_StubRemoteSync(remote_root),
+            setup=setup,
+        )
+    monkeypatch.setattr(cli, "_load_project", lambda args: cfg)
+    monkeypatch.setattr(cli, "_collect_execution_files", lambda args: (cfg, provider, files))
+
+    assert cli.main(["--json", "check"]) == 2
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert captured.err == ""
+    assert payload["ok"] is False
+    assert "data" not in payload
+    assert payload["error"]["code"] == "CHECK_SETUP_FAILED"
+    assert repr(setup) in payload["error"]["message"]
+    assert "exit code 23" in payload["error"]["message"]
+    assert payload["error"]["message"].endswith("\nerror: setup stderr")
+    assert not invoked.exists()
+
+
+@pytest.mark.parametrize(
+    ("flags", "check_flags", "slang_rc", "show_start", "show_raw"),
+    [
+        ([], [], 0, True, False),
+        (["-v"], [], 0, True, True),
+        ([], [], 1, True, True),
+        (["-v", "--quiet"], [], 1, False, False),
+        (["-v", "--json"], [], 1, False, False),
+        (["-v"], ["--format", "json"], 0, True, True),
+    ],
+)
+def test_check_execution_log(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    check_flags: list[str],
+    slang_rc: int,
+    show_start: bool,
+    show_raw: bool,
+) -> None:
+    files = _make_stub_project(tmp_path)
+    stub = _write_exec(
+        tmp_path / "slang",
+        "#!/bin/bash\n"
+        'test "$SETUP_DONE" = yes || exit 42\n'
+        "echo '[]'\n"
+        'for line in {1..30}; do echo "raw line $line" >&2; done\n'
+        f"exit {slang_rc}\n",
+    )
+    cfg = _make_config(tmp_path, check=CheckConfig(slang=str(stub)))
+    provider = _local_provider(
+        tmp_path, setup="export SETUP_DONE=yes; echo 'error: setup chatter' >&2"
+    )
+    monkeypatch.setattr(cli, "_load_project", lambda args: cfg)
+    monkeypatch.setattr(cli, "_collect_execution_files", lambda args: (cfg, provider, files))
+
+    assert cli.main([*flags, "check", *check_flags]) == slang_rc
+    captured = capsys.readouterr()
+    logs = captured.err if check_flags else captured.out
+    assert ("check: slang on local (4 files)" in logs) == show_start
+    assert ("raw line 30" in logs) == show_raw
+    assert "raw line 5\n" not in logs
+    assert "setup chatter" not in captured.out + captured.err
+    if check_flags:
+        assert json.loads(captured.out)["error_count"] == 0
 
 
 # ------------------------------------------------------------------ where & CHECK_UNAVAILABLE

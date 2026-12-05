@@ -306,6 +306,7 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 | `TRIAGE_INVALID` | 2 | 分诊结论不合法（缺证据、与任务类型不相容） |
 | `UVMGEN_EXISTS` | 2 | `new` 要生成的文件已存在 |
 | `CHECK_UNAVAILABLE` | 2 | slang 或仿真器无法运行，`check` 无法完成 |
+| `CHECK_SETUP_FAILED` | 2 | `provider.setup` 提前终止，slang 未执行 |
 | `HOOK_FAILED` | 2 | hook 抛出异常 |
 | `TESTS_FAILED` | 1 | 回归中有不算通过的结果 |
 | `CHECK_FAILED` | 1 | `check` 发现代码错误 |
