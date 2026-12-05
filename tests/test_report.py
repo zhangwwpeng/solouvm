@@ -23,6 +23,7 @@ from solouvm.report import (
     results_to_payload,
     write_reports,
 )
+from solouvm.report.junit import render_junit
 
 T0 = datetime(2026, 11, 18, 11, 2, 10, tzinfo=timezone.utc)
 
@@ -385,6 +386,7 @@ def test_job_duration_missing_attempts_and_results_validation(tmp_path: Path) ->
     for bad_payload in (
         {"schema": 1, "summary": "not-a-dict", "jobs": []},
         {"schema": 1, "summary": {"total": "bad"}, "jobs": []},
+        {"schema": 1, "summary": {"duration_s": "not-a-number"}, "jobs": []},
         {"schema": 1, "summary": {"duration_s": float("inf")}, "jobs": []},
         {"schema": 1, "summary": {}, "jobs": "not-a-list"},
         {"schema": 1, "summary": {}, "jobs": [123]},
@@ -396,9 +398,11 @@ def test_job_duration_missing_attempts_and_results_validation(tmp_path: Path) ->
         assert exc_read.value.code == "CFG_INVALID"
         assert "solouvm judge" in (exc_read.value.hint or "")
 
-        with pytest.raises(ConfigError) as exc_render:
-            render_report(bad_payload)  # type: ignore[arg-type]
-        assert exc_render.value.code == "CFG_INVALID"
+        for renderer in (render_report, render_junit, render_html):
+            with pytest.raises(ConfigError) as exc_render:
+                renderer(bad_payload)  # type: ignore[arg-type]
+            assert exc_render.value.code == "CFG_INVALID"
+            assert "solouvm judge" in (exc_render.value.hint or "")
 
 
 def test_compare_results_modes() -> None:

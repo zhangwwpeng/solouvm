@@ -49,6 +49,13 @@ def run_check(
             code="CFG_INVALID",
         )
 
+    if not config.check.enabled:
+        return CheckResult(
+            skipped=True,
+            skip_reason=config.check.reason or "disabled",
+            sim=config.active_simulator,
+        ), 0
+
     from solouvm.gen.pkg import package_files
 
     result = run_slang(

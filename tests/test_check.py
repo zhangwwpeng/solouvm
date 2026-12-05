@@ -13,6 +13,7 @@ import pytest
 
 from solouvm import cli, ui
 from solouvm.backends import resolve_sim_profile
+from solouvm.check import slang
 from solouvm.collect.files import FileEntry, FileList
 from solouvm.config.schema import (
     BuildConfig,
@@ -34,6 +35,7 @@ from solouvm.providers.base import Provider
 from solouvm.providers.launcher_make import MakeLauncher
 from solouvm.providers.sync_none import NoneSync
 from solouvm.providers.transport_local import LocalTransport
+from solouvm.providers.transport_ssh import SshTransport
 
 from solouvm.check import (  # isort: skip
     CheckDiagnostic,
@@ -413,6 +415,7 @@ def test_slang_text_fallback_and_formats(tmp_path: Path) -> None:
     json_out = json.loads(format_check_result(res, fmt="json"))
     assert json_out["schema"] == 1
     assert json_out["ok"] is False
+    assert json_out["status"] == "failed"
     assert json_out["error_count"] == 1
     assert json_out["warning_count"] == 1
     assert json_out["diagnostics"][0]["file"] == "rtl/axi_slv.sv"
@@ -538,6 +541,7 @@ def test_check_setup_success_isolates_output(
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["error_count"] == 0
+    assert payload["status"] == "passed"
     assert payload["warning_count"] == 1
     assert payload["diagnostics"][0]["message"] == "slang warning"
     assert "slang warning" in captured.err
@@ -577,14 +581,14 @@ def test_check_execution_log(
         'for line in {1..30}; do echo "raw line $line" >&2; done\n'
         f"exit {slang_rc}\n",
     )
-    cfg = _make_config(tmp_path, check=CheckConfig(slang=str(stub)))
+    cfg = _make_config(tmp_path, simulator="verilator", check=CheckConfig(slang=str(stub)))
     provider = _local_provider(
         tmp_path, setup="export SETUP_DONE=yes; echo 'error: setup chatter' >&2"
     )
     monkeypatch.setattr(cli, "_load_project", lambda args: cfg)
     monkeypatch.setattr(cli, "_collect_execution_files", lambda args: (cfg, provider, files))
 
-    assert cli.main([*flags, "check", *check_flags]) == slang_rc
+    assert cli.main([*flags, "check", "--sim", "verilator", *check_flags]) == slang_rc
     captured = capsys.readouterr()
     logs = captured.err if check_flags else captured.out
     assert ("check: slang on local (4 files)" in logs) == show_start
@@ -597,11 +601,204 @@ def test_check_execution_log(
     if "--json" in flags:
         payload = json.loads(captured.out)
         assert payload["command"] == "check"
+        assert payload["data"]["status"] == "failed"
         assert payload["data"]["error_count"] == 1
     if "json" in check_flags:
         assert json.loads(captured.out)["error_count"] == 0
     if "gcc" in check_flags:
         assert not captured.out.strip()
+
+
+@pytest.mark.parametrize("where", ["auto", "local"])
+@pytest.mark.parametrize("setup", ["", "exit 23"])
+@pytest.mark.parametrize("sync_kind", ["none", "rsync"])
+def test_local_check_ignores_ssh_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, setup: str, sync_kind: str
+) -> None:
+    files = _make_stub_project(tmp_path)
+    stub = _write_exec(tmp_path / "slang", "#!/bin/bash\necho '[]'\n")
+    config = _make_config(tmp_path, check=CheckConfig(slang=str(stub), where=where))
+    remote_root = tmp_path / "remote"
+    transport = _StubRemoteTransport(remote_root)
+    sync = NoneSync() if sync_kind == "none" else _StubRemoteSync(remote_root)
+    provider = Provider(
+        name="farm", transport=transport, launcher=MakeLauncher(), sync=sync, setup=setup
+    )
+
+    def unexpected_setup(*args, **kwargs):
+        pytest.fail("local check wrapped a remote setup")
+
+    monkeypatch.setattr(slang, "_with_setup", unexpected_setup)
+    result, code = run_check(config=config, files=files, provider=provider)
+    assert code == 0
+    assert result.where == "local"
+    assert result.files_checked == 4
+    assert transport.exec_calls == []
+
+
+def test_local_check_keeps_setup_with_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _make_stub_project(tmp_path)
+    stub = _write_exec(
+        tmp_path / "slang",
+        '#!/bin/bash\ntest "$SETUP_DONE" = yes || exit 42\necho "[]"\n',
+    )
+    config = _make_config(tmp_path, check=CheckConfig(slang=str(stub), where="local"))
+    monkeypatch.delenv("SETUP_DONE", raising=False)
+    provider = Provider(
+        name="local",
+        transport=LocalTransport(root=tmp_path),
+        launcher=MakeLauncher(),
+        sync=_StubRemoteSync(tmp_path / "sync"),
+        setup="export SETUP_DONE=yes",
+    )
+    result, code = run_check(config=config, files=files, provider=provider)
+    assert code == 0
+    assert result.where == "local"
+    assert result.files_checked == 4
+
+
+def test_local_check_keeps_setup_for_transport_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _make_stub_project(tmp_path)
+    stub = _write_exec(
+        tmp_path / "slang",
+        '#!/bin/bash\ntest "$SETUP_DONE" = yes || exit 42\necho "[]"\n',
+    )
+    config = _make_config(tmp_path, check=CheckConfig(slang=str(stub), where="local"))
+    transport = _StubRemoteTransport(tmp_path)
+    monkeypatch.setattr(transport, "kind", "local")
+    monkeypatch.delenv("SETUP_DONE", raising=False)
+    provider = Provider(
+        name="local",
+        transport=transport,
+        launcher=MakeLauncher(),
+        sync=NoneSync(),
+        setup="export SETUP_DONE=yes",
+    )
+    assert not slang.is_remote_provider(provider)
+    result, code = run_check(config=config, files=files, provider=provider)
+    assert code == 0
+    assert result.where == "local"
+    assert result.files_checked == 4
+    assert transport.exec_calls == []
+
+
+@pytest.mark.parametrize("fmt", ["text", "gcc", "json", "envelope"])
+@pytest.mark.parametrize("other_enabled", [True, False])
+def test_disabled_check_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fmt: str,
+    other_enabled: bool,
+) -> None:
+    config_path = tmp_path / "solouvm.conf.py"
+    config_data = {
+        "top": "tb_top",
+        "default_simulator": "vcs",
+        "simulators": [
+            {
+                "name": "vcs",
+                "builtin": "vcs",
+                "check": {"enabled": False, "reason": "protected VIP"},
+            },
+            {"name": "xezim", "builtin": "xezim", "check": {"enabled": other_enabled}},
+            {"name": "verilator", "builtin": "verilator", "check": {"enabled": other_enabled}},
+        ],
+    }
+    config_path.write_text(f"CFG = {config_data!r}\n", encoding="utf-8")
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("disabled check called an execution dependency")
+
+    monkeypatch.setattr(cli, "get_provider", unexpected_call)
+    monkeypatch.setattr(cli, "collect_project_files", unexpected_call)
+    monkeypatch.setattr(cli, "run_check", unexpected_call)
+    monkeypatch.setattr(slang, "resolve_check_where", unexpected_call)
+    monkeypatch.setattr(slang, "run_slang", unexpected_call)
+    monkeypatch.setattr(SshTransport, "exec", unexpected_call)
+    monkeypatch.chdir(tmp_path)
+    flags = ["--json", "check"] if fmt == "envelope" else ["check", "--format", fmt]
+    assert cli.main([*flags, "--sim", "vcs"]) == 0
+    captured = capsys.readouterr()
+    message = "check: skipped (sim=vcs, reason=protected VIP)"
+    if fmt == "text":
+        assert message in captured.out
+        next_command = "check --sim xezim" if other_enabled else "build --sim vcs"
+        assert f"next: solouvm {next_command}" in captured.out
+        assert captured.err == ""
+    elif fmt == "gcc":
+        assert captured.out == ""
+        assert message in captured.err
+        assert len(captured.err.splitlines()) == 1
+    else:
+        payload = json.loads(captured.out)
+        if fmt == "envelope":
+            assert payload["next"] == []
+            payload = payload["data"]
+        assert payload["ok"] is True
+        assert payload["status"] == "skipped"
+        assert payload["skipped"] is True
+        assert payload["skip_reason"] == "protected VIP"
+        assert payload["sim"] == "vcs"
+        assert payload["files_checked"] == 0
+        assert payload["diagnostics"] == []
+        assert captured.err == ""
+    assert not (tmp_path / ".solouvm" / "check").exists()
+
+
+def test_disabled_check_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import solouvm.check as check
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("disabled check called slang")
+
+    monkeypatch.setattr(check, "run_slang", unexpected_call)
+    config = _make_config(tmp_path, check=CheckConfig(enabled=False))
+    files = _make_stub_project(tmp_path)
+    result, code = run_check(config=config, files=files, provider=_local_provider(tmp_path))
+    assert code == 0
+    assert result.skipped is True
+    assert result.to_dict()["status"] == "skipped"
+    assert result.skip_reason == "disabled"
+
+
+def test_disabled_check_api_rejects_invalid_format(tmp_path: Path) -> None:
+    config = _make_config(tmp_path, check=CheckConfig(enabled=False))
+    with pytest.raises(ConfigError) as exc_info:
+        run_check(
+            config=config,
+            files=_make_stub_project(tmp_path),
+            provider=_local_provider(tmp_path),
+            fmt="invalid",
+        )
+    assert exc_info.value.code == "CFG_INVALID"
+
+
+@pytest.mark.parametrize("exclude", [[], ["*"]], ids=["checked", "empty"])
+def test_check_json_reports_active_simulator(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exclude: list[str],
+) -> None:
+    files = _make_stub_project(tmp_path)
+    stub = _write_exec(tmp_path / "slang", "#!/bin/bash\necho '[]'\n")
+    config = _make_config(
+        tmp_path, simulator="verilator", check=CheckConfig(slang=str(stub), exclude=exclude)
+    )
+    provider = _local_provider(tmp_path)
+    monkeypatch.setattr(cli, "_load_project", lambda args: config)
+    monkeypatch.setattr(cli, "_collect_execution_files", lambda args: (config, provider, files))
+
+    assert cli.main(["check", "--sim", "verilator", "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "passed"
+    assert payload["sim"] == "verilator"
+    assert payload["files_checked"] == (0 if exclude else 4)
 
 
 # ------------------------------------------------------------------ where & CHECK_UNAVAILABLE
@@ -626,7 +823,13 @@ def test_where_local_missing_slang_raises_check_unavailable(
         assert exc_info.value.exit_code == 2
 
 
-def test_where_remote_and_auto_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("outside_on_fallback", [False, True], ids=["inside", "outside"])
+def test_where_remote_and_auto_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    outside_on_fallback: bool,
+) -> None:
     proj = tmp_path / "proj"
     remote_root = tmp_path / "remote"
     files = _make_stub_project(proj)
@@ -644,6 +847,12 @@ def test_where_remote_and_auto_fallback(tmp_path: Path, monkeypatch: pytest.Monk
     sync = _StubRemoteSync(remote_root)
     remote_prov = Provider(name="farm", transport=transport, launcher=MakeLauncher(), sync=sync)
 
+    outside_path = "/opt/remote_only/ip.sv"
+    outside_entry = FileEntry(outside_path, "rtl", outside_path, outside_root=True)
+    if outside_on_fallback:
+        files.entries.append(outside_entry)
+        files.groups["rtl"].append(outside_path)
+
     # 1. auto with missing slang on A -> falls back to remote
     monkeypatch.setenv("PATH", "")
     cfg_auto = _make_config(proj, check=CheckConfig(slang="slang", where="auto"))
@@ -654,17 +863,39 @@ def test_where_remote_and_auto_fallback(tmp_path: Path, monkeypatch: pytest.Monk
     )
     assert rc == 0
     assert res.where == "remote"
+    assert res.warnings == [slang.REMOTE_FALLBACK_WARNING]
     assert ".solouvm/check/vcs/check.f" in sync.pushed_manifests[0]
+    capsys.readouterr()
+    monkeypatch.setattr(cli, "_load_project", lambda args: cfg_auto)
+    monkeypatch.setattr(cli, "_collect_execution_files", lambda args: (cfg_auto, remote_prov, files))
+    assert cli.main(["check"]) == 0
+    captured = capsys.readouterr()
+    assert slang.REMOTE_FALLBACK_WARNING in captured.err
+    assert slang.REMOTE_FALLBACK_WARNING not in captured.out
+    assert cli.main(["check", "--format", "gcc"]) == 0
+    captured = capsys.readouterr()
+    assert slang.REMOTE_FALLBACK_WARNING in captured.err
+    assert "outside-root" not in captured.err
+    assert captured.out == ""
+    assert cli.main(["--json", "check"]) == 0
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)["data"]
+    assert data["status"] == "passed"
+    assert data["warnings"] == [slang.REMOTE_FALLBACK_WARNING]
+    assert captured.err == ""
+
+    with pytest.raises(InfraError) as exc_auto_local:
+        run_check(config=cfg_auto, files=files, provider=_local_provider(proj))
+    assert exc_auto_local.value.code == "CHECK_UNAVAILABLE"
 
     # 2. auto with local slang present AND outside_root -> switches to remote with notice
     stub_local = _write_exec(
         tmp_path / "bin" / "slang",
         "#!/usr/bin/env bash\necho '[]'\nexit 0\n",
     )
-    files.entries.append(
-        FileEntry("/opt/remote_only/ip.sv", "rtl", "/opt/remote_only/ip.sv", outside_root=True)
-    )
-    files.groups["rtl"].append("/opt/remote_only/ip.sv")
+    if not outside_on_fallback:
+        files.entries.append(outside_entry)
+        files.groups["rtl"].append(outside_path)
     cfg_outside = _make_config(proj, check=CheckConfig(slang=str(stub_local), where="auto"))
     res_out, rc_out = run_check(
         config=cfg_outside,
@@ -674,6 +905,7 @@ def test_where_remote_and_auto_fallback(tmp_path: Path, monkeypatch: pytest.Monk
     assert rc_out == 0
     assert res_out.where == "remote"
     assert any("outside-root" in w for w in res_out.warnings)
+    assert slang.REMOTE_FALLBACK_WARNING not in res_out.warnings
 
     # 3. auto with outside_root missing on A and local provider -> CHECK_UNAVAILABLE
     with pytest.raises(InfraError) as exc_out:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import inspect
 import math
 import os
@@ -292,13 +293,58 @@ def _preview_gen(
     return sorted(set(manifest))
 
 
+def _check_run_destination(
+    path: Path, *, allow_overwrite: bool = False, prepared_plan: Plan | None = None
+) -> None:
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise ConfigError(f"run_id {path.name!r} does not refer to a run directory", file=path)
+    if allow_overwrite:
+        return
+    artifacts = [
+        name
+        for name in ("plan.json", "results.json", "triage", "launch.pid")
+        if (path / name).exists() or (path / name).is_symlink()
+    ]
+    attempt = next(path.glob("*/try*"), None)
+    if attempt is not None:
+        artifacts.append(attempt.relative_to(path).as_posix())
+    plan_file = path / "plan.json"
+    if (
+        artifacts == ["plan.json"]
+        and prepared_plan is not None
+        and prepared_plan.builds
+        and not plan_file.is_symlink()
+    ):
+        with contextlib.suppress(ConfigError):
+            if read_plan(plan_file) == prepared_plan:
+                return
+    if artifacts:
+        raise ConfigError(
+            f"run_id {path.name!r} already contains: {', '.join(artifacts)}",
+            hint="unset SOLOUVM_RUN_ID or choose a new run_id",
+        )
+
+
+@contextlib.contextmanager
+def _lock_run_generation(path: Path) -> Iterator[None]:
+    """Serialize generation even if a failed planner removes the empty run directory."""
+    lock_dir = path.parent / ".generation"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with (lock_dir / path.name).open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RunActiveError(f"run {path.name!r} is already being generated") from None
+        yield
+
+
 def make_run_id(
     root: Path | None = None,
     *,
     now: datetime | None = None,
     reserve: bool = False,
 ) -> str:
-    """Create a unique run_id, honoring ``SOLOUVM_RUN_ID`` and optionally reserving its dir."""
+    """Choose a run ID and optionally create its directory for generation."""
     override = os.environ.get("SOLOUVM_RUN_ID", "").strip()
     if override:
         if override == "latest" or not _SAFE_RUN_ID_RE.fullmatch(override):
@@ -308,24 +354,10 @@ def make_run_id(
                 hint="use letters, digits, '.', '_' or '-', and never 'latest'",
             )
         if root is not None:
-            rdir = runs_dir(Path(root))
-            target = rdir / override
-            exists = target.exists()
-            if reserve and not exists:
-                rdir.mkdir(parents=True, exist_ok=True)
-                try:
-                    target.mkdir(exist_ok=False)
-                except FileExistsError:
-                    exists = True
-            if exists:
-                raise ConfigError(
-                    f"run_id {override!r} from SOLOUVM_RUN_ID already exists",
-                    code="CFG_INVALID",
-                    hint=(
-                        f"unset SOLOUVM_RUN_ID, choose a new ID, or remove it first with "
-                        f"'solouvm clean --run {override}'"
-                    ),
-                )
+            target = run_dir(Path(root), override)
+            _check_run_destination(target)
+            if reserve:
+                target.mkdir(parents=True, exist_ok=True)
         return override
 
     stamp = (now or datetime.now().astimezone()).strftime("%Y%m%d-%H%M%S")
@@ -397,11 +429,12 @@ def gen(
 ) -> dict[str, object]:
     """Generate build keys, filelists, scripts, ``run.mk``, ``plan.json`` and ``env.json``."""
     root = Path(config.root)
-    files = package_files(config, files)
     rpath = run_dir(root, plan.run_id)
-    eff_provider = provider or get_provider(config, plan.provider)
 
-    def _body() -> dict[str, object]:
+    def _body(files: FileList | None) -> dict[str, object]:
+        _check_run_destination(rpath, allow_overwrite=allow_overwrite, prepared_plan=plan)
+        files = package_files(config, files)
+        eff_provider = provider or get_provider(config, plan.provider)
         if plan.simulator is None:
             plan.simulator = config.active_simulator
             plan.sim_builtin = config.profile.builtin
@@ -415,19 +448,6 @@ def gen(
             if (previous.simulator, previous.sim_builtin) != (plan.simulator, plan.sim_builtin):
                 raise ConfigError(f"run {plan.run_id} already belongs to another simulator")
             check_plan_packages(config, previous)
-        if not allow_overwrite and rpath.exists():
-            has_artifacts = (
-                (rpath / "results.json").exists()
-                or (rpath / "triage").exists()
-                or (rpath / "launch.pid").exists()
-                or any(rpath.glob("*/try*"))
-            )
-            if has_artifacts:
-                raise ConfigError(
-                    f"run directory {rpath} already contains execution artifacts",
-                    code="CFG_INVALID",
-                    hint=f"choose a new run_id or run 'solouvm clean --run {plan.run_id}' first",
-                )
         if _run_hooks:
             hooks.run_hook(
                 phase="pre",
@@ -537,7 +557,9 @@ def gen(
             "non_reusable": bk.non_reusable,
         }
 
-    if _stage is not None:
+    with _lock_run_generation(rpath):
+        if _stage is None:
+            return _body(files)
         idx, total = _stage
         jobs_desc = _plural_jobs(len(plan.jobs))
         with (
@@ -551,10 +573,9 @@ def gen(
                 emit_json_events=_emit_json_events,
             ) as st_gen,
         ):
-            out = _body()
+            out = _body(files)
             st_gen["detail"] = f"planned {jobs_desc} (run.mk, filelist)"
             return out
-    return _body()
 
 
 def _plural_jobs(count: int) -> str:
@@ -1163,13 +1184,16 @@ def _run_build_phase(
         stream_logs=stream_logs,
         prefix_always=prefix_always,
     )
+    budget_desc = f"{budget_label:g}s" if budget_label is not None else "time"
+    budget_msg = f"regression budget ({budget_desc}) exceeded; stopping run {plan.run_id}"
     monitor.announce_cached(live)
     if not monitor.active_modes:
         live.update(monitor.footer_text())
+        if deadline is not None and time.monotonic() >= deadline:
+            ui.warning(budget_msg)
+            return 0, True, True
         return 0, False, True
 
-    budget_desc = f"{budget_label:g}s" if budget_label is not None else "time"
-    budget_msg = f"regression budget ({budget_desc}) exceeded; stopping run {plan.run_id}"
     if deadline is not None and time.monotonic() >= deadline:
         ui.warning(budget_msg)
         return 0, True, False
@@ -2229,6 +2253,7 @@ def run_regression(
     on_progress: Callable[[dict[str, object]], None] | None = None,
 ) -> tuple[list[Result], dict[str, object] | None, int]:
     """Execute full ``gen -> push -> build -> run -> retry -> wave -> judge -> report``."""
+    reg_started = time.monotonic()
     files = package_files(config, files)
     eff_max_fail = max_fail if max_fail is not None else config.regress.max_fail
     if eff_max_fail is not None and eff_max_fail <= 0:
@@ -2265,7 +2290,6 @@ def run_regression(
         if eff_budget == 0:
             raise ConfigError("detached run requires a positive budget", code="CFG_INVALID")
 
-    reg_started = time.monotonic()
     deadline = (reg_started + eff_budget) if eff_budget is not None else None
     root = Path(config.root)
     n_jobs = provider.launcher.jobs(jobs or config.regress.jobs)

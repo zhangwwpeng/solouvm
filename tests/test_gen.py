@@ -917,8 +917,13 @@ def test_write_generated_project_files_and_real_make_with_fake_backend(tmp_path:
     assert (tmp_path / ".solouvm" / "runs" / run_id / "smoke__1" / "tryr1" / "sim.log").is_file()
 
 
-def test_make_with_spaces_in_project_root_succeeds(tmp_path: Path) -> None:
-    proj = tmp_path / "with space"
+@pytest.mark.parametrize("launcher", ["make", "lsf"])
+@pytest.mark.parametrize("project_dir", ["with space", "with space '$SOLOUVM_TEST_PATH'"])
+def test_make_with_spaces_in_project_root_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launcher: str, project_dir: str
+) -> None:
+    monkeypatch.setenv("SOLOUVM_TEST_PATH", "expanded")
+    proj = tmp_path / project_dir
     (proj / "rtl").mkdir(parents=True)
     (proj / "rtl" / "dut.sv").write_text("module dut; endmodule\n", encoding="utf-8")
     files = FileList(
@@ -928,7 +933,9 @@ def test_make_with_spaces_in_project_root_succeeds(tmp_path: Path) -> None:
         entries=[FileEntry("rtl/dut.sv", "rtl", "rtl/dut.sv")],
         libs={"rtl": [], "tb": [], "top": []},
     )
-    cfg = _make_config(proj, simulator="fake")
+    provider = ProviderConfig(name="local")
+    provider.launcher.kind = launcher
+    cfg = _make_config(proj, simulator="fake", providers={"local": provider})
     run_id = "20261103-120000-spce"
     job = _make_job(job_id="smoke__1", case="smoke", seed=1, run_id=run_id)
     plan = _make_plan(run_id=run_id, builds={"default": "112233445566"}, jobs=[job])
@@ -941,8 +948,9 @@ def test_make_with_spaces_in_project_root_succeeds(tmp_path: Path) -> None:
     )
 
     run_mk = f".solouvm/runs/{run_id}/run.mk"
+    submit = ["SUBMIT=bash -c"] if launcher == "lsf" else []
     res = subprocess.run(
-        ["make", "-f", run_mk, "regress"],
+        ["make", "-f", run_mk, "regress", *submit],
         cwd=proj,
         capture_output=True,
         text=True,
@@ -989,60 +997,76 @@ def test_render_run_mk_wraps_compound_shell_commands(tmp_path: Path) -> None:
     assert "$(if $(filter 1,$(WAVE)),-wlf ./wave.wlf" in mk_run
 
 
-def test_make_compound_build_executes_sequentially_and_propagates_failure(tmp_path: Path) -> None:
-    (tmp_path / "rtl").mkdir()
-    (tmp_path / "rtl" / "dut.sv").write_text("module dut; endmodule\n", encoding="utf-8")
-    files = FileList(
-        groups={"rtl": ["rtl/dut.sv"], "tb": [], "top": []},
-        incdirs={"rtl": [], "tb": [], "top": []},
-        defines={"rtl": [], "tb": [], "top": []},
-        entries=[FileEntry("rtl/dut.sv", "rtl", "rtl/dut.sv")],
-        libs={"rtl": [], "tb": [], "top": []},
+@pytest.mark.parametrize("fail_step", ["", "vlib", "vlog", "vopt"])
+def test_make_questa_build_executes_sequentially_and_propagates_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_step: str
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    steps = ["vlib", "vlog", "vopt"]
+    for step in steps:
+        tool = bin_dir / step
+        tool.write_text(
+            "#!/usr/bin/env bash\n"
+            'step="${0##*/}"\n'
+            'printf "%s\\n" "$step" >> steps.log\n'
+            'for arg in "$@"; do [ "$arg" != "&&" ] || exit 6; done\n'
+            'if [ "$step" = "$FAIL_STEP" ]; then exit 7; fi\n',
+            encoding="utf-8",
+        )
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+    monkeypatch.setenv("FAIL_STEP", fail_step)
+    backend = get_backend(
+        "questa",
+        {"build": "vlib work && vlog -work work -sv -f {filelist} && vopt {top} -o {simv_name}"},
     )
-    run_id = "20261103-120000-qcmd"
-    job = _make_job(job_id="smoke__1", case="smoke", seed=1, run_id=run_id)
-    plan = _make_plan(run_id=run_id, builds={"default": "aabbccddeeff"}, jobs=[job])
-    cfg = _make_config(tmp_path, simulator="fake")
-    ok_backend = get_backend(
-        "fake",
-        {"build": "touch step1.flag && touch step2.flag && touch step3.flag"},
+    plan = _make_plan()
+    write_generated_project_files(
+        config=_make_config(tmp_path, simulator="questa"),
+        plan=plan,
+        files=_make_files(),
+        backend=backend,
     )
-    write_generated_project_files(config=cfg, plan=plan, files=files, backend=ok_backend)
 
-    run_mk = f".solouvm/runs/{run_id}/run.mk"
-    res_ok = subprocess.run(
-        ["make", "-f", run_mk, "build"],
+    result = subprocess.run(
+        ["make", "-f", f".solouvm/runs/{plan.run_id}/run.mk", "build"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
         timeout=30,
         check=False,
     )
-    assert res_ok.returncode == 0, res_ok.stdout + res_ok.stderr
-    bdir = tmp_path / ".solouvm" / "build" / "default" / "fake" / "aabbccddeeff"
-    assert (bdir / ".ok").is_file()
-    for step in ("step1.flag", "step2.flag", "step3.flag"):
-        assert (bdir / step).is_file()
+    assert (result.returncode == 0) == (not fail_step), result.stdout + result.stderr
+    build_dir = tmp_path / ".solouvm/build/default/questa" / plan.builds["default"]
+    expected_steps = steps[: steps.index(fail_step) + 1] if fail_step else steps
+    assert (build_dir / "steps.log").read_text().splitlines() == expected_steps
+    assert (build_dir / ".ok").is_file() == (not fail_step)
+    facts = read_facts(build_dir / "job.facts")
+    assert facts is not None and facts.rc == (7 if fail_step else 0)
 
-    # Step 2 fails with exit code 7 -> step 3 must not run, no .ok, rc=7 recorded
-    fail_plan = _make_plan(run_id=run_id, builds={"default": "112233445500"}, jobs=[job])
-    fail_backend = get_backend(
-        "fake",
-        {"build": "touch s1.flag && sh -c 'exit 7' && touch s3.flag"},
+
+@pytest.mark.parametrize(("overrides", "name"), [({}, "Vsim"), ({"simv": "Vcustom"}, "Vcustom")])
+def test_verilator_recipe_runs_binary_from_build_output_directory(
+    tmp_path: Path, overrides: dict[str, str], name: str
+) -> None:
+    plan = _make_plan()
+    run_mk = render_run_mk(
+        plan=plan,
+        config=_make_config(tmp_path, simulator="verilator"),
+        files=_make_files(),
+        build_keys=plan.builds,
+        backend=get_backend("verilator", overrides),
     )
-    write_generated_project_files(config=cfg, plan=fail_plan, files=files, backend=fail_backend)
-    res_fail = subprocess.run(
-        ["make", "-f", run_mk, "build"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert res_fail.returncode != 0
-    fail_bdir = tmp_path / ".solouvm" / "build" / "default" / "fake" / "112233445500"
-    assert (fail_bdir / "s1.flag").is_file()
-    assert not (fail_bdir / "s3.flag").exists()
-    assert not (fail_bdir / ".ok").exists()
-    bfacts = read_facts(fail_bdir / "job.facts")
-    assert bfacts is not None and bfacts.rc == 7
+    build, run = [
+        shlex.split(line.removeprefix("\t    -- "))
+        for line in run_mk.splitlines()
+        if line.startswith("\t    -- ")
+    ]
+    assert build[0] == "verilator"
+    build_dir = tmp_path / ".solouvm/build/default/verilator" / plan.builds["default"]
+    output_dir = build_dir / build[build.index("--Mdir") + 1]
+    output = output_dir / build[build.index("-o") + 1]
+    attempt = tmp_path / plan.jobs[0].dir / "try1"
+    assert output.resolve() == (build_dir / name).resolve()
+    assert (attempt / run[0]).resolve() == output.resolve()

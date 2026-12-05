@@ -411,6 +411,19 @@ def test_ssh_validation() -> None:
     assert e2.value.code == "CFG_INVALID"
 
 
+def test_ssh_op_timeout_validation_and_zero_disables() -> None:
+    assert SshTransport(host="simbox", workdir="/w").op_timeout == 60.0
+    assert SshTransport(host="simbox", workdir="/w", op_timeout=0).op_timeout is None
+    assert SshTransport(host="simbox", workdir="/w", op_timeout=None).op_timeout is None
+    assert SshTransport(host="simbox", workdir="/w", op_timeout=1.5).op_timeout == 1.5
+
+    for invalid in (-1, float("nan"), float("inf"), True, "1"):
+        with pytest.raises(ConfigError) as exc:
+            SshTransport(host="simbox", workdir="/w", op_timeout=invalid)  # type: ignore[arg-type]
+        assert exc.value.code == "CFG_INVALID"
+        assert "finite number >= 0 or None" in exc.value.message
+
+
 def test_ssh_transport_operations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     bin_dir, calls_log, remote_root = _setup_ssh_stub(tmp_path)
     local_root = tmp_path / "local_a"
@@ -545,7 +558,13 @@ def test_ssh_default_opts_order_nul_read_many_and_timeout(
     with pytest.raises(InfraError) as exc_to:
         ssh_fast.exec(["sleep", "2"], cwd=".", timeout=0.05)
     assert exc_to.value.code == "PROVIDER_FAILED"
-    assert "timed out" in exc_to.value.message
+    assert exc_to.value.message == "ssh exec timed out after 0.05s on 'simbox'"
+
+    # Explicit 0 means no transport timeout; this is the long-job escape hatch.
+    assert ssh_fast.exec(["sleep", "0.2"], timeout=0) == 0
+    assert ssh_fast.exec(["sleep", "0.2"], timeout=None) == 0
+    spawned = ssh_fast.spawn(["sleep", "0.2"])
+    assert spawned.wait(timeout=2) == 0
 
     slow_bin = tmp_path / "slow_bin"
     _install_stub(slow_bin, "ssh", "sleep 2\n")
@@ -553,7 +572,18 @@ def test_ssh_default_opts_order_nul_read_many_and_timeout(
     with pytest.raises(InfraError) as exc_op:
         ssh_fast.exists("anything")
     assert exc_op.value.code == "PROVIDER_FAILED"
-    assert "timed out" in exc_op.value.message
+    assert exc_op.value.message == "ssh exists timed out after 0.05s on 'simbox'"
+
+    with pytest.raises(InfraError) as exc_many:
+        ssh_fast.read_many("*.facts")
+    assert exc_many.value.code == "PROVIDER_FAILED"
+    assert exc_many.value.message == "ssh read_many timed out after 0.05s on 'simbox'"
+
+    with pytest.raises(InfraError) as exc_lines:
+        list(ssh_fast.read_lines("anything"))
+    assert exc_lines.value.code == "PROVIDER_FAILED"
+    assert "ssh read_lines timed out after 0.05s for " in exc_lines.value.message
+    assert "'simbox'" in exc_lines.value.message
 
 
 # ---------------------------------------------------------------- RsyncSync
@@ -691,6 +721,7 @@ def test_git_sync_dirty_and_clean_push(tmp_path: Path) -> None:
         str(repo_a),
         [".solouvm/runs/R1/run.mk"],
     )
+    assert _git(repo_b, "rev-parse", "HEAD") == _git(repo_a, "rev-parse", "HEAD")
     assert "logic a;" in (repo_b / "rtl" / "dut.sv").read_text(encoding="utf-8")
     assert (repo_b / ".solouvm" / "runs" / "R1" / "run.mk").read_text(encoding="utf-8") == (
         "# generated run.mk\n"
@@ -705,6 +736,7 @@ def test_git_sync_dirty_and_clean_push(tmp_path: Path) -> None:
         str(repo_a),
         [".solouvm/runs/R1/run.mk"],
     )
+    assert _git(repo_b, "rev-parse", "HEAD") == _git(repo_a, "rev-parse", "HEAD")
     assert "logic b;" in (repo_b / "rtl" / "dut.sv").read_text(encoding="utf-8")
 
 
@@ -721,6 +753,7 @@ def test_git_sync_rejects_branch_head_mismatch(tmp_path: Path) -> None:
     _write(repo_a / "rtl" / "dut.sv", "module dut; endmodule\n")
     _git(repo_a, "add", "rtl/dut.sv")
     _git(repo_a, "commit", "-m", "base")
+    base_commit = _git(repo_a, "rev-parse", "HEAD")
     base_branch = _git(repo_a, "symbolic-ref", "--short", "HEAD").strip()
     _git(repo_a, "push", "-u", "origin", base_branch)
 
@@ -731,6 +764,7 @@ def test_git_sync_rejects_branch_head_mismatch(tmp_path: Path) -> None:
     _write(repo_a / "rtl" / "dut.sv", "module dut; logic feat; endmodule\n")
     _git(repo_a, "add", "rtl/dut.sv")
     _git(repo_a, "commit", "-m", "feature commit")
+    feature_commit = _git(repo_a, "rev-parse", "HEAD")
 
     with pytest.raises(InfraError) as exc:
         GitSync(remote="origin", branch=base_branch).push(
@@ -740,7 +774,64 @@ def test_git_sync_rejects_branch_head_mismatch(tmp_path: Path) -> None:
         )
     assert exc.value.code == "PROVIDER_FAILED"
     assert "does not match" in str(exc.value)
+    assert base_commit[:12] in str(exc.value)
+    assert feature_commit[:12] in str(exc.value)
+    assert _git(repo_b, "rev-parse", "HEAD") == base_commit
     assert "feat" not in (repo_b / "rtl" / "dut.sv").read_text(encoding="utf-8")
+
+
+def test_git_sync_explicit_branch_pins_local_commit_if_remote_advances(tmp_path: Path) -> None:
+    remote_bare = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(remote_bare)], check=True, capture_output=True)
+
+    repo_a = tmp_path / "repo_a"
+    subprocess.run(["git", "init", "-b", "main", str(repo_a)], check=True, capture_output=True)
+    _git(repo_a, "config", "user.email", "ci@example.com")
+    _git(repo_a, "config", "user.name", "CI")
+    _git(repo_a, "remote", "add", "origin", str(remote_bare))
+    _write(repo_a / "rtl" / "dut.sv", "module dut; logic planned; endmodule\n")
+    _git(repo_a, "add", "rtl/dut.sv")
+    _git(repo_a, "commit", "-m", "planned")
+    planned_commit = _git(repo_a, "rev-parse", "HEAD")
+    _git(repo_a, "push", "-u", "origin", "main")
+
+    repo_other = tmp_path / "repo_other"
+    subprocess.run(
+        ["git", "clone", "-b", "main", str(remote_bare), str(repo_other)],
+        check=True,
+        capture_output=True,
+    )
+    _git(repo_other, "config", "user.email", "ci@example.com")
+    _git(repo_other, "config", "user.name", "CI")
+    _write(repo_other / "rtl" / "dut.sv", "module dut; logic advanced; endmodule\n")
+    _git(repo_other, "add", "rtl/dut.sv")
+    _git(repo_other, "commit", "-m", "remote advance")
+
+    repo_b = tmp_path / "repo_b"
+    subprocess.run(
+        ["git", "clone", "-b", "main", str(remote_bare), str(repo_b)],
+        check=True,
+        capture_output=True,
+    )
+
+    class AdvancingTransport(LocalTransport):
+        advanced = False
+
+        def exec(self, argv: list[str], *, cwd: str = ".", check: bool = True) -> int:
+            if not self.advanced and "fetch" in argv:
+                self.advanced = True
+                _git(repo_other, "push", "origin", "main")
+            return super().exec(argv, cwd=cwd, check=check)
+
+    GitSync(remote="origin", branch="main").push(
+        AdvancingTransport(root=repo_b),
+        str(repo_a),
+        [],
+    )
+
+    assert _git(repo_b, "rev-parse", "HEAD") == planned_commit
+    assert "logic planned;" in (repo_b / "rtl" / "dut.sv").read_text(encoding="utf-8")
+    assert "advanced" not in (repo_b / "rtl" / "dut.sv").read_text(encoding="utf-8")
 
 
 def test_git_sync_remote_exec_output_is_routed(

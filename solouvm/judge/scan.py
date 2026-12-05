@@ -54,6 +54,7 @@ class ScanResult:
     # expect 正则 -> (匹配行数, 最后一次匹配的第 1 个捕获分组)
     expect_hits: dict[str, tuple[int, str | None]] = field(default_factory=dict)
     waiver_result: WaiverResult | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
 def scan(
@@ -197,12 +198,19 @@ def scan(
             first_error = (lineno, line)
 
     has_summary = all(sev in summary_counts for sev in SEVERITIES)
+    warnings: list[str] = []
     if has_summary:
         uvm_counts = {sev: summary_counts[sev] for sev in SEVERITIES}
     else:
         uvm_counts = {
             sev: max(summary_counts.get(sev, 0), line_counts.get(sev, 0)) for sev in SEVERITIES
         }
+        if in_summary:
+            missing = ", ".join(sev for sev in SEVERITIES if sev not in summary_counts)
+            warnings.append(
+                f"incomplete UVM report summary (missing: {missing}); "
+                "using max(summary, line counts)"
+            )
 
     sim_end_ns = _sim_time(test_done_time)
     if sim_end_ns is None:
@@ -228,6 +236,7 @@ def scan(
         scoreboard=scoreboard,
         expect_hits={p: (expect_counts[p], expect_last.get(p)) for p in expect_res},
         waiver_result=accumulator.finish(uvm_counts, sim_count) if accumulator else None,
+        warnings=warnings,
     )
 
 

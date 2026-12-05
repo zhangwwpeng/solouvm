@@ -14,7 +14,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from solouvm import __version__, hooks, output, pipeline, runtime, ui
-from solouvm.check import format_check_result, run_check
+from solouvm.check import CheckResult, format_check_result, run_check
+from solouvm.check.slang import REMOTE_FALLBACK_WARNING
 from solouvm.cli_parser import Handler, build_parser
 from solouvm.collect import collect_cases, collect_cases_with_sources
 from solouvm.collect.cases import resolve_case_name
@@ -245,7 +246,7 @@ def _parse_budget_arg(raw: str | None) -> float | None:
         return None
     try:
         return parse_duration(raw)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ConfigError(f"invalid --budget {raw!r}: {exc}", code="CFG_INVALID") from None
 
 
@@ -841,22 +842,48 @@ def _cmd_rerun(args: argparse.Namespace) -> int:
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
-    config, provider, flist = _collect_execution_files(args)
-    res, code = run_check(
-        config=config,
-        files=flist,
-        provider=provider,
-        where=args.where,
-        fmt=args.fmt,
-    )
+    config = args.project_config
+    if config.check.enabled:
+        config, provider, flist = _collect_execution_files(args)
+        res, code = run_check(
+            config=config,
+            files=flist,
+            provider=provider,
+            where=args.where,
+            fmt=args.fmt,
+        )
+    else:
+        res, code = CheckResult(
+            skipped=True,
+            skip_reason=config.check.reason or "disabled",
+            sim=config.active_simulator,
+        ), 0
+
     if ui.is_json_mode():
-        payload = json.loads(format_check_result(res, fmt="json"))
-        output.emit_json("check", payload)
-        return code
-    if args.fmt == "json":
+        output.emit_json("check", res.to_dict())
+    elif args.fmt == "json":
         print(format_check_result(res, fmt="json"))
     else:
-        ui.raw(format_check_result(res, fmt=args.fmt))
+        if REMOTE_FALLBACK_WARNING in res.warnings:
+            ui.warning(REMOTE_FALLBACK_WARNING)
+            res = replace(
+                res, warnings=[item for item in res.warnings if item != REMOTE_FALLBACK_WARNING]
+            )
+        if res.skipped and args.fmt == "gcc":
+            ui.warning(format_check_result(res))
+        else:
+            result = format_check_result(res, fmt=args.fmt)
+            if result:
+                ui.raw(result)
+        if res.skipped and args.fmt == "text":
+            next_command = f"solouvm build --sim {config.active_simulator}"
+            for name in config.simulators:
+                settings = config._sim_settings.get(name)
+                check = config.check if settings is None else settings.check
+                if name != config.active_simulator and check.enabled:
+                    next_command = f"solouvm check --sim {name}"
+                    break
+            output.emit_next([next_command])
     return code
 
 

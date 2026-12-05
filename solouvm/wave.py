@@ -8,6 +8,7 @@ import shlex
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from fnmatch import fnmatch
+from glob import escape as escape_glob
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -253,6 +254,21 @@ def _parse_vcd_lines(
         var_decls.append((var_id, width, raw_full, base_full))
 
     def finalize_vars() -> None:
+        match_patterns = patterns
+        bracket_patterns = {
+            pattern
+            for pattern in patterns
+            if "[" in pattern and "*" not in pattern and "?" not in pattern
+        }
+        if bracket_patterns:
+            literal_names = bracket_patterns.intersection(
+                name for _, _, raw_full, base_full in var_decls for name in (raw_full, base_full)
+            )
+            match_patterns = [
+                escape_glob(pattern) if pattern in literal_names else pattern
+                for pattern in patterns
+            ]
+
         base_ids: dict[str, set[str]] = {}
         for var_id, _, _, base_full in var_decls:
             base_ids.setdefault(base_full, set()).add(var_id)
@@ -261,7 +277,10 @@ def _parse_vcd_lines(
             full_name = raw_full if len(base_ids[base_full]) > 1 else base_full
             if full_name in name_owner and name_owner[full_name] != var_id:
                 full_name = f"{full_name} ({var_id})"
-            if not (_signal_matches(full_name, patterns) or _signal_matches(raw_full, patterns)):
+            if not (
+                _signal_matches(full_name, match_patterns)
+                or _signal_matches(raw_full, match_patterns)
+            ):
                 continue
             if full_name not in seen_signals:
                 seen_signals.add(full_name)

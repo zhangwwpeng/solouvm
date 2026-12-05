@@ -915,11 +915,12 @@ def test_query_wave_vcd_memory_arrays_and_split_slices(tmp_path: Path) -> None:
     assert res_mem["signals"] == ["tb.mem[0]", "tb.mem[1]"]
     assert res_mem["rows"][0]["values"] == {"tb.mem[0]": "0x1", "tb.mem[1]": "0x2"}  # type: ignore[index]
 
-    res_elem = query_wave(
-        config=cfg, run_id=run_id, job_id=job_id, provider=prov, signals=["tb.mem[[]0]"]
-    )
-    assert res_elem["signals"] == ["tb.mem[0]"]
-    assert res_elem["rows"][0]["values"] == {"tb.mem[0]": "0x1"}  # type: ignore[index]
+    for pattern in ("tb.mem[0]", "tb.mem[[]0]"):
+        res_elem = query_wave(
+            config=cfg, run_id=run_id, job_id=job_id, provider=prov, signals=[pattern]
+        )
+        assert res_elem["signals"] == ["tb.mem[0]"]
+        assert res_elem["rows"][0]["values"] == {"tb.mem[0]": "0x1"}  # type: ignore[index]
 
     res_arr = query_wave(
         config=cfg, run_id=run_id, job_id=job_id, provider=prov, signals=["tb.arr*"]
@@ -932,3 +933,45 @@ def test_query_wave_vcd_memory_arrays_and_split_slices(tmp_path: Path) -> None:
     )
     assert res_bus["signals"] == ["tb.bus[7:4]", "tb.bus[3:0]"]
     assert res_bus["rows"][0]["values"] == {"tb.bus[7:4]": "0xc", "tb.bus[3:0]": "0x3"}  # type: ignore[index]
+
+    res_slice = query_wave(
+        config=cfg, run_id=run_id, job_id=job_id, provider=prov, signals=["tb.bus[7:4]"]
+    )
+    assert res_slice["signals"] == ["tb.bus[7:4]"]
+    assert res_slice["rows"][0]["values"] == {"tb.bus[7:4]": "0xc"}  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("tb.matrix[[]2][[]?]", {"tb.matrix[2][3]": "0xa", "tb.matrix[2][4]": "0xb"}),
+        ("tb.matrix[2][3]", {"tb.matrix[2][3]": "0xa"}),
+        ("tb.matrix[2][3][7:0]", {"tb.matrix[2][3]": "0xa"}),
+        ("tb.matrix[12][34]", {"tb.matrix23": "0xc"}),
+    ],
+)
+def test_query_wave_vcd_multidimensional_array_indices(
+    tmp_path: Path, pattern: str, expected: dict[str, str]
+) -> None:
+    cfg = _make_config(tmp_path)
+    _write(
+        tmp_path / ".solouvm/runs/r1/matrix__1/try1/wave.vcd",
+        """\
+        $timescale 1ns $end
+        $scope module tb $end
+        $var wire 8 ! matrix [2] [3] [7:0] $end
+        $var wire 8 " matrix[2][4] [7:0] $end
+        $var wire 8 # matrix23 $end
+        $upscope $end
+        $enddefinitions $end
+        #0
+        b00001010 !
+        b00001011 "
+        b00001100 #
+        """,
+    )
+    result = query_wave(
+        config=cfg, run_id="r1", job_id="matrix__1", provider=get_provider(cfg), signals=[pattern]
+    )
+    assert result["signals"] == list(expected)
+    assert result["rows"] == [{"time_ns": 0.0, "time": "0ns", "values": expected}]

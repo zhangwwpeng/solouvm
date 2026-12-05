@@ -51,6 +51,8 @@ DEFAULTS: dict[str, object] = {
     "providers": {},
     "provider": "local",
     "check": {
+        "enabled": True,
+        "reason": "",
         "slang": "slang",
         "slang_args": [],
         "uvm_src": "${UVM_HOME}/src",
@@ -129,7 +131,7 @@ def v_nonempty_str(path: str, value: object) -> object:
 
 
 def v_bool(path: str, value: object) -> object:
-    if not isinstance(value, bool):
+    if type(value) is not bool:
         raise invalid(path, "bool", value)
     return value
 
@@ -302,6 +304,8 @@ SPEC: dict[str, object] = {
     "providers": {ANY_KEY: PROVIDER_SPEC},
     "provider": v_nonempty_str,
     "check": {
+        "enabled": v_bool,
+        "reason": v_str,
         "slang": v_nonempty_str,
         "slang_args": v_str_list,
         "uvm_src": v_str,
@@ -407,6 +411,8 @@ class CheckConfig:
     uvm_src: str = "${UVM_HOME}/src"
     exclude: list[str] = field(default_factory=list)
     where: str = "auto"
+    enabled: bool = True
+    reason: str = ""
 
 
 @dataclass
@@ -449,7 +455,7 @@ class PackageConfig:
     priority: int | None = None
 
 
-SIMULATOR_SETTINGS = ("top", "defines", "incdirs", "builds", "run", "checks")
+SIMULATOR_SETTINGS = ("top", "defines", "incdirs", "builds", "run", "checks", "check")
 _PKG_COMMIT = re.compile(r"\{pkg_commit:([^{}]*)\}")
 _OPTION_PKG_COMMIT = re.compile(r"\{\{|\}\}|" + _PKG_COMMIT.pattern)
 
@@ -463,6 +469,7 @@ class SimulatorSettings:
     builds: dict[str, BuildConfig]
     run: RunConfig
     checks: Checks
+    check: CheckConfig = field(default_factory=CheckConfig)
 
     def resolve_commits(self, lookup: Callable[[str], str], *, path: str) -> dict[str, object]:
         commits: dict[str, str] = {}

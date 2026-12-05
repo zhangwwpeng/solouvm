@@ -100,9 +100,8 @@ class GitSync:
                     ),
                 )
             _run_git(tree_str, ["push", self.remote, self.branch])
-            target_checkout = f"{self.remote}/{self.branch}"
             transport.exec(["git", "fetch", self.remote, self.branch], cwd=".")
-            transport.exec(["git", "checkout", "-B", self.branch, target_checkout], cwd=".")
+            transport.exec(["git", "checkout", "-B", self.branch, commit], cwd=".")
         else:
             remote_probe = subprocess.run(
                 ["git", "-C", tree_str, "remote", "get-url", self.remote],
@@ -129,7 +128,7 @@ class GitSync:
         )
         if verify_rc != 0:
             raise InfraError(
-                f"remote checkout HEAD does not match local commit {commit[:12]}",
+                f"remote checkout HEAD does not match planned A commit {commit[:12]}",
                 code="PROVIDER_FAILED",
             )
 

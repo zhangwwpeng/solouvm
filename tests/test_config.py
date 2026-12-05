@@ -50,6 +50,60 @@ def raises(code: str, func, *args, **kwargs) -> ConfigError:
     return info.value
 
 
+def test_instance_check_merge_and_expansion(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHECK_TEST_ROOT", "/local/check")
+    conf(
+        project,
+        '''
+        CFG = {
+            "top": "tb_top",
+            "default_simulator": "vcs",
+            "check": {
+                "where": "local",
+                "uvm_src": "$CHECK_TEST_ROOT/uvm",
+                "exclude": ["tb/vip/*"],
+                "slang_args": ["--timescale", "1ns/1ps"],
+            },
+            "simulators": [
+                {"name": "vcs", "builtin": "vcs", "check": {
+                    "enabled": False, "reason": "protected VIP", "where": "remote",
+                    "exclude": [], "slang_args": ["--timescale", "1ps/1ps"],
+                }},
+                {"name": "verilator", "builtin": "verilator"},
+            ],
+        }
+        ''',
+    )
+    config = load_config(project)
+    assert config.check.enabled is False
+    assert config.check.reason == "protected VIP"
+    assert config.check.where == "remote"
+    assert config.check.uvm_src == "$CHECK_TEST_ROOT/uvm"
+    assert config.check.exclude == []
+    assert config.check.slang_args == ["--timescale", "1ps/1ps"]
+    config.select_simulator("verilator")
+    assert config.check.enabled is True
+    assert config.check.where == "local"
+    assert config.check.uvm_src == "/local/check/uvm"
+    assert config.check.exclude == ["tb/vip/*"]
+    assert config.check.slang_args == ["--timescale", "1ns/1ps"]
+
+
+@pytest.mark.parametrize("enabled", [0, 1, "false"])
+@pytest.mark.parametrize("target", ['CFG', 'CFG["simulators"][0]'])
+def test_check_enabled_requires_bool(project: Path, enabled: object, target: str) -> None:
+    conf(project, MINIMAL + f'{target}["check"] = {{"enabled": {enabled!r}}}\n')
+    error = raises("CFG_INVALID", load_config, project)
+    assert "check.enabled" in error.message
+
+
+def test_instance_checks_rejects_enabled(project: Path) -> None:
+    conf(project, MINIMAL + 'CFG["simulators"][0]["checks"] = {"enabled": False}\n')
+    error = raises("CFG_INVALID", load_config, project)
+    assert "checks" in error.message
+    assert "enabled" in error.message
+
+
 @pytest.mark.parametrize(
     ("extra", "message"),
     [

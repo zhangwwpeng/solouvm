@@ -874,3 +874,182 @@ def test_triage_verdict_is_scoped_to_run_id(tmp_path: Path) -> None:
     assert res_b[0].status == "pass"
     assert res_b[0].triage is None
     assert judge_exit_code(res_b) == 0
+
+
+@pytest.mark.parametrize(
+    ("log_text", "expected_has_summary", "expected_warn", "expected_counts", "expected_status", "expected_reason"),
+    [
+        pytest.param(
+            "UVM_ERROR @ 10ns: uvm_test_top [SCB] mismatch\n"
+            "** Report counts by severity\n"
+            "UVM_INFO : 1\n",
+            False,
+            True,
+            {"INFO": 1, "WARNING": 0, "ERROR": 1, "FATAL": 0},
+            "fail",
+            "UVM_ERROR=1 > 0",
+            id="partial_summary_with_error",
+        ),
+        pytest.param(
+            "UVM_INFO a.sv(1) @ 10ns: uvm_test_top [TEST_DONE] ok\n"
+            "** Report counts by severity\n"
+            "UVM_INFO : 1\n",
+            False,
+            True,
+            {"INFO": 1, "WARNING": 0, "ERROR": 0, "FATAL": 0},
+            "fail",
+            "UVM log without Report Summary",
+            id="partial_summary_without_error",
+        ),
+        pytest.param(
+            "UVM_ERROR @ 10ns: uvm_test_top [SCB] mismatch\n"
+            "** Report counts by severity\n"
+            "UVM_INFO : 1\n"
+            "UVM_WARNING : 0\n"
+            "UVM_ERROR : 1\n"
+            "UVM_FATAL : 0\n",
+            True,
+            False,
+            {"INFO": 1, "WARNING": 0, "ERROR": 1, "FATAL": 0},
+            "fail",
+            "UVM_ERROR=1 > 0",
+            id="complete_summary_with_error",
+        ),
+        pytest.param(
+            _UVM_CLEAN,
+            True,
+            False,
+            {"INFO": 3, "WARNING": 0, "ERROR": 0, "FATAL": 0},
+            "pass",
+            "clean",
+            id="complete_summary_clean",
+        ),
+        pytest.param(
+            "UVM_ERROR @ 10ns: uvm_test_top [SCB] mismatch\n",
+            False,
+            False,
+            {"INFO": 0, "WARNING": 0, "ERROR": 1, "FATAL": 0},
+            "fail",
+            "UVM_ERROR=1 > 0",
+            id="no_summary_with_error",
+        ),
+    ],
+)
+def test_uvm_summary_completeness_scan_and_judge(
+    tmp_path: Path,
+    log_text: str,
+    expected_has_summary: bool,
+    expected_warn: bool,
+    expected_counts: dict[str, int],
+    expected_status: str,
+    expected_reason: str,
+) -> None:
+    from solouvm.backends import get_backend
+    from solouvm.judge.scan import scan
+    from solouvm.model import Checks
+
+    scan_res = scan(log_text.splitlines(), checks=Checks(), backend=get_backend("vcs"))
+    assert scan_res.has_summary is expected_has_summary
+    assert scan_res.uvm_counts == expected_counts
+    assert bool(scan_res.warnings) is expected_warn
+    if expected_warn:
+        assert "incomplete UVM report summary" in scan_res.warnings[0]
+
+    root, plan = _setup_project(tmp_path)
+    plan.jobs = [_make_job("R1", "smoke", 1)]
+    _mark_build_ok(root)
+    _write(
+        root / plan.jobs[0].dir / "try1" / "job.facts",
+        _facts_text(run_id="R1", job_id="smoke__1"),
+    )
+    _write(root / plan.jobs[0].dir / "try1" / "sim.log", log_text)
+
+    cfg = load_config(root)
+    results = judge_run(config=cfg, plan=plan, provider=_local_provider(root), today=TODAY)
+    assert results[0].status == expected_status
+    assert expected_reason in results[0].reason
+    for sev, count in expected_counts.items():
+        assert results[0].uvm[sev.lower()] == count
+
+
+def test_triage_same_run_rejudge_and_legacy_task_without_run_id(tmp_path: Path) -> None:
+    case_py = textwrap.dedent(
+        """
+        from solouvm import Case, Triage
+
+        CASES = [
+            Case(
+                name="smoke",
+                notes=[
+                    Triage(
+                        task="1",
+                        verdict="false_pass",
+                        confidence="high",
+                        summary="legacy record without run_id",
+                        evidence=["log:1"],
+                        judged_status={"smoke__11": "pass"},
+                        review={
+                            "decision": "accepted",
+                            "reason": None,
+                            "author": "main",
+                            "at": "2026-11-18T12:00",
+                        },
+                    ),
+                    Triage(
+                        task="audit-a/1",
+                        verdict="false_pass",
+                        confidence="high",
+                        summary="bad test in audit-a",
+                        evidence=["log:1"],
+                        judged_status={"smoke__11": "pass"},
+                        review={
+                            "decision": "accepted",
+                            "reason": None,
+                            "author": "main",
+                            "at": "2026-11-18T12:00",
+                        },
+                    ),
+                ],
+            )
+        ]
+        """
+    )
+    root, plan_a = _setup_project(tmp_path, case_py=case_py)
+    plan_a.run_id = "audit-a"
+    plan_a.jobs = [_make_job("audit-a", "smoke", 11)]
+    _mark_build_ok(root)
+    _write(
+        root / plan_a.jobs[0].dir / "try1" / "job.facts",
+        _facts_text(run_id="audit-a", job_id="smoke__11"),
+    )
+    _write(root / plan_a.jobs[0].dir / "try1" / "sim.log", _UVM_CLEAN)
+
+    cfg = load_config(root)
+    res_a1 = judge_run(config=cfg, plan=plan_a, provider=_local_provider(root), today=TODAY)
+    res_a2 = judge_run(config=cfg, plan=plan_a, provider=_local_provider(root), today=TODAY)
+    assert res_a1[0].status == "false_pass"
+    assert res_a2[0].status == "false_pass"
+    assert res_a2[0].triage is not None and res_a2[0].triage["task"] == "audit-a/1"
+    assert judge_exit_code(res_a2) == 1
+
+    plan_b = Plan(
+        run_id="audit-b",
+        created_at=T0,
+        parent_run=None,
+        provider="local",
+        simulator="vcs",
+        sim_builtin="vcs",
+        selection={},
+        builds={"default": "b123456789ab"},
+        jobs=[_make_job("audit-b", "smoke", 11)],
+    )
+    _write(
+        root / plan_b.jobs[0].dir / "try1" / "job.facts",
+        _facts_text(run_id="audit-b", job_id="smoke__11"),
+    )
+    _write(root / plan_b.jobs[0].dir / "try1" / "sim.log", _UVM_CLEAN)
+
+    res_b = judge_run(config=cfg, plan=plan_b, provider=_local_provider(root), today=TODAY)
+    assert res_b[0].status == "pass"
+    assert res_b[0].triage is None
+    assert judge_exit_code(res_b) == 0

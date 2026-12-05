@@ -813,6 +813,15 @@ def test_cli_invalid_budget_and_max_fail_return_structured_json(
     assert err_b["error"]["code"] == "CFG_INVALID"
     assert "--budget" in err_b["error"]["message"]
 
+    rc_run_budget = main(["--json", "-c", str(proj), "run", "--case", "smoke", "--budget", "bogus"])
+    captured_run = capsys.readouterr()
+    assert rc_run_budget == 2
+    assert "Traceback" not in captured_run.err
+    err_run = json.loads(captured_run.out)
+    assert err_run["ok"] is False
+    assert err_run["error"]["code"] == "CFG_INVALID"
+    assert "--budget" in err_run["error"]["message"]
+
     rc_mf = main(["--json", "-c", str(proj), "regress", "--max-fail", "0"])
     captured2 = capsys.readouterr()
     assert rc_mf == 2
@@ -921,6 +930,16 @@ def test_cli_post_run_commands_follow_plan_provider(
         encoding="utf-8",
     )
     (try_dir / "sim.log").write_text("SOLOUVM_DONE status=pass\n", encoding="utf-8")
+    (try_dir / "wave.vcd").write_text(
+        "$timescale 1ns $end\n"
+        "$scope module tb $end\n"
+        "$var wire 1 ! sig $end\n"
+        "$upscope $end\n"
+        "$enddefinitions $end\n"
+        "#0\n"
+        "1!\n",
+        encoding="utf-8",
+    )
 
     assert main(["--json", "-c", str(proj), "status", "--run", run_id]) == 0
     st = json.loads(capsys.readouterr().out)
@@ -929,6 +948,32 @@ def test_cli_post_run_commands_follow_plan_provider(
     assert main(["--json", "-c", str(proj), "log", "smoke__1", "--run", run_id]) == 0
     lg = json.loads(capsys.readouterr().out)
     assert "SOLOUVM_DONE" in lg["data"]["lines"][0]["text"]
+
+    assert (
+        main(["--json", "-c", str(proj), "wave", "smoke__1", "--signals", "tb.sig", "--run", run_id])
+        == 0
+    )
+    wv = json.loads(capsys.readouterr().out)
+    assert wv["data"]["rows"][0]["values"] == {"tb.sig": "1"}
+    assert (
+        main(
+            [
+                "--json",
+                "-c",
+                str(proj),
+                "--provider",
+                "local",
+                "wave",
+                "smoke__1",
+                "--signals",
+                "tb.sig",
+                "--run",
+                run_id,
+            ]
+        )
+        == 2
+    )
+    _ = capsys.readouterr()
 
     # Case expect in init_project expects AXI_SCB/sim_time; test with explicit empty expect
     (proj / "case.py").write_text(
@@ -950,9 +995,18 @@ def test_cli_post_run_commands_follow_plan_provider(
     for command in (["status"], ["log", "smoke__1"], ["report"]):
         assert main(["--json", "-c", str(proj), *command, "--run", run_id]) == 0
         assert json.loads(capsys.readouterr().out)["ok"]
-    monkeypatch.setattr(pipeline, "stop_run", lambda **kwargs: {"run_id": kwargs["run_id"]})
+    stop_providers: list[str] = []
+
+    def _stub_stop(**kwargs):
+        stop_providers.append(kwargs["provider"].name)
+        return {"run_id": kwargs["run_id"]}
+
+    monkeypatch.setattr(pipeline, "stop_run", _stub_stop)
     assert main(["--json", "-c", str(proj), "stop", "--run", run_id]) == 0
     assert json.loads(capsys.readouterr().out)["data"]["run_id"] == run_id
+    assert main(["--json", "-c", str(proj), "--provider", "local", "stop", "--run", run_id]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["run_id"] == run_id
+    assert stop_providers == ["alt", "local"]
     assert main(["--json", "-c", str(proj), "judge", "--run", run_id]) == 2
     assert "used packages" in json.loads(capsys.readouterr().out)["error"]["message"]
 

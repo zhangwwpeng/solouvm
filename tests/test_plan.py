@@ -467,6 +467,57 @@ def test_random_seeds_shard_partition_deterministic(
     assert [j.seed for j in other.jobs] != [j.seed for j in full.jobs]
 
 
+def test_random_cli_seeds_shard_repeat_and_warning(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    cases = [Case(name="smoke")]
+    warnings: list[str] = []
+
+    full_a = build_plan(cases=cases, config=cfg, selection={"seeds": "random:4"}, run_id="r-fixed")
+    full_b = build_plan(cases=cases, config=cfg, selection={"seeds": "random:4"}, run_id="r-fixed")
+    assert [j.job_id for j in full_a.jobs] == [j.job_id for j in full_b.jobs]
+
+    s1_a = build_plan(
+        cases=cases,
+        config=cfg,
+        selection={"seeds": "random:4"},
+        run_id="r-fixed",
+        shard="1/2",
+        on_warning=warnings.append,
+    )
+    s1_b = build_plan(
+        cases=cases,
+        config=cfg,
+        selection={"seeds": "random:4"},
+        run_id="r-fixed",
+        shard="1/2",
+    )
+    s2 = build_plan(
+        cases=cases,
+        config=cfg,
+        selection={"seeds": "random:4"},
+        run_id="r-fixed",
+        shard="2/2",
+    )
+    assert [j.job_id for j in s1_a.jobs] == [j.job_id for j in s1_b.jobs]
+    assert {j.job_id for j in s1_a.jobs}.isdisjoint(j.job_id for j in s2.jobs)
+    assert {j.job_id for j in s1_a.jobs} | {j.job_id for j in s2.jobs} == {
+        j.job_id for j in full_a.jobs
+    }
+    assert len(warnings) == 1 and "--shard-seed" in warnings[0]
+
+    warnings_seeded: list[str] = []
+    build_plan(
+        cases=cases,
+        config=cfg,
+        selection={"seeds": "random:4"},
+        run_id="r-fixed",
+        shard="1/2",
+        rng_seed="ci-key",
+        on_warning=warnings_seeded.append,
+    )
+    assert warnings_seeded == []
+
+
 def test_read_plan_rejects_bad_dir_run_id_retry_and_non_finite_numbers(tmp_path: Path) -> None:
     cfg = _make_config(tmp_path)
     cases = [Case(name="burst", seeds=[1])]

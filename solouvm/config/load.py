@@ -544,14 +544,18 @@ def _leaves(data: dict, prefix: str = "") -> list[str]:
 # ---------------------------------------------------------------- 构造 Config
 
 
-def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
-    check = CheckConfig(**merged["check"])
+def _build_check(data: dict) -> CheckConfig:
+    check = CheckConfig(**data)
     if check.where == "local":
         # check 的各项只在 check.where=local 时属于"只在 A 上使用"（config.md §2.11）
         check.slang = _expand("check.slang", check.slang)
         check.uvm_src = _expand("check.uvm_src", check.uvm_src)
         check.slang_args = [_expand("check.slang_args", v) for v in check.slang_args]
         check.exclude = [_expand("check.exclude", v) for v in check.exclude]
+    return check
+
+
+def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
     providers = _build_providers(merged["providers"])
     if merged["provider"] not in providers:
         raise ConfigError(
@@ -577,6 +581,7 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         builds=_build_modes(merged["builds"]),
         run=RunConfig(**merged["run"]),
         checks=_build_checks(merged["checks"]),
+        check=_build_check(merged["check"]),
     )
     simulators = {}
     settings = {}
@@ -641,7 +646,6 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         job=JobHooks(**merged["job"]),
         providers=providers,
         provider=merged["provider"],
-        check=check,
         case_dirs=merged["case_dirs"],
         system_doc=[_expand("system_doc", v) for v in merged["system_doc"]],
         triage=triage,
@@ -702,6 +706,9 @@ def _build_simulator_settings(
         if "run" in overrides
         else baseline.run,
         checks=checks,
+        check=_build_check(deep_merge(merged["check"], overrides["check"]))
+        if "check" in overrides
+        else baseline.check,
     )
 
 

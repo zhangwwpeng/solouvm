@@ -101,13 +101,15 @@ def test_gen_creates_full_artifact_tree_and_preserves_existing_root_makefile(
     assert mode_bits == 0o755
     assert (root / "Makefile").read_text(encoding="utf-8") == "# custom user makefile\n"
 
-    # Second gen with same inputs is deterministic in build key and run.mk
-    _, _, plan2, _ = _make_plan(root, "run-gen-1")
-    out2 = gen(config=cfg, plan=plan2, files=files, provider=provider)
+    # Regenerating the prepared plan preserves the build keys and run.mk.
+    first_run_mk = (r1 / "run.mk").read_bytes()
+    out2 = gen(config=cfg, plan=plan1, files=files, provider=provider)
     assert out1["builds"] == out2["builds"]
-    assert (r1 / "run.mk").read_text(encoding="utf-8") == (
-        run_dir(root, "run-gen-1") / "run.mk"
-    ).read_text(encoding="utf-8")
+    assert (r1 / "run.mk").read_bytes() == first_run_mk
+
+    _, _, new_plan, _ = _make_plan(root, "run-gen-1")
+    with pytest.raises(ConfigError, match=r"run-gen-1.*plan\.json"):
+        gen(config=cfg, plan=new_plan, files=files, provider=provider)
 
     # Without pre-existing root Makefile, one is created
     root2 = tmp_path / "proj2"
@@ -437,6 +439,8 @@ def test_reusing_solouvm_run_id_or_clobbering_artifacts_raises(
     cfg, files, plan, prov = _make_plan(root, make_run_id(root))
     code = regress(config=cfg, plan=plan, provider=prov, files=files)
     assert code == 0
+    target = run_dir(root, "fixed-id")
+    previous = {name: (target / name).read_bytes() for name in ("plan.json", "results.json")}
 
     with pytest.raises(ConfigError) as exc_reuse:
         make_run_id(root)
@@ -451,10 +455,53 @@ def test_reusing_solouvm_run_id_or_clobbering_artifacts_raises(
     with pytest.raises(ConfigError) as exc_gen:
         gen(config=cfg, plan=plan_dup, files=files, provider=prov)
     assert exc_gen.value.code == "CFG_INVALID"
+    with pytest.raises(ConfigError, match=r"results\.json"):
+        gen(config=cfg, plan=plan, files=files, provider=prov)
+    for error in (exc_reuse.value, exc_rerun.value, exc_gen.value):
+        assert all(fragment in error.message for fragment in ("fixed-id", *previous))
+    assert all((target / name).read_bytes() == original for name, original in previous.items())
 
     # Explicit allow_overwrite=True succeeds
     out = gen(config=cfg, plan=plan_dup, files=files, provider=prov, allow_overwrite=True)
     assert out["run_id"] == "fixed-id"
+
+
+@pytest.mark.parametrize("artifact", ["plan.json", "results.json"])
+def test_run_id_conflict_identifies_single_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, artifact: str
+) -> None:
+    root = _setup_project(tmp_path / "proj")
+    monkeypatch.setenv("SOLOUVM_RUN_ID", "fixed-id")
+    existing = run_dir(root, "fixed-id") / artifact
+    _write(existing, "previous contents")
+    cfg, files, plan, provider = _make_plan(root, "fixed-id")
+    message = f"run_id 'fixed-id' already contains: {re.escape(artifact)}"
+
+    with pytest.raises(ConfigError, match=message):
+        make_run_id(root, reserve=True)
+    with pytest.raises(ConfigError, match=message):
+        gen(config=cfg, plan=plan, files=files, provider=provider)
+    assert existing.read_text() == "previous contents"
+
+
+@pytest.mark.parametrize("has_unrelated_file", [False, True])
+def test_gen_accepts_existing_run_dir_without_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_unrelated_file: bool
+) -> None:
+    root = _setup_project(tmp_path / "proj")
+    monkeypatch.setenv("SOLOUVM_RUN_ID", "fixed-id")
+    target = run_dir(root, "fixed-id")
+    target.mkdir(parents=True)
+    sentinel = target / "note.txt"
+    if has_unrelated_file:
+        sentinel.write_text("keep me", encoding="utf-8")
+
+    run_id = make_run_id(root, reserve=True)
+    cfg, files, plan, provider = _make_plan(root, run_id)
+    assert gen(config=cfg, plan=plan, files=files, provider=provider)["run_id"] == "fixed-id"
+    assert (target / "plan.json").is_file()
+    if has_unrelated_file:
+        assert sentinel.read_text(encoding="utf-8") == "keep me"
 
 
 def test_gen_uses_passed_provider_setup_for_build_key(tmp_path: Path) -> None:
@@ -498,42 +545,63 @@ def test_gen_uses_passed_provider_setup_for_build_key(tmp_path: Path) -> None:
     assert "--setup 'export SOLOUVM_ALT_ENV=1'" in run_mk_alt
 
 
-def test_concurrent_make_run_id_reserve_is_atomic(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_concurrent_generation_for_fixed_run_id_is_exclusive(tmp_path: Path) -> None:
     root = _setup_project(tmp_path / "proj")
-    monkeypatch.setenv("SOLOUVM_RUN_ID", "race-id")
+    ready = tmp_path / "ready"
+    release = tmp_path / "release"
+    _write(
+        root / "hooks" / "pre_hook_gen.py",
+        """\
+        import os
+        import time
+        from pathlib import Path
 
-    n_threads = 6
-    barrier = threading.Barrier(n_threads)
-    winners: list[str] = []
-    errors: list[ConfigError] = []
-    lock = threading.Lock()
-
-    def worker() -> None:
-        barrier.wait()
+        def hook(ctx):
+            Path(os.environ["GEN_READY"]).touch()
+            release = Path(os.environ["GEN_RELEASE"])
+            deadline = time.monotonic() + 10
+            while not release.exists():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("generation was not released")
+                time.sleep(0.01)
+        """,
+    )
+    command = [sys.executable, "-m", "solouvm", "--json", "gen", "--seed"]
+    env = {
+        **os.environ,
+        "SOLOUVM_RUN_ID": "race-id",
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+        "GEN_READY": str(ready),
+        "GEN_RELEASE": str(release),
+    }
+    with subprocess.Popen(
+        [*command, "1"], cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as first:
         try:
-            rid = make_run_id(root, reserve=True)
-            with lock:
-                winners.append(rid)
-        except ConfigError as exc:
-            with lock:
-                errors.append(exc)
+            deadline = time.monotonic() + 10
+            while not ready.exists() and first.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert ready.exists()
+            plan_path = run_dir(root, "race-id") / "plan.json"
+            assert not plan_path.exists()
+            second = subprocess.run(
+                [*command, "2"], cwd=root, env=env, capture_output=True, text=True, timeout=10
+            )
+            assert second.returncode == 2, second.stdout + second.stderr
+            error = json.loads(second.stdout)["error"]
+            assert error["code"] == "RUN_ACTIVE"
+            assert "race-id" in error["message"]
+        finally:
+            release.touch()
+            try:
+                stdout, stderr = first.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                first.kill()
+                first.communicate()
+                raise
 
-    threads = [threading.Thread(target=worker) for _ in range(n_threads)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-
-    assert winners == ["race-id"]
-    assert len(errors) == n_threads - 1
-    assert all(e.code == "CFG_INVALID" for e in errors)
-
-    # Pure reserved dir has no artifacts yet, so gen() succeeds on it
-    cfg, files, plan, prov = _make_plan(root, "race-id")
-    out = gen(config=cfg, plan=plan, files=files, provider=prov)
-    assert out["run_id"] == "race-id"
+    assert first.returncode == 0, stdout + stderr
+    assert {job["seed"] for job in json.loads(plan_path.read_text())["jobs"]} == {1}
 
 
 def test_regress_budget_exceeded_during_slow_build_is_incomplete(tmp_path: Path) -> None:
@@ -558,6 +626,23 @@ def test_regress_budget_exceeded_during_slow_build_is_incomplete(tmp_path: Path)
     assert code == 1
     assert payload is not None
     assert payload["partial"] is True
+    assert results[0].status == "incomplete"
+
+
+def test_regress_budget_expires_before_cached_build_launch(tmp_path: Path) -> None:
+    root = _setup_project(tmp_path / "proj")
+    cfg, files, plan, prov = _make_plan(root, "r-cached-budget")
+    build(config=cfg, plan=plan, provider=prov, files=files)
+
+    results, payload, code = run_regression(
+        config=cfg,
+        plan=plan,
+        provider=prov,
+        files=files,
+        budget_s=0.0,
+    )
+    assert code == 1
+    assert payload is not None and payload["partial"] is True
     assert results[0].status == "incomplete"
 
 

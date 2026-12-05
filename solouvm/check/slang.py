@@ -61,6 +61,7 @@ __all__ = [
 CHECK_REL_DIR = ".solouvm/check"
 VALID_WHERE = frozenset({"local", "remote", "auto"})
 VALID_FORMATS = frozenset({"text", "gcc", "json"})
+REMOTE_FALLBACK_WARNING = "slang not found locally; falling back to remote host B"
 
 _TEXT_DIAG_RE = re.compile(
     r"^(?P<file>.+?):(?P<line>\d+):(?:(?P<col>\d+):)?\s*"
@@ -104,7 +105,7 @@ class CheckDiagnostic:
 class CheckResult:
     """Outcome of the slang check."""
 
-    ok: bool
+    ok: bool = True
     unavailable: bool = False
     where: str = "local"
     files_checked: int = 0
@@ -114,12 +115,19 @@ class CheckResult:
     warning_count: int = 0
     layers: list[str] = field(default_factory=lambda: ["slang"])
     warnings: list[str] = field(default_factory=list)
+    skipped: bool = False
+    skip_reason: str = ""
+    sim: str = ""
 
     def to_dict(self) -> dict[str, object]:
         """Serialize result to a deterministic JSON-compatible dict."""
         return {
             "schema": 1,
             "ok": self.ok,
+            "status": "skipped" if self.skipped else ("passed" if self.ok else "failed"),
+            "skipped": self.skipped,
+            "skip_reason": self.skip_reason,
+            "sim": self.sim,
             "unavailable": self.unavailable,
             "where": self.where,
             "files_checked": self.files_checked,
@@ -220,10 +228,13 @@ def normalize_diag_path(raw_file: str, root: Path, *, check_rel: str = CHECK_REL
     return posixpath.normpath(text)
 
 
+def _is_local_transport(transport: Transport) -> bool:
+    return isinstance(transport, LocalTransport) or getattr(transport, "kind", None) == "local"
+
+
 def is_remote_provider(provider: Provider) -> bool:
     """Return True when ``provider`` targets a remote execution host B."""
-    transport = provider.transport
-    if not isinstance(transport, LocalTransport) and getattr(transport, "kind", None) != "local":
+    if not _is_local_transport(provider.transport):
         return True
     return getattr(provider.sync, "kind", "none") != "none"
 
@@ -310,6 +321,10 @@ def resolve_check_where(
     if slang_cmd:
         local_bin = _find_local_binary(slang_cmd, root)
 
+    if local_bin is None and remote_capable:
+        warnings.append(REMOTE_FALLBACK_WARNING)
+        return "remote", None, warnings
+
     outside_entries = files.outside_root
     if outside_entries:
         if remote_capable:
@@ -333,8 +348,6 @@ def resolve_check_where(
         return "local", local_bin, warnings
 
     if local_bin is None:
-        if remote_capable:
-            return "remote", None, warnings
         raise InfraError(
             f"slang executable {config.check.slang!r} not found on local host",
             code="CHECK_UNAVAILABLE",
@@ -878,6 +891,7 @@ def run_slang(
             error_count=0,
             warning_count=0,
             warnings=warnings,
+            sim=config.active_simulator,
         )
 
     slang_bin = local_bin if local_bin is not None else config.check.slang
@@ -891,11 +905,15 @@ def run_slang(
 
     start = time.monotonic()
     check_rel = check_path(config.active_simulator)
-    marker = f"__solouvm_slang_{uuid4().hex}__" if provider.setup else ""
+    use_setup = bool(provider.setup) and (
+        effective_where == "remote" or _is_local_transport(provider.transport)
+    )
+    effective_setup = provider.setup if use_setup else ""
+    marker = f"__solouvm_slang_{uuid4().hex}__" if effective_setup else ""
     if effective_where == "local":
         check_dir = root / check_rel
-        if provider.setup:
-            argv = _with_setup(provider.setup, shlex.join(argv), marker)
+        if effective_setup:
+            argv = _with_setup(effective_setup, shlex.join(argv), marker)
         log_command(argv)
         try:
             proc = subprocess.run(
@@ -924,7 +942,7 @@ def run_slang(
         )
     duration_s = time.monotonic() - start
 
-    stdout, stderr = _slang_output(provider.setup, marker, rc, stdout, stderr)
+    stdout, stderr = _slang_output(effective_setup, marker, rc, stdout, stderr)
     diagnostics = parse_slang_diagnostics(stdout, stderr, root, check_rel=check_rel)
     error_count = sum(1 for d in diagnostics if d.severity == "error")
     warning_count = sum(1 for d in diagnostics if d.severity == "warning")
@@ -967,6 +985,7 @@ def run_slang(
         error_count=error_count,
         warning_count=warning_count,
         warnings=warnings,
+        sim=config.active_simulator,
     )
 
 
@@ -991,6 +1010,11 @@ def format_check_result(result: CheckResult, fmt: str = "text") -> str:
 
     if fmt == "json":
         return json.dumps(result.to_dict(), indent=2, ensure_ascii=False) + "\n"
+
+    if result.skipped:
+        if fmt == "gcc":
+            return ""
+        return f"check: skipped (sim={result.sim}, reason={result.skip_reason})"
 
     if fmt == "gcc":
         return "\n".join(_format_diag_line(diag, gcc_mode=True) for diag in result.diagnostics)

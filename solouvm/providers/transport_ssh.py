@@ -54,16 +54,16 @@ def _validate_timeout(value: float | None, *, field: str) -> float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ConfigError(
-            f"{field} must be a finite number > 0 or None, got {value!r}",
+            f"{field} must be a finite number >= 0 or None, got {value!r}",
             code="CFG_INVALID",
         )
     num = float(value)
-    if not math.isfinite(num) or num <= 0:
+    if not math.isfinite(num) or num < 0:
         raise ConfigError(
-            f"{field} must be a finite number > 0 or None, got {value!r}",
+            f"{field} must be a finite number >= 0 or None, got {value!r}",
             code="CFG_INVALID",
         )
-    return num
+    return None if num == 0 else num
 
 
 def _glob_quote(pattern: str) -> str:
