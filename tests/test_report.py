@@ -1,4 +1,4 @@
-"""Tests for solouvm.report (formats.md §6, §8, K-01..K-12, Task 18)."""
+"""Tests for solouvm.report (formats.md §6, §7, K-01..K-12, Task 18)."""
 
 from __future__ import annotations
 

@@ -25,7 +25,7 @@ description: Drive SystemVerilog/UVM regression runs, UVM scaffolding, fast comp
 1. Inspect & check before long runs:
    - `solouvm validate --json`
    - `solouvm list --json`
-   - `solouvm check --format json` (when `slang` or target simulator is available)
+   - `solouvm check --format json` (when `slang` is available)
    - `solouvm lint-style --json`
 2. Run & judge:
    - `solouvm regress --json` (or `solouvm run --case <pat> --json`)

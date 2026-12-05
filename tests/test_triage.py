@@ -375,7 +375,7 @@ def test_plan_grouping_filtering_weak_signals_and_idempotency(tmp_path: Path) ->
     assert tasks_again[0]["id"] == f"{run_id}/1"
     assert tasks_again[0]["result"]["verdict"] == "design_bug"
 
-    # Verify tasks.json format (formats.md §10)
+    # Verify tasks.json format (formats.md §9)
     raw_tasks = read_tasks_json(run_dir(root, run_id) / "triage" / "tasks.json")
     assert raw_tasks["schema"] == 1
     assert raw_tasks["run_id"] == run_id

@@ -139,9 +139,9 @@ fi
 cmd=("$@")
 
 case "$kind" in
-    build|job|check) ;;
+    build|job) ;;
     *)
-        echo "[error] invalid --kind '$kind' (expected build, job, or check)" >&2
+        echo "[error] invalid --kind '$kind' (expected build or job)" >&2
         exit 2 ;;
 esac
 
@@ -153,7 +153,6 @@ fi
 if [ -z "$log" ]; then
     case "$kind" in
         build) log="build.log" ;;
-        check) log="check.log" ;;
         *)     log="sim.log" ;;
     esac
 fi

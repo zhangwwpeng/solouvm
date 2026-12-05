@@ -75,7 +75,7 @@ solouvm [全局参数] <命令> [命令参数]
            "file": "solouvm.conf.py", "line": 12, "hint": "did you mean 'regress'?"}}
 ```
 
-- `error.code` 是稳定的错误码，完整列表见 [formats.md](formats.md) §9（N-18）；
+- `error.code` 是稳定的错误码，完整列表见 [formats.md](formats.md) §8（N-18）；
 - `truncated`：输出被截断时给出省略数量与继续查看的命令（N-19），例如 `{"omitted": 1840, "more": "solouvm log burst__4417 --lines 200-400"}`；
 - `next`：建议的下一步命令，人类输出模式下以 `[info]  next:` 行打印。
 

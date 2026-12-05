@@ -25,7 +25,7 @@ _REQUIRED = (
     "state",
 )
 _TAIL_REQUIRED = ("rc", "finished_at", "duration_s")
-_KINDS = ("job", "build", "check")
+_KINDS = ("job", "build")
 _STATES = ("running", "done", "interrupted")
 _GENERATOR_PREFIX = "solouvm "
 

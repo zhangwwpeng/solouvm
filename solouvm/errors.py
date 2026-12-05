@@ -1,4 +1,4 @@
-"""Exception hierarchy and stable error codes (formats.md §9)."""
+"""Exception hierarchy and stable error codes (formats.md §8)."""
 
 from __future__ import annotations
 

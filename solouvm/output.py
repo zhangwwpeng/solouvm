@@ -1,4 +1,4 @@
-"""Structured JSON / JSONL output envelopes, truncation, and error handling (formats.md §9)."""
+"""Structured JSON / JSONL output envelopes, truncation, and error handling (formats.md §8)."""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def make_json_envelope(
     truncated: dict[str, object] | None = None,
     next_: Sequence[str] | None = None,
 ) -> dict[str, object]:
-    """Build the standard success JSON envelope with fixed key order (formats.md §9)."""
+    """Build the standard success JSON envelope with fixed key order (formats.md §8)."""
     return {
         "schema": SCHEMA_VERSION,
         "command": command,
@@ -77,7 +77,7 @@ def make_json_envelope(
 
 
 def make_error_envelope(command: str, err: SolouvmError) -> dict[str, object]:
-    """Build the standard failure JSON envelope with fixed key order (formats.md §9)."""
+    """Build the standard failure JSON envelope with fixed key order (formats.md §8)."""
     return {
         "schema": SCHEMA_VERSION,
         "command": command,

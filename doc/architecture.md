@@ -288,7 +288,7 @@ run/burst__4417: $(B_default)/.ok
 每次编译和每个 job 都经过它，因此编译与仿真的事实格式完全相同（D-04）。
 
 ```text
-run_job.sh --kind build|job|check --dir DIR [--log NAME] [--run-id ID] [--job-id ID] [--try N]
+run_job.sh --kind build|job --dir DIR [--log NAME] [--run-id ID] [--job-id ID] [--try N]
            [--timeout SEC] [--hang SEC] [--lock] -- COMMAND...
 ```
 
@@ -303,7 +303,7 @@ run_job.sh --kind build|job|check --dir DIR [--log NAME] [--run-id ID] [--job-id
 7. 执行 `job.post`，追加 `job.facts` 结束段。
 8. 退出码：
    - `kind=job`：始终为 0，让 make 继续调度其他 job，结论由 A 判定；
-   - `kind=build`、`kind=check`：与命令的退出码一致；`kind=build` 成功时先写 `.ok` 再退出（D-07）；
+   - `kind=build`：与命令的退出码一致；成功时先写 `.ok` 再退出（D-07）；
    - 脚本自身出错（例如无法写入目录）：非 0。
 9. 收到 TERM / INT：终止命令的进程组，结束段写 `state=interrupted`。
 
@@ -455,7 +455,7 @@ solouvm check
 | 全部通过（含 xfail） | — | 0 |
 | Ctrl-C | `KeyboardInterrupt` | 130 |
 
-所有异常在 `cli.py` 统一捕获，输出 `solouvm: error: <消息>` 与 `hint: <建议>`（N-09、N-15）；`--json` 时输出错误外壳。错误码的完整列表见 [formats.md](formats.md) §9。
+所有异常在 `cli.py` 统一捕获，输出 `solouvm: error: <消息>` 与 `hint: <建议>`（N-09、N-15）；`--json` 时输出错误外壳。错误码的完整列表见 [formats.md](formats.md) §8。
 
 ## 11. 测试策略
 

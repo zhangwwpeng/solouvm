@@ -232,7 +232,6 @@ def write_filelists(
     build_dirs: dict[str, str],
     *,
     config: Config | None = None,
-    write_shared: bool = True,
 ) -> list[str]:
     """Write ``filelist.f`` and ``filelist.<group>.f`` into each build dir and ``.solouvm/gen``."""
     _ = plan  # retained in signature per architecture/task-13 API
@@ -267,8 +266,6 @@ def write_filelists(
             )
         )
 
-    if not write_shared:
-        return written
     gen_merged, gen_groups = _build_lines(
         root=root_path,
         resolved_root=resolved_root,

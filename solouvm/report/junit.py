@@ -1,4 +1,4 @@
-"""JUnit XML report derived from ``results.json`` (formats.md §8, K-04)."""
+"""JUnit XML report derived from ``results.json`` (formats.md §7, K-04)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ _INVALID_XML = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0
 
 
 def render_junit(payload: dict[str, object], *, project: str = "solouvm") -> str:
-    """Render JUnit XML string from a ``results.json`` payload (formats.md §8)."""
+    """Render JUnit XML string from a ``results.json`` payload (formats.md §7)."""
     validate_results_payload(payload)
     jobs = [j for j in (payload.get("jobs") or []) if isinstance(j, dict)]
     summary = payload.get("summary")

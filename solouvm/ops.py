@@ -657,7 +657,7 @@ _SCHEMA_DESCRIPTIONS: dict[str, str] = {
     "results": "Judged run results (.solouvm/runs/<run_id>/results.json)",
     "facts": "B-side execution facts file (job.facts)",
     "packet": "Triage context packet and tasks.json structure",
-    "output": "CLI --json response and error envelope (formats.md §9)",
+    "output": "CLI --json response and error envelope (formats.md §8)",
 }
 
 SCHEMAS: dict[str, dict[str, object]] = {
@@ -921,7 +921,7 @@ SCHEMAS: dict[str, dict[str, object]] = {
         "properties": {
             "schema": {"type": "integer", "const": 1},
             "generator": {"type": "string"},
-            "kind": {"enum": ["build", "job", "check"]},
+            "kind": {"enum": ["build", "job"]},
             "run_id": {"type": "string"},
             "job_id": {"type": "string"},
             "try": {"type": "integer", "minimum": 1},

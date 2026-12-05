@@ -14,7 +14,6 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from solouvm import __version__, hooks, output, pipeline, runtime, ui
-from solouvm.backends.base import Backend
 from solouvm.check import format_check_result, run_check
 from solouvm.cli_parser import Handler, build_parser
 from solouvm.collect import collect_cases, collect_cases_with_sources
@@ -200,10 +199,6 @@ def _report_payload(config: Config, run_id: str, plan: Plan | None = None) -> di
     if not plan.legacy and payload.get("simulator") != plan.simulator:
         raise RecordError(f"run {run_id}: plan and results disagree on simulator")
     return {**payload, **run_identity(config.root, plan), "sim_builtin": plan.sim_builtin}
-
-
-def _backend_for(config: Config) -> Backend:
-    return config.profile.backend
 
 
 def _selection(args: argparse.Namespace) -> dict[str, object]:

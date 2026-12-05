@@ -534,6 +534,40 @@ CFG = {
     assert "legacy record" in capsys.readouterr().err
 
 
+def test_check_uses_selected_simulator_directory_and_only_provider_setup(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.delenv("SITE_MARK", raising=False)
+    monkeypatch.delenv("SIM_MARK", raising=False)
+    (tmp_path / "tb.sv").write_text("module tb; endmodule\n", encoding="utf-8")
+    (tmp_path / "filelist.py").write_text('FILES = {"top": ["tb.sv"]}\n', encoding="utf-8")
+    slang = tmp_path / "slang"
+    slang.write_text(
+        "#!/bin/sh\n"
+        'printf "%s,%s\\n" "$SITE_MARK" "${SIM_MARK-unset}" > slang-env\n'
+        'printf "[]\\n"\n',
+        encoding="utf-8",
+    )
+    slang.chmod(0o755)
+    config = {
+        "top": "tb",
+        "default_simulator": "first",
+        "providers": {"local": {"setup": "export SITE_MARK=site"}},
+        "check": {"slang": str(slang), "where": "local", "uvm_src": ""},
+        "simulators": [
+            {"name": name, "builtin": "fake", "setup": f"export SIM_MARK={name}"}
+            for name in ("first", "second")
+        ],
+    }
+    (tmp_path / "solouvm.conf.py").write_text(f"CFG = {config!r}\n", encoding="utf-8")
+    for name in ("second", "first"):
+        assert main(["-c", str(tmp_path), "--json", "check", "--sim", name]) == 0
+        assert json.loads(capsys.readouterr().out)["data"]["files_checked"] == 1
+        check_dir = tmp_path / ".solouvm" / "check" / name
+        assert (check_dir / "check.f").is_file()
+        assert (check_dir / "slang-env").read_text(encoding="utf-8") == "site,unset\n"
+
+
 def test_generated_run_works_with_no_python_on_b_path(tmp_path):
     root = tmp_path / "project"
     root.mkdir()

@@ -67,7 +67,7 @@ duration_s=398.214
 |----|----|------|------|
 | `schema` | 开始 | `1` | |
 | `generator` | 开始 | `solouvm <版本>` | 生成 `run_job.sh` 的版本（N-13） |
-| `kind` | 开始 | `job` / `build` / `check` | |
+| `kind` | 开始 | `job` / `build` | |
 | `run_id` | 开始 | | 触发这次执行的轮次；`kind=build` 时是第一次编译这个键的轮次 |
 | `job_id` | 开始 | | `kind=build` 时为 `build__<mode>__<key>` |
 | `try` | 开始 | 正整数；手动复现时可为任意编号 | 尝试编号，来自 make 变量 `TRY`；judge 只认数字 |
@@ -254,7 +254,7 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 
 `simulator` 复制自 `plan.json`。`run_stats.json` schema 2 的 `simulators` 映射以实例名、运行 ID 和用例名逐层索引统计数据。schema 1 的统计缓存会重建。
 
-## 8. JUnit XML 映射
+## 7. JUnit XML 映射
 
 | results.json | JUnit |
 |--------------|-------|
@@ -265,7 +265,7 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 | skip | `<skipped/>` |
 | pass / xfail | 无子元素；xfail 在 `<system-out>` 中注明 |
 
-## 9. `--json` 输出与错误码
+## 8. `--json` 输出与错误码
 
 所有命令的 `--json` 输出共用一个外壳（N-17）：
 
@@ -314,7 +314,7 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 | `TRIAGE_PENDING` | 1 | `triage status`：存在未审查的任务 |
 | `INTERRUPTED` | 130 | 被中断 |
 
-## 10. `triage/tasks.json`
+## 9. `triage/tasks.json`
 
 ```json
 {
@@ -352,7 +352,7 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 - 同样的结论也以 `Triage` 记录写回任务涉及的每个 case（M-24），`tasks.json` 是本轮的索引，case 记录是长期存档；
 - bug 登记在失败最多的那个 case 下，其他 case 的 Triage 记录引用它。
 
-## 11. 调试文档
+## 10. 调试文档
 
 路径 `docs/debug/<run_id>/<任务序号>.md`，入库。按轮次存放，是因为一个分诊任务可能涉及多个 case；各 case 的 Triage 记录与 `doc` 导出都会链接到它。
 
@@ -368,7 +368,7 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 
 solouvm 写入时在文档开头补上标题与元信息（任务、涉及的 case、结论与置信度、关联 bug、作者、时间），子 agent 只写上面五个章节的正文。
 
-## 12. 统一包的编译产物
+## 11. 统一包的编译产物
 
 项目从 `pkgs` 声明并通过 `use` 选择包。省略 `pkgs` 时使用项目根 `filelist.py` 对应的隐式 `project` 包。`filelist.f` 按包的有效拓扑顺序展开源文件，包内依次写入 `rtl`、`tb`、`top`。`-f` 和 `-F` 导入项展开为实际输入，生成清单保留 `-v`。项目内路径相对编译目录，外部路径由 `b_path` 与包内路径拼接。
 

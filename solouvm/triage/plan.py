@@ -1,4 +1,4 @@
-"""Triage task planning and ``tasks.json`` persistence (AI-05, AI-20, formats.md §10)."""
+"""Triage task planning and ``tasks.json`` persistence (AI-05, AI-20, formats.md §9)."""
 
 from __future__ import annotations
 
@@ -113,7 +113,7 @@ def atomic_write_json(path: Path, payload: dict[str, object]) -> None:
 
 
 def read_tasks_json(path: Path) -> dict[str, object]:
-    """Read and validate ``triage/tasks.json`` per formats.md §10 and N-08."""
+    """Read and validate ``triage/tasks.json`` per formats.md §9 and N-08."""
     path = Path(path)
     if not path.is_file():
         raise ConfigError(
