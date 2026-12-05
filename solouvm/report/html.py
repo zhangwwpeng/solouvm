@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 
+from solouvm.report.gates import gate_summary
 from solouvm.report.json import (
     CATEGORY_ORDER,
     PASS_STATUSES,
@@ -55,6 +56,7 @@ def render_html(
     *,
     project: str = "solouvm",
     compare: dict[str, object] | None = None,
+    include_gate: bool = False,
 ) -> str:
     """Render a zero-external-dependency static HTML report from ``results.json`` payload."""
     validate_results_payload(payload)
@@ -113,6 +115,10 @@ def render_html(
     )
     if status_cells:
         parts.append(f"<p><strong>By Status:</strong> {status_cells}</p>")
+
+    if include_gate:
+        gate_text = "\n".join(gate_summary(payload))
+        parts.extend(["<h2>CI Gate</h2>", f"<pre>{_esc(gate_text)}</pre>"])
 
     if compare is not None:
         parts.append(f"<h2>Comparison vs {_esc(compare.get('baseline_run_id'))}</h2>")

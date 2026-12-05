@@ -20,6 +20,7 @@ from solouvm.units import parse_duration
 # None 表示"必填"或"无默认值"；必填键在合并后检查
 DEFAULTS: dict[str, object] = {
     "project": None,  # None = 项目根目录名
+    "gates": {},
     "simulators": [],
     "default_simulator": None,
     "top": None,  # 必填
@@ -263,10 +264,31 @@ PROVIDER_SPEC: dict[str, object] = {
     "setup": v_str,
 }
 
+GATE_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+GATE_SPEC = {
+    "compare_mode": v_choice("status", "judged"),
+    "baseline": v_optional(v_str, "str"),
+    "on_missing_baseline": v_choice("error", "fail", "warn"),
+    "max_new_design_fail": v_int(0),
+    "max_unbaselined_design_fail": v_int(0),
+    **dict.fromkeys(
+        (
+            "max_incomplete",
+            "max_env_fail",
+            "max_new_incomplete",
+            "max_new_env_fail",
+            "max_missing_baseline_jobs",
+            "max_xfail",
+        ),
+        v_optional(v_int(0), "int >= 0"),
+    ),
+}
+
 SPEC: dict[str, object] = {
     "pkgs": v_any,
     "use": v_any,
     "project": v_optional(v_nonempty_str, "non-empty str"),
+    "gates": {ANY_KEY: GATE_SPEC},
     "simulators": v_any,
     "default_simulator": v_optional(v_nonempty_str, "non-empty str"),
     "top": v_optional(v_nonempty_str, "non-empty str"),
@@ -431,6 +453,21 @@ class DocConfig:
 
 
 @dataclass
+class GateConfig:
+    compare_mode: str = "status"
+    baseline: str | None = None
+    on_missing_baseline: str = "error"
+    max_new_design_fail: int = 0
+    max_unbaselined_design_fail: int = 0
+    max_incomplete: int | None = None
+    max_env_fail: int | None = None
+    max_new_incomplete: int | None = None
+    max_new_env_fail: int | None = None
+    max_missing_baseline_jobs: int | None = None
+    max_xfail: int | None = None
+
+
+@dataclass
 class HistoryConfig:
     keep: int = 50
 
@@ -562,6 +599,7 @@ class Config:
     pkgs: dict[str, Pkg] | None = None
     implicit_project: bool = False
     _pkg_uses: dict[str, tuple[PackageUse, ...]] = field(default_factory=dict, repr=False)
+    gates: dict[str, GateConfig] = field(default_factory=dict)
 
     @property
     def pkg_use(self) -> tuple[PackageUse, ...]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from solouvm import ui
+from solouvm.report.gates import gate_summary
 from solouvm.report.json import (
     CATEGORY_ORDER,
     PASS_STATUSES,
@@ -51,6 +52,7 @@ def render_text(
     *,
     compare: dict[str, object] | None = None,
     slow_n: int = 5,
+    include_gate: bool = False,
 ) -> str:
     """Render ``results.txt`` strictly from the ``results.json`` payload."""
     validate_results_payload(payload)
@@ -91,6 +93,8 @@ def render_text(
         if int(by_category_dict.get(c, 0) or 0) > 0
     ]
     _append_wrapped_tokens(lines, "Categories: ", cat_parts)
+    if include_gate:
+        lines.extend(["", *gate_summary(payload)])
 
     jobs = [j for j in (payload.get("jobs") or []) if isinstance(j, dict)]
     failures = [j for j in jobs if str(j.get("status", "")) not in PASS_STATUSES]

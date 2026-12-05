@@ -22,6 +22,7 @@ from solouvm.config.schema import (
     ANY_KEY,
     BUILD_DEFAULTS,
     DEFAULTS,
+    GATE_NAME,
     PROVIDER_SPEC,
     REQUIRED,
     SIMULATOR_SETTINGS,
@@ -30,6 +31,7 @@ from solouvm.config.schema import (
     CheckConfig,
     Config,
     DocConfig,
+    GateConfig,
     HistoryConfig,
     JobHooks,
     LauncherConfig,
@@ -324,6 +326,13 @@ def load_config(
             registry=registry,
             effective_kinds=effective_kinds,
         )
+        if "gates" in checked:
+            gates = checked.pop("gates")
+            for name, values in gates.items():
+                merged["gates"][name] = values
+                prefix = f"gates.{name}."
+                for field in vars(GateConfig()):
+                    sources[f"{prefix}{field}"] = label if field in values else "default"
         sources.update(dict.fromkeys(_leaves(checked), label))
         if isinstance(checked.get("pkgs"), dict):
             checked["pkgs"] = _merge_pkg_declarations(merged.pop("pkgs", {}), checked["pkgs"])
@@ -485,7 +494,10 @@ def _validate(
         if key in spec:
             sub = spec[key]
         elif ANY_KEY in spec:
-            if not _NAME_RE.match(key):
+            if prefix == "gates.":
+                if not GATE_NAME.fullmatch(key):
+                    raise invalid(path, "a gate name matching ^[a-z][a-z0-9_-]{0,31}$", key)
+            elif not _NAME_RE.match(key):
                 raise invalid(path, "a name of letters, digits, '_', '.', '-'", key)
             sub = spec[ANY_KEY]
         else:
@@ -507,7 +519,7 @@ def _unknown_key(path: str, key: str, spec: dict, prefix: str) -> ConfigError:
         message += f"; did you mean '{prefix}{matches[0]}'?"
     return ConfigError(
         message,
-        code="CFG_UNKNOWN_KEY",
+        code="CFG_INVALID" if prefix.startswith("gates.") else "CFG_UNKNOWN_KEY",
         hint=f"valid keys{' under ' + prefix.rstrip('.') if prefix else ''}: {', '.join(valid)}",
     )
 
@@ -651,6 +663,7 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         triage=triage,
         doc=doc,
         history=HistoryConfig(**merged["history"]),
+        gates={name: GateConfig(**values) for name, values in merged["gates"].items()},
         limits=LimitsConfig(**merged["limits"]),
         plugins=merged["plugins"],
         pkgs=pkgs,

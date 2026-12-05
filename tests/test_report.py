@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
+from solouvm.config.schema import GateConfig
 from solouvm.errors import ConfigError, InfraError
 from solouvm.judge import write_results
 from solouvm.model import Result
@@ -16,6 +21,7 @@ from solouvm.report import (
     CATEGORY_ORDER,
     STATUS_ORDER,
     compare_results,
+    gates,
     job_duration,
     read_results_json,
     render_html,
@@ -26,6 +32,130 @@ from solouvm.report import (
 from solouvm.report.junit import render_junit
 
 T0 = datetime(2026, 11, 18, 11, 2, 10, tzinfo=timezone.utc)
+
+
+def test_report_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory = tmp_path / "current"
+    directory.mkdir()
+    key = ("smoke", "default", 1)
+    policy = GateConfig()
+    first_jobs = {key: gates.GateJob("smoke__1", "fail", "design")}
+    first = gates._evaluate("pr", policy, first_jobs, {}, "base", 0, [])
+    first_record = gates._snapshot_record(first, first_jobs, "current", policy, "0" * 64, "1" * 64)
+    snapshot, revisions = gates._revise(directory, first_record, False, [])
+    assert snapshot["status"] == "unavailable"
+    assert revisions["initial_status"] is None
+    assert not (directory / "gates").exists()
+    snapshot, revisions = gates._revise(directory, first_record, True, [])
+    path = Path(snapshot["path"])
+    assert snapshot["status"] == "available"
+    assert revisions["initial_status"] == "fail"
+    assert revisions["initial_triggers"] == first["triggers"]
+    initial_sha256 = gates._digest(path.read_bytes())
+
+    revised_jobs = {key: gates.GateJob("smoke__1", "pass", "pass")}
+    revised = gates._evaluate("pr", policy, revised_jobs, {}, "base", 0, [])
+    revised_record = gates._snapshot_record(
+        revised, revised_jobs, "current", policy, "2" * 64, "1" * 64
+    )
+    _, revisions = gates._revise(directory, revised_record, True, [])
+    diff = revisions["diff_from_initial"]
+    assert diff["results_changed"] and diff["status_changed"] and diff["triggers_changed"]
+    assert diff["jobs"][0]["initial"]["status"] == "fail"
+    assert diff["jobs"][0]["current"]["status"] == "pass"
+    assert diff["counts_delta"]["design"] == -1
+    assert gates._digest(path.read_bytes()) == initial_sha256
+
+    for changed, expected in (
+        ({"thresholds_sha256": "3" * 64}, "thresholds_changed"),
+        ({"baseline_run_id": "other"}, "baseline_changed"),
+        ({"compare_mode": "judged"}, "compare_mode_changed"),
+    ):
+        _, revisions = gates._revise(directory, {**revised_record, **changed}, True, [])
+        assert revisions["diff_from_initial"] == {"status": "incomparable", "reason": expected}
+
+    corrupted = json.loads(path.read_text())
+    corrupted["status"] = "pass"
+    path.write_text(json.dumps(corrupted))
+    _, revisions = gates._revise(directory, revised_record, True, [])
+    assert revisions["diff_from_initial"] == {
+        "status": "incomparable",
+        "reason": "snapshot_corrupt",
+    }
+    assert json.loads(path.read_text()) == corrupted
+
+    race = tmp_path / "race"
+    race.mkdir()
+    race_first = gates._snapshot_record(first, first_jobs, "race", policy, "0" * 64, "1" * 64)
+    race_second = gates._snapshot_record(revised, revised_jobs, "race", policy, "2" * 64, "1" * 64)
+    original_link = os.link
+    barrier = Barrier(2, timeout=5)
+
+    def simultaneous_link(source, target):
+        barrier.wait()
+        original_link(source, target)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(gates.os, "link", simultaneous_link)
+        contenders = [
+            pool.submit(gates._revise, race, record, True, [])
+            for record in (race_first, race_second)
+        ]
+        outcomes = [future.result() for future in contenders]
+    winner = race / "gates/pr.initial.json"
+    assert json.loads(winner.read_text()) in (race_first, race_second)
+    assert outcomes[0][1]["initial_status"] == outcomes[1][1]["initial_status"]
+    assert list(winner.parent.iterdir()) == [winner]
+    race_sha256 = gates._digest(winner.read_bytes())
+    gates._revise(race, race_second, True, [])
+    assert gates._digest(winner.read_bytes()) == race_sha256
+
+
+def test_report_gate_fallback_consumes_only_remaining_baseline_jobs() -> None:
+    def job(case: str, seed: int, bucket: str) -> gates.GateJob:
+        return gates.GateJob(f"{case}__{seed}", bucket, bucket)
+
+    baseline = {
+        ("design", "default", 1): job("design", 1, "pass"),
+        ("design", "default", 2): job("design", 2, "design"),
+        ("design", "default", 3): job("design", 3, "env"),
+        ("passed", "default", 1): job("passed", 1, "xfail"),
+        ("passed", "default", 2): job("passed", 2, "pass"),
+        ("invalid", "default", 1): job("invalid", 1, "incomplete"),
+        ("only_exact", "default", 1): job("only_exact", 1, "pass"),
+        ("mode", "other", 1): job("mode", 1, "pass"),
+    }
+    current = {
+        ("design", "default", 5): job("design", 5, "design"),
+        ("design", "default", 4): job("design", 4, "design"),
+        ("design", "default", 1): job("design", 1, "design"),
+        ("passed", "default", 3): job("passed", 3, "design"),
+        ("invalid", "default", 2): job("invalid", 2, "design"),
+        ("only_exact", "default", 1): job("only_exact", 1, "pass"),
+        ("only_exact", "default", 2): job("only_exact", 2, "design"),
+        ("mode", "default", 1): job("mode", 1, "design"),
+    }
+    gate = gates._evaluate(
+        "pr", replace(GateConfig(), max_missing_baseline_jobs=0), current, baseline, "base", 0, []
+    )
+    assert gate["scope"] == {
+        "current_jobs": 8,
+        "baseline_jobs": 8,
+        "common_jobs": 5,
+        "missing_from_current_jobs": 1,
+        "added_in_current_jobs": 3,
+        "duplicates": 0,
+        "fallback_jobs": 3,
+    }
+    assert gate["migrations"]["still_failing"] == ["design__4"]
+    assert gate["migrations"]["new_design_fail"] == ["design__1", "passed__3"]
+    assert gate["migrations"]["unbaselined"] == [
+        "design__5",
+        "invalid__2",
+        "mode__1",
+        "only_exact__2",
+    ]
+    assert gate["triggers"][-1]["jobs"] == ["mode__1"]
 
 
 def _sample_results() -> list[Result]:

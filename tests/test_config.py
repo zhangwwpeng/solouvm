@@ -6,6 +6,7 @@ import getpass
 import json
 import shlex
 import textwrap
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -223,6 +224,45 @@ def test_defaults_match_doc_table() -> None:
     assert DEFAULTS["default_simulator"] is None
     assert DEFAULTS["top"] is None
     assert {"packages", "rootdirs", "filelist_dirs"}.isdisjoint(DEFAULTS)
+
+
+def test_config_gates_validation(project: Path) -> None:
+    assert load_config(project).gates == DEFAULTS["gates"] == {}
+    defaults = {
+        "compare_mode": "status",
+        "baseline": None,
+        "on_missing_baseline": "error",
+        "max_new_design_fail": 0,
+        "max_unbaselined_design_fail": 0,
+        "max_incomplete": None,
+        "max_env_fail": None,
+        "max_new_incomplete": None,
+        "max_new_env_fail": None,
+        "max_missing_baseline_jobs": None,
+        "max_xfail": None,
+    }
+    conf(
+        project,
+        MINIMAL + "CFG['gates'] = {'pr': {'baseline': 'R1', 'max_xfail': 3}, 'nightly': {}}\n",
+    )
+    write(project / "solouvm.local.py", "LOCAL = {'gates': {'pr': {'max_env_fail': 2}}}\n")
+    cfg = load_config(project)
+    assert asdict(cfg.gates["nightly"]) == defaults
+    assert asdict(cfg.gates["pr"]) == {**defaults, "max_env_fail": 2}
+    assert cfg.sources["gates.pr.baseline"] == "default"
+    assert cfg.sources["gates.pr.max_env_fail"] == "local"
+    assert cfg.checks == Checks()
+    for gates, path in (
+        ({"PR": {}}, "gates.PR"),
+        ({"a" * 33: {}}, "gates." + "a" * 33),
+        ({"pr": {"max_env_fail": -1}}, "gates.pr.max_env_fail"),
+        ({"pr": {"max_xfail": True}}, "gates.pr.max_xfail"),
+        ({"pr": {"unknown": 0}}, "gates.pr.unknown"),
+        ({"pr": {"compare_mode": "raw"}}, "gates.pr.compare_mode"),
+        ({"pr": {"on_missing_baseline": "skip"}}, "gates.pr.on_missing_baseline"),
+    ):
+        conf(project, MINIMAL + f"CFG['gates'] = {gates!r}\n")
+        assert path in raises("CFG_INVALID", load_config, project).message
 
 
 def test_configs_do_not_share_lists(project: Path) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -15,7 +16,9 @@ _ERROR_STATUSES = frozenset({"timeout", "killed", "incomplete", "error"})
 _INVALID_XML = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
-def render_junit(payload: dict[str, object], *, project: str = "solouvm") -> str:
+def render_junit(
+    payload: dict[str, object], *, project: str = "solouvm", include_gate: bool = False
+) -> str:
     """Render JUnit XML string from a ``results.json`` payload (formats.md §7)."""
     validate_results_payload(payload)
     jobs = [j for j in (payload.get("jobs") or []) if isinstance(j, dict)]
@@ -37,8 +40,11 @@ def render_junit(payload: dict[str, object], *, project: str = "solouvm") -> str
         time=f"{total_time:.3f}",
     )
 
-    if "simulator" in payload or payload.get("legacy"):
+    gate = payload.get("gate") if include_gate else None
+    simulator_recorded = "simulator" in payload or payload.get("legacy")
+    if simulator_recorded or isinstance(gate, dict):
         properties = ET.SubElement(suite, "properties")
+    if simulator_recorded:
         name = str(payload.get("simulator") or "-")
         ET.SubElement(
             properties,
@@ -46,6 +52,14 @@ def render_junit(payload: dict[str, object], *, project: str = "solouvm") -> str
             name="simulator",
             value=f"{name} (legacy)" if payload.get("legacy") else name,
         )
+    if isinstance(gate, dict):
+        for key, value in {**gate, "warnings": payload.get("warnings", [])}.items():
+            ET.SubElement(
+                properties,
+                "property",
+                name=f"gate.{key}",
+                value=value if isinstance(value, str) else json.dumps(value, ensure_ascii=False),
+            )
 
     for job in jobs:
         dur = job_duration(job)

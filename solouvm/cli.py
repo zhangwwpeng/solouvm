@@ -29,6 +29,7 @@ from solouvm.history import (
     case_durations,
     case_history,
     list_history,
+    protect_configured_baselines,
     resolve_run_id,
     run_dir,
     run_identity,
@@ -74,8 +75,9 @@ from solouvm.packages import (
 from solouvm.pkg_view import show_pkg_files
 from solouvm.plan import Plan, build_plan, check_plan_packages, read_plan
 from solouvm.providers import Provider, get_provider
-from solouvm.report import render_report, write_reports
-from solouvm.report.json import compare_results, read_results_json
+from solouvm.report import DEFAULT_FILENAMES, render_report, write_reports
+from solouvm.report.gates import gate_report
+from solouvm.report.json import atomic_write_text, compare_results, read_results_json, render_json
 from solouvm.report.text import render_text
 from solouvm.roles import check_role
 from solouvm.triage import (
@@ -1157,7 +1159,57 @@ def _cmd_judge(args: argparse.Namespace) -> int:
     return code
 
 
+def _gate_output_paths(args: argparse.Namespace, formats: list[str]) -> dict[str, Path]:
+    if args.output_path is None:
+        return {}
+    path = Path(args.output_path)
+    if len(formats) == 1 and not path.is_dir():
+        targets = {formats[0]: path}
+    else:
+        if path.exists() and not path.is_dir():
+            raise ConfigError(f"cannot write multiple report formats to file {path}")
+        targets = {fmt: path / DEFAULT_FILENAMES[fmt] for fmt in formats}
+    reserved = {"plan.json", "env.json", "git.diff", *DEFAULT_FILENAMES.values()}
+    for target in targets.values():
+        try:
+            resolved = target.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise ConfigError(f"cannot resolve gate output path {target}: {exc}") from exc
+        for candidate in (target.absolute(), resolved):
+            parts = candidate.parts
+            for index in range(len(parts) - 3):
+                if parts[index : index + 2] != (".solouvm", "runs"):
+                    continue
+                relative = parts[index + 3 :]
+                if relative[0] == "gates" or (len(relative) == 1 and relative[0] in reserved):
+                    raise ConfigError(f"gate output would overwrite a run artifact: {target}")
+    return targets
+
+
+def _cmd_gate_report(args: argparse.Namespace) -> int:
+    config = args.project_config
+    payload = gate_report(
+        config,
+        args.run_id,
+        args.historical_plan,
+        args.gate[0],
+        baseline=args.baseline,
+        compare=args.compare,
+    )
+    formats = dict.fromkeys([*args.gate_formats, *args.gate_targets])
+    rendered = {
+        fmt: render_report(payload, fmt=fmt, project=config.project, include_gate=True)
+        for fmt in formats
+    }
+    for fmt, target in args.gate_targets.items():
+        atomic_write_text(target, rendered[fmt])
+    args.gate_stdout = "".join(rendered[fmt] for fmt in args.gate_formats)
+    return int(payload["gate"]["status"] == "fail")
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
+    if args.gate:
+        return _cmd_gate_report(args)
     config, _ = _load_ctx(args)
     actual_run = resolve_run_id(config.root, args.run_id)
     payload = _report_payload(config, actual_run, args.historical_plan)
@@ -1631,15 +1683,16 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         with contextlib.suppress(ConfigError):
             actual_run = resolve_run_id(config.root, args.run_id)
             provider, _ = _resolve_run_provider(config, provider, args, actual_run)
-    res = pipeline.clean_project(
-        config=config,
-        provider=provider,
-        run_id=args.run_id,
-        all_files=args.all_files,
-        locks=args.locks,
-        local_only=args.local_only,
-        passed_jobs=args.passed_jobs,
-    )
+    with protect_configured_baselines(config):
+        res = pipeline.clean_project(
+            config=config,
+            provider=provider,
+            run_id=args.run_id,
+            all_files=args.all_files,
+            locks=args.locks,
+            local_only=args.local_only,
+            passed_jobs=args.passed_jobs,
+        )
     if ui.is_json_mode():
         output.emit_json("clean", res)
         return 0
@@ -1897,6 +1950,16 @@ def _main(argv: list[str] | None = None) -> int:
             parser.print_usage(sys.stderr)
             return 2
         check_role(args.role, "list" if canon == "plan" else canon)
+        if canon == "report":
+            if args.baseline is not None and not args.gate:
+                raise ConfigError("--baseline requires --gate")
+            if args.gate:
+                default_formats = ["json"] if ui.is_json_mode() else ["text"]
+                formats = list(dict.fromkeys(args.formats or default_formats))
+                args.gate_formats = ["json"] if ui.is_json_mode() else formats
+                args.gate_targets = _gate_output_paths(args, formats)
+                if len(args.gate) != 1:
+                    raise ConfigError("--gate may only be specified once")
         if canon == "list":
             rejected = [
                 f"--{name.replace('_', '-')}"
@@ -1953,8 +2016,17 @@ def _main(argv: list[str] | None = None) -> int:
                     emit_json_events=False,
                 )
     except SolouvmError as exc:
+        if canon == "report" and args.gate:
+            error_text = render_json(output.make_error_envelope(canon, exc))
+            for target in getattr(args, "gate_targets", {}).values():
+                with contextlib.suppress(SolouvmError):
+                    atomic_write_text(target, error_text)
+            print(error_text, end="", flush=True)
+            return exc.exit_code
         return output.fail(exc, command=canon or "solouvm")
     except KeyboardInterrupt:
         return 130
     else:
+        if canon == "report" and args.gate:
+            print(args.gate_stdout, end="", flush=True)
         return rc

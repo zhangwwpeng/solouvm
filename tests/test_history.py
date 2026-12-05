@@ -193,9 +193,13 @@ def test_capture_and_write_env_non_git_and_git_dirty(tmp_path: Path) -> None:
         "git",
         "packages",
         "simulator",
+        "project",
+        "project_root",
     ]
     assert env["schema"] == ENV_SCHEMA
     assert env["run_id"] == "R1"
+    assert env["project"] == cfg.project
+    assert env["project_root"] == str(root.resolve())
     assert env["provider"] == {
         "name": "local",
         "transport": "local",
@@ -530,6 +534,28 @@ def test_prune_history_keeps_active_and_referenced_builds(tmp_path: Path) -> Non
     assert (root / ".solouvm" / "build" / "default" / "fake" / "k_active").exists()
     # latest symlink updated because R1 was removed
     assert resolve_run_id(root, "latest") == "R3"
+
+
+def test_history_clean_protects_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _make_project(tmp_path)
+    _write(
+        root / "solouvm.local.py",
+        "LOCAL = {'history': {'keep': 1}, 'gates': {'pr': {'baseline': 'pinned'}}}\n",
+    )
+    stamp = datetime(2026, 11, 18, 10, 0, tzinfo=timezone.utc)
+    pinned = _write_plan_file(root, "pinned", stamp, builds={"default": "pinned_build"})
+    env_only = _write_plan_file(root, "env_only", stamp + timedelta(hours=1))
+    newest = _write_plan_file(root, "newest", stamp + timedelta(hours=2))
+    build = _write(root / ".solouvm/build/default/fake/pinned_build/.ok", "")
+    monkeypatch.setenv("SOLOUVM_BASELINE_RUN", "env_only")
+    assert main(["--json", "-c", str(root), "clean", "--local-only"]) == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["kept_runs"] == ["newest", "pinned"]
+    assert data["removed_runs"] == ["env_only"]
+    assert pinned.is_dir() and newest.is_dir() and build.is_file()
+    assert not env_only.exists()
 
 
 def test_prune_keeps_run_while_compiling_before_first_job(tmp_path: Path) -> None:

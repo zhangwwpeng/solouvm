@@ -340,6 +340,14 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     )
     p.add_argument("--compare", default=None)
     p.add_argument(
+        "--gate", action="append", metavar="NAME", help="Evaluate one configured CI gate"
+    )
+    p.add_argument(
+        "--baseline",
+        metavar="RUN_ID",
+        help="Pin a baseline for --gate. Automatic clean retains only baselines pinned in CFG.",
+    )
+    p.add_argument(
         "--compare-mode",
         choices=("status", "judged"),
         default="status",

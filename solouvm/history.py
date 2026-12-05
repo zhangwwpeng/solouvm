@@ -14,7 +14,8 @@ import socket
 import statistics
 import subprocess
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
@@ -63,6 +64,9 @@ _SHELL_META_RE = re.compile(r"[;&|<>$`*?~()\[\]{}]")
 
 _PENDING_DIFFS: OrderedDict[tuple[int, str], str] = OrderedDict()
 _PENDING_DIFFS_BY_RUN: OrderedDict[str, str] = OrderedDict()
+_PROTECTED_BASELINES: ContextVar[tuple[Path, frozenset[str]] | None] = ContextVar(
+    "protected_baselines", default=None
+)
 
 
 def runs_dir(root: Path) -> Path:
@@ -132,6 +136,20 @@ def run_identity(root: Path, plan: Plan) -> dict[str, object]:
         value = env.get("simulator")
         name = value.get("name") if isinstance(value, dict) else None
     return {"simulator": name, "legacy": plan.legacy}
+
+
+def run_provenance(directory: Path) -> tuple[str, str] | None:
+    env = _read_json_dict(directory / "env.json") or {}
+    project, root = env.get("project"), env.get("project_root")
+    if (
+        env.get("run_id") == directory.name
+        and isinstance(project, str)
+        and project.strip()
+        and isinstance(root, str)
+        and Path(root).is_absolute()
+    ):
+        return project, root
+    return None
 
 
 def _recorded_simulator(directory: Path) -> str | None:
@@ -384,6 +402,8 @@ def capture_env(
                 },
             },
         },
+        "project": config.project,
+        "project_root": str(root.resolve()),
     }
     if diff_text is not None:
         _remember_diff(env_data, git_data, diff_text)
@@ -948,6 +968,17 @@ def passed_job_artifacts(root: Path, *, keep: int) -> dict[str, list[str]]:
     return {run: list(dict.fromkeys(paths)) for run, paths in artifacts.items()}
 
 
+@contextlib.contextmanager
+def protect_configured_baselines(config: Config) -> Iterator[None]:
+    """Carry the loaded configuration's pins through the normal clean pipeline."""
+    baseline_ids = frozenset(gate.baseline for gate in config.gates.values() if gate.baseline)
+    token = _PROTECTED_BASELINES.set((config.root.resolve(), baseline_ids))
+    try:
+        yield
+    finally:
+        _PROTECTED_BASELINES.reset(token)
+
+
 def prune_history(
     root: Path,
     *,
@@ -964,6 +995,8 @@ def prune_history(
         )
     root = Path(root)
     sorted_runs = _sorted_run_dirs(root)
+    pins = _PROTECTED_BASELINES.get()
+    protected = pins[1] if pins is not None and root.resolve() == pins[0] else frozenset()
 
     def active(path: Path) -> bool:
         return run_is_active(path) or bool(remote_run_active and remote_run_active(path.name))
@@ -974,7 +1007,7 @@ def prune_history(
 
     kept_set: set[str] = set()
     for idx, (rdir, _epoch, _created, _results) in enumerate(sorted_runs):
-        if idx < keep or active(rdir):
+        if idx < keep or rdir.name in protected or active(rdir):
             kept_set.add(rdir.name)
 
     kept_runs = [rdir.name for rdir, *_ in sorted_runs if rdir.name in kept_set]

@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from solouvm.errors import ConfigError
+from solouvm.output import make_json_envelope
 from solouvm.report.html import render_html
 from solouvm.report.json import (
     CATEGORY_ORDER,
@@ -65,20 +66,28 @@ def render_report(
     fmt: str = "text",
     project: str = "solouvm",
     compare: dict[str, object] | None = None,
+    include_gate: bool = False,
 ) -> str:
     """Render ``payload`` into one of ``text``, ``json``, ``junit``, or ``html``."""
     validate_results_payload(payload)
     if fmt == "text":
-        return render_text(payload, compare=compare)
+        return render_text(payload, compare=compare, include_gate=include_gate)
     if fmt == "json":
+        if include_gate:
+            data = {key: value for key, value in payload.items() if key != "warnings"}
+            if compare is not None:
+                data["compare"] = compare
+            return render_json(
+                {**make_json_envelope("report", data), "warnings": payload.get("warnings", [])}
+            )
         if compare is None:
             return render_json(payload)
         merged = {**payload, "compare": compare}
         return render_json(merged)
     if fmt == "junit":
-        return render_junit(payload, project=project)
+        return render_junit(payload, project=project, include_gate=include_gate)
     if fmt == "html":
-        return render_html(payload, project=project, compare=compare)
+        return render_html(payload, project=project, compare=compare, include_gate=include_gate)
     raise ConfigError(
         f"unsupported report format {fmt!r}; expected one of {', '.join(SUPPORTED_FORMATS)}",
         code="CFG_INVALID",

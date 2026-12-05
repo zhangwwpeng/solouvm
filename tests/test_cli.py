@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import json
 import textwrap
+import xml.etree.ElementTree as ET
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +21,7 @@ from solouvm.gen.placeholders import BUILD_FIELDS, RUN_FIELDS
 from solouvm.init import init_project
 from solouvm.model import Job, Plan
 from solouvm.plan import write_plan
+from solouvm.report import gates
 
 
 def _make_project(tmp_path: Path, extra_cases: str = "") -> Path:
@@ -739,6 +742,460 @@ def test_cli_report_text_html_output_and_compare(
     for arguments in (["--run", "r_base"], ["--run", "r_cur", "--compare", "r_base"]):
         assert main(["--json", "-c", str(proj), "report", *arguments]) == 2
         assert json.loads(capsys.readouterr().out)["error"]["code"] == "RECORD_INVALID"
+
+
+def _write_gate_run(
+    root: Path,
+    run_id: str,
+    statuses: dict[str, str],
+    *,
+    simulator: str = "fake",
+    partial: bool = False,
+    project: str | None = None,
+    recorded_root: str | None = None,
+) -> Path:
+    directory = root / ".solouvm/runs" / run_id
+    stamp = datetime(2026, 11, 18, tzinfo=timezone.utc)
+    jobs = [
+        Job(
+            job_id=f"{case}__1",
+            case=case,
+            seed=1,
+            build="default",
+            uvm_test=None,
+            params={},
+            opts=[],
+            env={},
+            timeout_s=10,
+            hang_s=None,
+            retry=0,
+            expect_fail=False,
+            tags=(),
+            dir=f".solouvm/runs/{run_id}/{case}__1",
+        )
+        for case in statuses
+    ]
+    write_plan(
+        directory / "plan.json",
+        Plan(
+            run_id,
+            stamp,
+            None,
+            "local",
+            {},
+            {"default": "test_build"},
+            jobs,
+            simulator=simulator,
+            sim_builtin="fake",
+        ),
+    )
+    (directory / "env.json").write_text(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "project": project or root.name,
+                "project_root": recorded_root or str(root.resolve()),
+            }
+        )
+    )
+    (directory / "results.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "run_id": run_id,
+                "simulator": simulator,
+                "judged_at": stamp.isoformat(),
+                "partial": partial,
+                "summary": {},
+                "jobs": [
+                    {
+                        "job_id": job.job_id,
+                        "case": job.case,
+                        "seed": job.seed,
+                        "status": statuses[job.case],
+                        "judged_status": statuses[job.case],
+                    }
+                    for job in jobs
+                ],
+            }
+        )
+    )
+    return directory
+
+
+def _gate_config(root: Path, definitions: dict) -> None:
+    (root / "solouvm.local.py").write_text(f"LOCAL = {{'gates': {definitions!r}}}\n")
+
+
+@pytest.fixture
+def gate_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.delenv("SOLOUVM_BASELINE_RUN", raising=False)
+    root = _make_project(tmp_path)
+    _gate_config(root, {"pr": {}})
+    return root
+
+
+def test_cli_gate_baseline(
+    gate_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = gate_project
+    for run_id in ("current", "explicit", "env", "configured", "compared"):
+        _write_gate_run(root, run_id, {"smoke": "pass"})
+    args = ["--json", "-c", str(root), "report", "--run", "current"]
+
+    def check(expected: str, *options: str) -> None:
+        assert main([*args, "--gate", "pr", *options]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["data"]["gate"]["baseline_run_id"] == expected
+
+    _gate_config(root, {"pr": {"baseline": "configured"}})
+    monkeypatch.setenv("SOLOUVM_BASELINE_RUN", "env")
+    check("explicit", "--baseline", "explicit")
+    check("env")
+    monkeypatch.setenv("SOLOUVM_BASELINE_RUN", "../invalid-but-shadowed")
+    check("explicit", "--baseline", "explicit")
+    monkeypatch.delenv("SOLOUVM_BASELINE_RUN")
+    check("configured", "--compare", "configured")
+    (root / ".solouvm/runs/latest").symlink_to("configured")
+    check("configured", "--compare", "latest")
+    assert main([*args, "--gate", "pr", "--compare", "compared"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "ARG_CONFLICT"
+    _gate_config(root, {"pr": {}})
+    check("compared", "--compare", "compared")
+    assert main([*args, "--baseline", "explicit"]) == 2
+    assert "--baseline requires --gate" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert main([*args, "--gate", "missing"]) == 2
+    assert "available gates: pr" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert main([*args, "--gate", "pr", "--gate", "pr"]) == 2
+    assert "may only be specified once" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert main(args) == 0
+    assert "gate" not in json.loads(capsys.readouterr().out)["data"]
+
+
+def test_cli_baseline_errors(gate_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = gate_project
+    current = _write_gate_run(root, "current", {"smoke": "pass"})
+    _write_gate_run(root, "different", {"smoke": "pass"}, project="other_project")
+    _write_gate_run(root, "other_sim", {"smoke": "pass"}, simulator="other_sim")
+    moved = _write_gate_run(root, "moved", {"smoke": "pass"}, recorded_root="/another/checkout")
+    corrupt = _write_gate_run(root, "corrupt", {"smoke": "pass"})
+    (corrupt / "results.json").write_text("{")
+    unknown_project = _write_gate_run(root, "unknown_project", {"smoke": "pass"})
+    (unknown_project / "env.json").unlink()
+    (current.parent / "alias").symlink_to(moved)
+    args = ["--json", "-c", str(root), "report", "--run", "current", "--gate", "pr"]
+    for options, code in (
+        ([], "BASELINE_MISSING"),
+        (["--baseline", "latest"], "BASELINE_INVALID"),
+        (["--compare", "latest"], "BASELINE_INVALID"),
+        (["--baseline", "alias"], "BASELINE_INVALID"),
+        (["--baseline", "../moved"], "BASELINE_INVALID"),
+        (["--baseline", "absent"], "BASELINE_NOT_FOUND"),
+        (["--baseline", "current"], "BASELINE_SAME_RUN"),
+        (["--baseline", "corrupt"], "BASELINE_CORRUPT"),
+        (["--baseline", "unknown_project"], "BASELINE_CORRUPT"),
+        (["--baseline", "different"], "BASELINE_PROJECT_MISMATCH"),
+        (["--baseline", "other_sim"], "BASELINE_SIM_MISMATCH"),
+    ):
+        assert main([*args, *options]) == 2
+        report = json.loads(capsys.readouterr().out)
+        assert report["ok"] is False and report["error"]["code"] == code
+        assert not (current / "gates").exists()
+
+    assert main([*args, "--baseline", "moved"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["data"]["gate"]["status"] == "warn"
+    assert [item["code"] for item in report["warnings"]] == ["GATE_ROOT_MISMATCH"]
+
+    for policy, status, exit_code in (("fail", "fail", 1), ("warn", "warn", 0)):
+        _gate_config(root, {"pr": {"on_missing_baseline": policy}})
+        assert main(args) == exit_code
+        report = json.loads(capsys.readouterr().out)
+        gate = report["data"]["gate"]
+        assert report["ok"] is True and gate["status"] == status
+        assert gate["baseline_status"] == "missing" and gate["baseline_run_id"] is None
+        if policy == "fail":
+            assert gate["triggers"] == [
+                {
+                    "rule": "missing_baseline",
+                    "actual": 0,
+                    "limit": None,
+                    "baseline": None,
+                    "jobs": [],
+                }
+            ]
+        else:
+            assert gate["triggers"] == []
+            assert report["warnings"][0]["code"] == "BASELINE_MISSING"
+
+
+def test_report_gate_buckets(gate_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = gate_project
+    baseline = {
+        "passing": "pass",
+        "new_design": "pass",
+        "still_failing": "fail",
+        "timed": "pass",
+        "env": "xfail",
+        "other": "pass",
+        "expected": "pass",
+        "bad_baseline": "skip",
+        "old_fail_timed": "fail",
+        "old_fail_env": "fail",
+        "skipped": "pass",
+    }
+    statuses = {
+        "passing": "pass",
+        "new_design": "false_pass",
+        "still_failing": "fail",
+        "timed": "timeout",
+        "env": "error",
+        "other": "custom",
+        "expected": "xfail",
+        "bad_baseline": "xpass",
+        "old_fail_timed": "killed",
+        "old_fail_env": "error",
+        "skipped": "skip",
+    }
+    _write_gate_run(root, "base", baseline)
+    current = _write_gate_run(root, "current", statuses)
+    results_path = current / "results.json"
+    results = json.loads(results_path.read_text())
+    passing, expected = results["jobs"][0], results["jobs"][6]
+    passing["chosen_try"] = 1
+    expected["attempts"] = [{"try": 3}]
+    results["jobs"].extend(
+        [
+            {**passing, "chosen_try": None, "status": "fail", "attempts": [{"try": 8}]},
+            {**expected, "status": "fail", "attempts": [{"try": 2}]},
+        ]
+    )
+    results_path.write_text(json.dumps(results))
+    _gate_config(
+        root,
+        {
+            "pr": dict.fromkeys(
+                (
+                    "max_new_incomplete",
+                    "max_new_env_fail",
+                    "max_incomplete",
+                    "max_env_fail",
+                    "max_xfail",
+                ),
+                0,
+            )
+        },
+    )
+    args = ["--json", "-c", str(root), "report", "--run", "current", "--gate", "pr"]
+    assert main([*args, "--baseline", "base"]) == 1
+    gate = json.loads(capsys.readouterr().out)["data"]["gate"]
+    assert gate["counts"] == {
+        "pass": 1,
+        "skip": 1,
+        "xfail": 1,
+        "design": 3,
+        "incomplete": 2,
+        "env": 2,
+        "other": 1,
+    }
+    assert sum(gate["counts"].values()) == gate["scope"]["current_jobs"] == 11
+    assert gate["scope"]["duplicates"] == 2
+    assert gate["migrations"] == {
+        "new_design_fail": ["new_design__1"],
+        "unbaselined": ["bad_baseline__1"],
+        "still_failing": ["still_failing__1"],
+        "regressed_to_incomplete": ["timed__1"],
+        "regressed_to_env": ["env__1", "other__1"],
+        "newly_xfailed": ["expected__1"],
+    }
+    assert {item["rule"]: item["actual"] for item in gate["triggers"]} == {
+        "max_new_design_fail": 1,
+        "max_unbaselined_design_fail": 1,
+        "max_incomplete": 2,
+        "max_env_fail": 3,
+        "max_new_incomplete": 1,
+        "max_new_env_fail": 2,
+        "max_xfail": 1,
+    }
+    _write_gate_run(root, "no_overlap", {"elsewhere": "pass"})
+    assert main([*args, "--baseline", "no_overlap"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["data"]["gate"]["baseline_status"] == "ok"
+    assert report["warnings"][0]["code"] == "GATE_NO_COMMON_JOBS"
+    _write_gate_run(root, "unrelated", {"smoke": "pass"})
+    unrelated_args = [*args[:5], "unrelated", *args[6:]]
+    assert main([*unrelated_args, "--baseline", "no_overlap"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["data"]["gate"]["status"] == "warn"
+    assert report["warnings"][0]["code"] == "GATE_NO_COMMON_JOBS"
+
+
+def test_report_gate_judged_mode(gate_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = gate_project
+    baseline = _write_gate_run(root, "base", {"smoke": "pass", "expected": "xfail"})
+    current = _write_gate_run(root, "current", {"smoke": "false_pass", "expected": "xfail"})
+    path = current / "results.json"
+    results = json.loads(path.read_text())
+    results["jobs"][0]["judged_status"] = "pass"
+    path.write_text(json.dumps(results))
+    _gate_config(root, {"pr": {"compare_mode": "judged", "max_xfail": 0}})
+    args = ["--json", "-c", str(root), "report", "--run", "current", "--gate", "pr"]
+    assert main([*args, "--baseline", "base"]) == 0
+    gate = json.loads(capsys.readouterr().out)["data"]["gate"]
+    assert gate["counts"]["xfail"] == 0
+    assert gate["counts"]["pass"] == gate["counts"]["design"] == 1
+    assert gate["migrations"]["still_failing"] == ["expected__1"]
+    base_path = baseline / "results.json"
+    base_results = json.loads(base_path.read_text())
+    del base_results["jobs"][0]["judged_status"]
+    base_path.write_text(json.dumps(base_results))
+    assert main([*args, "--baseline", "base"]) == 2
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == "BASELINE_CORRUPT" and "judged_status" in error["message"]
+
+
+def test_output_parity(gate_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = gate_project
+    _write_gate_run(root, "base", {"smoke": "pass"})
+    _write_gate_run(root, "current", {"smoke": "fail"})
+    args = [
+        "-c",
+        str(root),
+        "report",
+        "--run",
+        "current",
+        "--gate",
+        "pr",
+        "--baseline",
+        "base",
+    ]
+    path = root / "export.json"
+    assert main([*args, "--json", "-o", str(path)]) == 1
+    stdout = capsys.readouterr().out
+    assert path.read_text() == stdout
+    report = json.loads(stdout)
+    gate = report["data"]["gate"]
+    assert report["ok"] is True and gate["status"] == "fail"
+    for fmt in ("text", "html", "junit", "json"):
+        output_path = root / f"out.{fmt}"
+        assert main([*args, "--format", fmt, "-o", str(output_path)]) == 1
+        rendered = capsys.readouterr().out
+        assert output_path.read_text() == rendered
+        if fmt == "junit":
+            suite = ET.fromstring(rendered)
+            properties = {
+                item.get("name"): item.get("value")
+                for item in suite.findall("./properties/property")
+            }
+            assert properties["gate.status"] == "fail"
+            assert json.loads(properties["gate.counts"]) == gate["counts"]
+            assert json.loads(properties["gate.triggers"]) == gate["triggers"]
+            assert len(suite.findall("testcase")) == 1
+        elif fmt == "json":
+            assert rendered == stdout
+        else:
+            assert f"Counts: {json.dumps(gate['counts'])}" in html.unescape(rendered)
+            assert f"Triggers: {json.dumps(gate['triggers'])}" in html.unescape(rendered)
+    assert main([*args[:-1], "absent", "--json", "-o", str(path)]) == 2
+    error_stdout = capsys.readouterr().out
+    assert path.read_text() == error_stdout
+    error = json.loads(error_stdout)
+    assert error["ok"] is False and error["error"]["code"] == "BASELINE_NOT_FOUND"
+
+
+def test_cli_gate_snapshot_warnings(
+    gate_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = gate_project
+    _write_gate_run(root, "base", {"smoke": "pass"})
+    current = _write_gate_run(root, "current", {"smoke": "pass"}, partial=True)
+    args = [
+        "--json",
+        "-c",
+        str(root),
+        "report",
+        "--run",
+        "current",
+        "--gate",
+        "pr",
+        "--baseline",
+        "base",
+    ]
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["data"]["gate"]["status"] == "warn"
+    assert [item["code"] for item in report["warnings"]] == ["GATE_RUN_NOT_FINAL"]
+    assert not (current / "gates").exists()
+    _write_gate_run(root, "current", {"smoke": "pass"})
+
+    def denied_link(*args):
+        raise PermissionError("snapshot storage is read-only")
+
+    monkeypatch.setattr(gates.os, "link", denied_link)
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["data"]["gate"]["status"] == "warn"
+    assert [item["code"] for item in report["warnings"]] == ["GATE_DIR_READONLY"]
+    assert list((current / "gates").iterdir()) == []
+
+    _write_gate_run(root, "current", {"smoke": "fail"})
+    assert main(args) == 1
+    assert json.loads(capsys.readouterr().out)["data"]["gate"]["status"] == "fail"
+
+
+def test_compare_golden(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _make_project(tmp_path)
+    _write_gate_run(root, "current", {"smoke": "fail"})
+    _write_gate_run(root, "base", {"smoke": "pass"})
+    expected = {
+        "schema": 1,
+        "command": "report",
+        "ok": True,
+        "data": {
+            "schema": 1,
+            "run_id": "current",
+            "simulator": "fake",
+            "judged_at": "2026-11-18T00:00:00+00:00",
+            "partial": False,
+            "summary": {},
+            "jobs": [
+                {
+                    "job_id": "smoke__1",
+                    "case": "smoke",
+                    "seed": 1,
+                    "status": "fail",
+                    "judged_status": "fail",
+                }
+            ],
+            "legacy": False,
+            "sim_builtin": "fake",
+            "compare": {
+                "baseline_run_id": "base",
+                "new_failures": [
+                    {
+                        "job_id": "smoke__1",
+                        "case": "smoke",
+                        "seed": 1,
+                        "status": "fail",
+                        "prev_status": "pass",
+                        "reason": "",
+                    }
+                ],
+                "newly_fixed": [],
+                "still_failing": [],
+            },
+        },
+        "truncated": None,
+        "next": [],
+    }
+    args = ["--json", "-c", str(root), "report", "--run", "current", "--compare", "base"]
+    for definitions in ({}, {"pr": {"baseline": "absent"}}):
+        _gate_config(root, definitions)
+        assert main(args) == 0
+        assert capsys.readouterr().out == json.dumps(expected, indent=2, ensure_ascii=False) + "\n"
+        plain = {**expected, "data": {k: v for k, v in expected["data"].items() if k != "compare"}}
+        assert main(args[:-2]) == 0
+        assert capsys.readouterr().out == json.dumps(plain, indent=2, ensure_ascii=False) + "\n"
 
 
 def test_cli_shard_seed_reconstructs_random_plan(
