@@ -383,25 +383,46 @@ def test_job_duration_missing_attempts_and_results_validation(tmp_path: Path) ->
     assert job_duration({"job_id": "x__1", "attempts": [{"duration_s": float("nan")}]}) == 0.0
 
     bad_file = tmp_path / "results.json"
-    for bad_payload in (
-        {"schema": 1, "summary": "not-a-dict", "jobs": []},
-        {"schema": 1, "summary": {"total": "bad"}, "jobs": []},
-        {"schema": 1, "summary": {"duration_s": "not-a-number"}, "jobs": []},
-        {"schema": 1, "summary": {"duration_s": float("inf")}, "jobs": []},
-        {"schema": 1, "summary": {}, "jobs": "not-a-list"},
-        {"schema": 1, "summary": {}, "jobs": [123]},
-        {"schema": 1, "summary": {}, "jobs": [{"attempts": "bad"}]},
+    for bad_payload, expected in (
+        ({"schema": 1, "summary": "not-a-dict", "jobs": []}, "'summary' must be an object"),
+        (
+            {"schema": 1, "summary": {"total": "bad"}, "jobs": []},
+            "summary.total must be a non-negative int",
+        ),
+        (
+            {"schema": 1, "summary": {"duration_s": "not-a-number"}, "jobs": []},
+            "summary.duration_s must be a finite non-negative number",
+        ),
+        (
+            {"schema": 1, "summary": {"duration_s": float("inf")}, "jobs": []},
+            "summary.duration_s must be a finite non-negative number",
+        ),
+        ({"schema": 1, "summary": {}, "jobs": "not-a-list"}, "'jobs' must be a list of objects"),
+        ({"schema": 1, "summary": {}, "jobs": [123]}, "'jobs' must be a list of objects"),
+        (
+            {"schema": 1, "summary": {}, "jobs": [{"attempts": "bad"}]},
+            "job.attempts must be a list of objects",
+        ),
     ):
         bad_file.write_text(json.dumps(bad_payload, allow_nan=True), encoding="utf-8")
         with pytest.raises(ConfigError) as exc_read:
             read_results_json(bad_file)
         assert exc_read.value.code == "CFG_INVALID"
+        assert expected in exc_read.value.message
         assert "solouvm judge" in (exc_read.value.hint or "")
 
-        for renderer in (render_report, render_junit, render_html):
+        for renderer in (
+            lambda payload: render_report(payload, fmt="text"),
+            lambda payload: render_report(payload, fmt="json"),
+            lambda payload: render_report(payload, fmt="junit"),
+            lambda payload: render_report(payload, fmt="html"),
+            render_junit,
+            render_html,
+        ):
             with pytest.raises(ConfigError) as exc_render:
                 renderer(bad_payload)  # type: ignore[arg-type]
             assert exc_render.value.code == "CFG_INVALID"
+            assert expected in exc_render.value.message
             assert "solouvm judge" in (exc_render.value.hint or "")
 
 

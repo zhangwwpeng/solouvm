@@ -258,6 +258,23 @@ def _merge_orphan_text(existing_text: str | None, orphans: dict[str, str]) -> st
     return existing_text.rstrip("\n") + "\n\n" + "\n".join(to_append)
 
 
+def _merge_orphan_bytes(existing_bytes: bytes | None, orphans: dict[str, str]) -> bytes:
+    blocks = [_format_orphan({name: orphans[name]}).encode("utf-8") for name in sorted(orphans)]
+    if not existing_bytes:
+        return b"\n".join(blocks)
+    normalized_existing = existing_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    to_append = [blk for blk in blocks if blk.rstrip(b"\n") not in normalized_existing]
+    if not to_append:
+        return existing_bytes
+    if existing_bytes.endswith((b"\n\n", b"\r\n\r\n")):
+        sep = b""
+    elif existing_bytes.endswith((b"\n", b"\r")):
+        sep = b"\n"
+    else:
+        sep = b"\n\n"
+    return existing_bytes + sep + b"\n".join(to_append)
+
+
 def _unified_diff(rel: Path, old_text: str | None, new_text: str) -> str:
     rel_posix = rel.as_posix()
     if old_text is None:
@@ -267,14 +284,18 @@ def _unified_diff(rel: Path, old_text: str | None, new_text: str) -> str:
         old_lines = old_text.splitlines(keepends=True)
         fromfile = f"a/{rel_posix}"
     new_lines = new_text.splitlines(keepends=True)
-    return "".join(
-        difflib.unified_diff(
-            old_lines,
-            new_lines,
-            fromfile=fromfile,
-            tofile=f"b/{rel_posix}",
-        )
-    )
+    out: list[str] = []
+    for diff_line in difflib.unified_diff(
+        old_lines,
+        new_lines,
+        fromfile=fromfile,
+        tofile=f"b/{rel_posix}",
+    ):
+        if diff_line.endswith("\n"):
+            out.append(diff_line)
+        else:
+            out.append(f"{diff_line}\n\\ No newline at end of file\n")
+    return "".join(out)
 
 
 def uvm_sync(
@@ -350,7 +371,7 @@ def uvm_sync(
     _merge_svh_entries(target_rendered, root_path, spec, known_user_paths)
 
     report = SyncReport(dry_run=dry_run)
-    pending_writes: dict[Path, str] = {}
+    pending_writes: dict[Path, str | bytes] = {}
     diff_chunks: list[str] = []
 
     for rel in sorted(target_rendered, key=lambda p: p.as_posix()):
@@ -397,10 +418,19 @@ def uvm_sync(
             orphan_rel = Path(f"{rel.as_posix()}.orphan")
             report.orphans.append(orphan_rel)
             orphan_abs = root_path / orphan_rel
-            existing_orphan = (
-                orphan_abs.read_text(encoding="utf-8") if orphan_abs.is_file() else None
+            existing_orphan_bytes = orphan_abs.read_bytes() if orphan_abs.is_file() else None
+            merged_orphan_bytes = _merge_orphan_bytes(existing_orphan_bytes, orphan_dict)
+            old_preview = (
+                existing_orphan_bytes.decode("utf-8", errors="replace")
+                if existing_orphan_bytes is not None
+                else None
             )
-            pending_writes[orphan_abs] = _merge_orphan_text(existing_orphan, orphan_dict)
+            new_preview = merged_orphan_bytes.decode("utf-8", errors="replace")
+            orphan_chunk = _unified_diff(orphan_rel, old_preview, new_preview)
+            if orphan_chunk:
+                diff_chunks.append(orphan_chunk)
+            if merged_orphan_bytes != existing_orphan_bytes:
+                pending_writes[orphan_abs] = merged_orphan_bytes
 
         if merged_text == old_text:
             report.unchanged.append(rel)
@@ -423,9 +453,12 @@ def uvm_sync(
 
     report.diff = "".join(diff_chunks)
     if not dry_run:
-        for path, text in pending_writes.items():
+        for path, content in pending_writes.items():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            if isinstance(content, bytes):
+                path.write_bytes(content)
+            else:
+                path.write_text(content, encoding="utf-8")
     return report
 
 

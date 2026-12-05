@@ -417,7 +417,7 @@ def test_ssh_op_timeout_validation_and_zero_disables() -> None:
     assert SshTransport(host="simbox", workdir="/w", op_timeout=None).op_timeout is None
     assert SshTransport(host="simbox", workdir="/w", op_timeout=1.5).op_timeout == 1.5
 
-    for invalid in (-1, float("nan"), float("inf"), True, "1"):
+    for invalid in (-1, 10**400, -(10**400), float("nan"), float("inf"), True, "1"):
         with pytest.raises(ConfigError) as exc:
             SshTransport(host="simbox", workdir="/w", op_timeout=invalid)  # type: ignore[arg-type]
         assert exc.value.code == "CFG_INVALID"

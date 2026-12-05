@@ -537,6 +537,9 @@ def test_uvm_sync_diff_orphan_outside_edit_and_extra_files(tmp_path: Path) -> No
 
     preview = uvm_diff(tmp_path, templates_dir=custom_tpl)
     assert "axi_mst_drv.sv" in preview
+    assert "--- /dev/null" in preview
+    assert "+++ b/verif/agents/axi_mst/axi_mst_drv.sv.orphan" in preview
+    assert "+    custom_bp();" in preview
     # dry-run did not write .orphan yet
     assert not (tmp_path / "verif/agents/axi_mst/axi_mst_drv.sv.orphan").exists()
 
@@ -736,25 +739,183 @@ def test_uvm_sync_preserves_existing_orphan_across_multiple_removals(tmp_path: P
     custom_tpl = tmp_path / "tpl"
     custom_tpl.mkdir()
 
-    # Sync 1: remove build_phase region
+    # Sync 1: remove build_phase region (legacy .orphan has non-UTF-8 bytes and no trailing newline)
     tpl_1 = orig_tpl.replace(
         "    // solouvm:user begin build_phase\n    // solouvm:user end build_phase\n",
         "",
     )
     (custom_tpl / "agent_drv.sv").write_text(tpl_1, encoding="utf-8")
-    rep1 = uvm_sync(tmp_path, agent="axi_mst", templates_dir=custom_tpl)
     orphan_path = tmp_path / "verif/agents/axi_mst/axi_mst_drv.sv.orphan"
-    assert Path("verif/agents/axi_mst/axi_mst_drv.sv.orphan") in rep1.orphans
-    assert "user_bp_call();" in orphan_path.read_text(encoding="utf-8")
+    legacy_bytes = b"// legacy \x80\xff orphan note"
+    orphan_path.write_bytes(legacy_bytes)
+    snap_drv_1 = drv_path.read_bytes()
+    diff1 = uvm_diff(tmp_path, agent="axi_mst", templates_dir=custom_tpl)
+    assert "axi_mst_drv.sv.orphan" in diff1
+    assert "\\ No newline at end of file\n" in diff1
+    assert "+    user_bp_call();" in diff1
+    assert orphan_path.read_bytes() == legacy_bytes
+    assert drv_path.read_bytes() == snap_drv_1
 
-    # Sync 2: remove fields region too -> previous build_phase orphan must remain intact
+    rep1 = uvm_sync(tmp_path, agent="axi_mst", templates_dir=custom_tpl)
+    assert Path("verif/agents/axi_mst/axi_mst_drv.sv.orphan") in rep1.orphans
+    first_orphan = orphan_path.read_bytes()
+    assert first_orphan.startswith(legacy_bytes)
+    assert b"user_bp_call();" in first_orphan
+
+    # Sync 2: remove fields region too -> diff previews merge without mutating files
     tpl_2 = tpl_1.replace(
         "  // solouvm:user begin fields\n  // solouvm:user end fields\n",
         "",
     )
     (custom_tpl / "agent_drv.sv").write_text(tpl_2, encoding="utf-8")
+    snap_orphan = orphan_path.read_bytes()
+    snap_drv = drv_path.read_bytes()
+    diff2 = uvm_diff(tmp_path, agent="axi_mst", templates_dir=custom_tpl)
+    assert "axi_mst_drv.sv.orphan" in diff2
+    assert "+  int user_field = 7;" in diff2
+    assert orphan_path.read_bytes() == snap_orphan
+    assert drv_path.read_bytes() == snap_drv
+
     rep2 = uvm_sync(tmp_path, agent="axi_mst", templates_dir=custom_tpl)
     assert Path("verif/agents/axi_mst/axi_mst_drv.sv.orphan") in rep2.orphans
-    merged_orphan = orphan_path.read_text(encoding="utf-8")
-    assert "user_bp_call();" in merged_orphan
-    assert "int user_field = 7;" in merged_orphan
+    merged_orphan = orphan_path.read_bytes()
+    assert merged_orphan.startswith(first_orphan)
+    assert b"user_bp_call();" in merged_orphan
+    assert b"int user_field = 7;" in merged_orphan
+
+
+@pytest.mark.parametrize(
+    "seed_bytes",
+    [
+        pytest.param(b"   \t ", id="whitespace_only"),
+        pytest.param(b"// legacy \x80\xff\n\n\n", id="multi_trailing_lf"),
+    ],
+)
+def test_uvm_sync_preserves_exact_orphan_prefix(tmp_path: Path, seed_bytes: bytes) -> None:
+    _write_tbspec(
+        tmp_path,
+        """\
+        from solouvm.uvm import Agent, Env, Field, Interface, Signal
+
+        AXI = Interface(
+            name="axi",
+            clock="aclk",
+            reset=("aresetn", "low"),
+            signals=[Signal("awaddr", 32, "m2s")],
+        )
+        ENVS = [
+            Env("axi", [Agent("axi_mst", AXI, "master", fields=[Field("addr", 32)])]),
+        ]
+        """,
+    )
+    create_component(tmp_path, "agent", "axi_mst")
+    drv_path = tmp_path / "verif/agents/axi_mst/axi_mst_drv.sv"
+    drv_text = (
+        drv_path.read_text(encoding="utf-8")
+        .replace(
+            "  // solouvm:user begin fields\n",
+            "  // solouvm:user begin fields\n  int user_field = 7;\n",
+        )
+        .replace(
+            "    // solouvm:user begin build_phase\n",
+            "    // solouvm:user begin build_phase\n    user_bp_call();\n",
+        )
+    )
+    drv_path.write_text(drv_text, encoding="utf-8")
+
+    from importlib.resources import files as res_files
+
+    orig_tpl = (res_files("solouvm.uvmgen.templates.style1") / "agent_drv.sv").read_text(
+        encoding="utf-8"
+    )
+    custom_tpl = tmp_path / "tpl"
+    custom_tpl.mkdir()
+    orphan_path = tmp_path / "verif/agents/axi_mst/axi_mst_drv.sv.orphan"
+    orphan_path.write_bytes(seed_bytes)
+
+    tpl_1 = orig_tpl.replace(
+        "    // solouvm:user begin build_phase\n    // solouvm:user end build_phase\n",
+        "",
+    )
+    (custom_tpl / "agent_drv.sv").write_text(tpl_1, encoding="utf-8")
+    uvm_sync(tmp_path, agent="axi_mst", templates_dir=custom_tpl)
+    after_1 = orphan_path.read_bytes()
+    assert after_1.startswith(seed_bytes)
+    assert b"user_bp_call();" in after_1
+
+    tpl_2 = tpl_1.replace(
+        "  // solouvm:user begin fields\n  // solouvm:user end fields\n",
+        "",
+    )
+    (custom_tpl / "agent_drv.sv").write_text(tpl_2, encoding="utf-8")
+    uvm_sync(tmp_path, agent="axi_mst", templates_dir=custom_tpl)
+    after_2 = orphan_path.read_bytes()
+    assert after_2.startswith(after_1)
+    assert b"int user_field = 7;" in after_2
+
+
+def test_uvm_sync_crlf_orphan_dedup_skips_rewrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_tbspec(
+        tmp_path,
+        """\
+        from solouvm.uvm import Agent, Env, Field, Interface, Signal
+
+        AXI = Interface(
+            name="axi",
+            clock="aclk",
+            reset=("aresetn", "low"),
+            signals=[Signal("awaddr", 32, "m2s")],
+        )
+        ENVS = [
+            Env("axi", [Agent("axi_mst", AXI, "master", fields=[Field("addr", 32)])]),
+        ]
+        """,
+    )
+    create_component(tmp_path, "agent", "axi_mst")
+    drv_path = tmp_path / "verif/agents/axi_mst/axi_mst_drv.sv"
+    drv_path.write_text(
+        drv_path.read_text(encoding="utf-8").replace(
+            "    // solouvm:user begin build_phase\n",
+            "    // solouvm:user begin build_phase\n    user_bp_call();\n",
+        ),
+        encoding="utf-8",
+    )
+
+    from importlib.resources import files as res_files
+
+    orig_tpl = (res_files("solouvm.uvmgen.templates.style1") / "agent_drv.sv").read_text(
+        encoding="utf-8"
+    )
+    custom_tpl = tmp_path / "tpl"
+    custom_tpl.mkdir()
+    (custom_tpl / "agent_drv.sv").write_text(
+        orig_tpl.replace(
+            "    // solouvm:user begin build_phase\n    // solouvm:user end build_phase\n",
+            "",
+        ),
+        encoding="utf-8",
+    )
+    orphan_path = tmp_path / "verif/agents/axi_mst/axi_mst_drv.sv.orphan"
+    crlf_bytes = (
+        b"// solouvm:user begin build_phase\r\n"
+        b"    user_bp_call();\r\n"
+        b"// solouvm:user end build_phase\r\n"
+    )
+    orphan_path.write_bytes(crlf_bytes)
+
+    preview = uvm_diff(tmp_path, agent="axi_mst", templates_dir=custom_tpl)
+    assert "axi_mst_drv.sv.orphan" not in preview
+
+    written_bytes_paths: list[Path] = []
+    orig_write_bytes = Path.write_bytes
+
+    def _spy_write_bytes(self: Path, data: bytes) -> int:
+        written_bytes_paths.append(self)
+        return orig_write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", _spy_write_bytes)
+    uvm_sync(tmp_path, agent="axi_mst", templates_dir=custom_tpl)
+    assert orphan_path not in written_bytes_paths
+    assert orphan_path.read_bytes() == crlf_bytes

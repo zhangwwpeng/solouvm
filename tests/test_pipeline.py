@@ -646,6 +646,23 @@ def test_regress_budget_expires_before_cached_build_launch(tmp_path: Path) -> No
     assert results[0].status == "incomplete"
 
 
+def test_regress_budget_overflow_is_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_project(tmp_path / "proj")
+    cfg, files, plan, prov = _make_plan(root, "r-budget-overflow")
+    cfg.regress.budget = "1s"
+
+    def _overflow(_value: object) -> float:
+        raise OverflowError("too large")
+
+    monkeypatch.setattr("solouvm.pipeline.parse_duration", _overflow)
+    with pytest.raises(ConfigError) as exc:
+        run_regression(config=cfg, plan=plan, provider=prov, files=files)
+    assert exc.value.code == "CFG_INVALID"
+    assert "regress.budget" in exc.value.message
+
+
 def test_regress_budget_shared_across_retry_and_wave_on_fail(tmp_path: Path) -> None:
     root = _setup_project(tmp_path / "proj")
     sim_sh = root / "slow_fail.sh"

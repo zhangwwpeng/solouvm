@@ -915,6 +915,12 @@ def test_query_wave_vcd_memory_arrays_and_split_slices(tmp_path: Path) -> None:
     assert res_mem["signals"] == ["tb.mem[0]", "tb.mem[1]"]
     assert res_mem["rows"][0]["values"] == {"tb.mem[0]": "0x1", "tb.mem[1]": "0x2"}  # type: ignore[index]
 
+    res_mixed = query_wave(
+        config=cfg, run_id=run_id, job_id=job_id, provider=prov, signals=["*.mem[0]"]
+    )
+    assert res_mixed["signals"] == ["tb.mem[0]"]
+    assert res_mixed["rows"][0]["values"] == {"tb.mem[0]": "0x1"}  # type: ignore[index]
+
     for pattern in ("tb.mem[0]", "tb.mem[[]0]"):
         res_elem = query_wave(
             config=cfg, run_id=run_id, job_id=job_id, provider=prov, signals=[pattern]

@@ -38,6 +38,7 @@ _PREFERRED_WAVE_NAMES: tuple[str, ...] = (
 )
 _TRY_NUMERIC_RE = re.compile(r"^try(\d+)$")
 _STRIP_RANGE_RE = re.compile(r"\[\d+:\d+\]$")
+_NUMERIC_BRACKET_RE = re.compile(r"\[\d+(?::\d+)?\]")
 _TIME_HEADER_UNIT_RE = re.compile(r"^#?\s*time(?:\(([a-zA-Z]+)\))?$", re.IGNORECASE)
 _NUM_ONLY_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$")
 _SEP_LINE_RE = re.compile(r"^[-=|+:\s]+$")
@@ -209,6 +210,11 @@ def _signal_matches(full_name: str, patterns: Sequence[str]) -> bool:
     return False
 
 
+def _escape_numeric_brackets(pattern: str) -> str:
+    """Treat numeric bracket groups as literal indices when wildcards are present."""
+    return _NUMERIC_BRACKET_RE.sub(lambda match: escape_glob(match.group(0)), pattern)
+
+
 def _parse_vcd_lines(
     lines: Iterable[tuple[int, str]] | Iterable[str],
     *,
@@ -268,6 +274,10 @@ def _parse_vcd_lines(
                 escape_glob(pattern) if pattern in literal_names else pattern
                 for pattern in patterns
             ]
+        match_patterns = [
+            _escape_numeric_brackets(pattern) if "*" in pattern or "?" in pattern else pattern
+            for pattern in match_patterns
+        ]
 
         base_ids: dict[str, set[str]] = {}
         for var_id, _, _, base_full in var_decls:
@@ -727,7 +737,11 @@ def query_wave(
     limit: int = 200,
     try_num: str | None = None,
 ) -> dict[str, object]:
-    """Query signal values from a job's waveform on B within an optional time window (AI-13)."""
+    """Query signal values from a job's waveform on B within an optional time window (AI-13).
+
+    VCD patterns that mix wildcards with numeric brackets (``*.mem[0]``) treat those
+    brackets as literal indices; use a range such as ``[0-9]`` for a glob class.
+    """
     clean_signals = [s.strip() for s in signals if isinstance(s, str) and s.strip()]
     if not clean_signals:
         raise ConfigError(

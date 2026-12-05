@@ -2266,7 +2266,7 @@ def run_regression(
     elif config.regress.budget is not None:
         try:
             eff_budget = parse_duration(config.regress.budget)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ConfigError(
                 f"invalid regress.budget {config.regress.budget!r}: {exc}",
                 code="CFG_INVALID",

@@ -57,7 +57,10 @@ def _validate_timeout(value: float | None, *, field: str) -> float | None:
             f"{field} must be a finite number >= 0 or None, got {value!r}",
             code="CFG_INVALID",
         )
-    num = float(value)
+    try:
+        num = float(value)
+    except (OverflowError, ValueError):
+        num = math.inf
     if not math.isfinite(num) or num < 0:
         raise ConfigError(
             f"{field} must be a finite number >= 0 or None, got {value!r}",
