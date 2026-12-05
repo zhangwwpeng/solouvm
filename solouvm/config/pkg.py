@@ -117,11 +117,10 @@ def build_pkgs(
     storage = project / ".solouvm" / "packages"
     packages = {}
     roots: dict[Path, str] = {}
-    for raw_name, raw in raw_pkgs.items():
+    for raw_name, raw_pkg in raw_pkgs.items():
         name = _name(raw_name, "pkgs")
         prefix = f"pkgs.{name}"
-        if isinstance(raw, str):
-            raw = {"git": raw}
+        raw = {"git": raw_pkg} if isinstance(raw_pkg, str) else raw_pkg
         if not isinstance(raw, dict):
             raise ConfigError(f"{prefix}: expected a Git URL or mapping")
         choices = raw.keys() & {"git", "path", "dir", "dotf"}

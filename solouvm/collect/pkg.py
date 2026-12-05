@@ -7,6 +7,7 @@ import os
 import shlex
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PureWindowsPath
+from typing import NoReturn
 
 from solouvm import runtime
 from solouvm.collect.dotf import MAX_DEPTH, _tokens
@@ -74,6 +75,14 @@ def _source_error(
     hint: str | None = None,
 ) -> ConfigError:
     return ConfigError(f"pkg {pkg.name!r} {field_name}: {message}", file=file, hint=hint)
+
+
+def _raise_escaped_filelist() -> NoReturn:
+    raise ConfigError("source filelist escapes the pkg root")
+
+
+def _raise_unreadable_path() -> NoReturn:
+    raise OSError("missing or unreadable")
 
 
 _PATH_MIGRATION = (
@@ -153,7 +162,7 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
                 raise error
             try:
                 if not file.resolve().is_relative_to(pkg.root):
-                    raise ConfigError("source filelist escapes the pkg root")
+                    _raise_escaped_filelist()
                 if pkg.dotf is not None:
                     groups = {"rtl": []}
                     metadata = {}
@@ -333,7 +342,7 @@ class _PkgCollector:
         try:
             valid = path.is_dir() if directory else path.is_file()
             if not valid or not os.access(path, os.R_OK | (os.X_OK if directory else 0)):
-                raise OSError("missing or unreadable")
+                _raise_unreadable_path()
             stat = path.stat()
         except OSError as exc:
             raise _source_error(

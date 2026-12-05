@@ -1260,7 +1260,7 @@ def test_inline_pkg_mutual_exclusion_and_validation(
 ) -> None:
     _project(tmp_path, '"pkgs": {"rtl": {"path": "rtl", "defines": ["X=1"]}}, "use": [use("rtl")]')
     _pkg(tmp_path, "rtl")
-    with pytest.raises(ConfigError, match="conflicts with existing filelist.py") as exc:
+    with pytest.raises(ConfigError, match=r"conflicts with existing filelist\.py") as exc:
         load_config(tmp_path)
     assert exc.value.code == "CFG_INVALID"
 

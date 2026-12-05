@@ -199,9 +199,8 @@ def test_runtime_requires_binding_and_reentrant_json_preserves_outer_state(
 ) -> None:
     project = _make_project(tmp_path)
     profile = load_config(project).profile
-    with pytest.raises(ConfigError, match="no active simulator"):
-        with runtime.use_simulator(profile):
-            pytest.fail("entered an unbound simulator context")
+    with pytest.raises(ConfigError, match="no active simulator"), runtime.use_simulator(profile):
+        pytest.fail("entered an unbound simulator context")
     with runtime.command_scope():
         runtime.bind(profile)
         ui.setup(json_mode=False, quiet=True, verbose=0, limit=1)

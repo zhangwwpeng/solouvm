@@ -32,6 +32,14 @@ jobs:
         env:
           SOLOUVM_LIVE_E2E: "0"
         run: .venv-ci/bin/python -m pytest -q
+      - name: Install ruff
+        working-directory: src
+        run: .venv-ci/bin/pip install --quiet ruff
+      - name: Ruff lint and format check
+        working-directory: src
+        run: |
+          .venv-ci/bin/ruff check solouvm tests
+          .venv-ci/bin/ruff format --check solouvm tests
       - name: Timeout portability probe (Q-02)
         if: always()
         working-directory: src

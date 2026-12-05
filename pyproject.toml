@@ -41,7 +41,9 @@ extend-exclude = ["solouvm/_vendor"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PYI", "TRY", "PLW"]
 # TRY003：短的错误信息直接写在 raise 处即可；RUF001-003：允许中文标点出现在字符串和注释里
-ignore = ["TRY003", "RUF001", "RUF002", "RUF003"]
+# PLW0603：runtime.py 就是进程级全局状态模块（bind/use_simulator/loading_config 必须改模块级
+# 变量），global 是设计使然，不是缺陷
+ignore = ["TRY003", "RUF001", "RUF002", "RUF003", "PLW0603"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["solouvm"]
