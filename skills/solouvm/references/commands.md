@@ -31,7 +31,7 @@
   - `uvm sync [--env E] [--agent A] [--dry-run]`, `uvm diff [--env E] [--agent A]`, `lint-style`
 - **Build & Run**:
   - `list`, `gen`, `build [--build MODE...] [--rebuild]`, `run` (requires `--case`/`--tag`/`--stage`), `regress`, `rerun [--failed] [--status S...] [--run ID] [--note REF]`
-  - Selection flags: `--case PAT`, `--tag T`, `--exclude-tag T`, `--stage S`, `--seed N`, `--seeds SPEC`, `--build MODE`, `--shard I/N`, `--allow-empty`, `--order name|duration`
+  - Selection flags: `--case PAT`/`-i`, `--tag T`, `--exclude-tag T`, `--stage S`, `--seed N`/`-s`, `--seeds SPEC`, `--build MODE`, `--shard I/N`, `--allow-empty`, `--order name|duration`
   - Exec flags: `-j N`, `--force`, `--detach`, `--wave`, `--retry N`, `--max-fail N`, `--budget DUR`, `--dry-run`, `--rebuild`
   - `check [--where local|remote] [--format text|gcc|json]`（slang 静态检查）
 - **Monitor & Post-Run**:

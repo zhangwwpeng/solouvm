@@ -123,7 +123,9 @@ def add_selection_flags(
             for name in ("--seed", "--seeds", "--shard", "--shard-seed", "--order"):
                 parser.add_argument(name, nargs="?", const="", help=argparse.SUPPRESS)
             return
-        parser.add_argument("--seed", type=int, default=None, help="Single seed override")
+        parser.add_argument(
+            "-s", "--seed", type=int, default=None, help="Single seed override"
+        )
         parser.add_argument("--seeds", default=None, help="Seed range/random spec override")
         parser.add_argument("--shard", default=None, help="Shard selection I/N")
         parser.add_argument(
@@ -210,7 +212,7 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p.add_argument("--uvm-test", help="UVM test for the smoke case")
     p.add_argument("--compile-opts", help="Shell-quoted compiler argument string")
     p.add_argument("--sim-opts", help="Shell-quoted simulation argument string")
-    p.add_argument("--seed", type=int, help="Smoke seed (default: 1)")
+    p.add_argument("-s", "--seed", type=int, help="Smoke seed (default: 1)")
 
     p = _add_sub(sub, "config", "config", handlers, common, "Show merged config and sources")
     p.add_argument("key", nargs="?", default=None, help="Optional dotted key path")
@@ -285,7 +287,7 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p.add_argument("--tag", action="append", default=[])
     p.add_argument("--exclude-tag", action="append", default=[])
     p.add_argument("--stage", default=None)
-    p.add_argument("--seed", type=int, default=None)
+    p.add_argument("-s", "--seed", type=int, default=None)
     p.add_argument("--seeds", default=None)
     p.add_argument("--shard", default=None)
     p.add_argument("--shard-seed", default=None)
@@ -382,7 +384,7 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
 
     p = _add_sub(sub, "history", "history", handlers, common, "Show run or case history")
     p.add_argument("case", nargs="?", default=None, help="Case name or alias")
-    p.add_argument("--case", dest="case_filter", help="Case name or alias")
+    p.add_argument("-i", "--case", dest="case_filter", help="Case name or alias")
 
     # Case records & triage
     p = _add_sub(sub, "notes", "notes", handlers, common, "Query bugs/todos/logs/notes")
@@ -400,7 +402,7 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p = _add_sub(bug_sub, "add", "bug add", handlers, common, "Add a Bug record")
     p.add_argument("case")
     p.add_argument("--title", required=True)
-    p.add_argument("--seed", type=int, default=None)
+    p.add_argument("-s", "--seed", type=int, default=None)
     p.add_argument("--run", dest="run_id", default=None)
     p.add_argument("--job", dest="job_id", default=None)
     p.add_argument("--owner", default=None)

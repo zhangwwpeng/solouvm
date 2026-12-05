@@ -49,7 +49,7 @@ solouvm [全局参数] <命令> [命令参数]
 | `--tag TAG` | 只选带此 tag 的 case，可重复；多个 tag 之间为"或" |
 | `--exclude-tag TAG` | 排除带此 tag 的 case，可重复，优先于 `--tag` |
 | `--stage LIST` | 按开发阶段选，如 `ready,signoff`；默认 `wip,ready,signoff`（T-19、M-18） |
-| `--seed N` / `--seeds SPEC` | 覆盖 case 和全局配置的种子。`SPEC` 如 `"1-5,42"` 或 `"random:10"` |
+| `--seed N`（短写 `-s`） / `--seeds SPEC` | 覆盖 case 和全局配置的种子。`SPEC` 如 `"1-5,42"` 或 `"random:10"` |
 | `--build MODE` | 只选使用该编译配置的 case |
 | `--shard I/N` | 稳定地把 job 分成 N 份，只取第 I 份（1 起计）（T-16，M2） |
 | `--shard-seed KEY` | 分片展开 `random:N` 时的共享随机序列标识（未传时回退 `SOLOUVM_SHARD_SEED` 环境变量或 `run_id`） |
@@ -409,7 +409,7 @@ solouvm wave burst__4417 --signals tb_top.dut.araddr,tb_top.dut.arvalid --from 1
 | 用法 | 说明 |
 |------|------|
 | `solouvm history` | 最近 N 轮：时间、git commit、通过率、耗时（Y-04） |
-| `solouvm history CASE` 或 `solouvm history --case CASE` | 按 case 名或别名查询各轮结果（Y-05） |
+| `solouvm history CASE` 或 `solouvm history --case CASE`（短写 `-i`） | 按 case 名或别名查询各轮结果（Y-05） |
 
 ## 6. case 记录
 
