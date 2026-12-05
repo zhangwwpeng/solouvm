@@ -643,6 +643,22 @@ def test_run_job_argument_and_dir_errors(tmp_path: Path) -> None:
     assert no_cmd.returncode == 2
 
 
+def test_run_job_rejects_removed_check_kind(tmp_path: Path) -> None:
+    run_job, _ = _install_scripts(tmp_path)
+    job_dir = tmp_path / "check"
+    result = subprocess.run(
+        ["bash", str(run_job), "--kind", "check", "--dir", str(job_dir), "--", "true"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "invalid --kind 'check' (expected build or job)" in result.stderr
+    assert not job_dir.exists()
+
+
 def test_launch_pid_detach_and_sigterm(tmp_path: Path) -> None:
     _, launch = _install_scripts(tmp_path)
 
