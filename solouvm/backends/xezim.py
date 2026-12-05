@@ -14,7 +14,6 @@ XEZIM = Backend(
     wave="--fst wave.fst",
     cov_build="--code-coverage",
     cov_run="--code-coverage",
-    compile_only="xezim --compile -uvm -f {filelist_tb} {fake_top} -s solouvm_fake_top",
     error_regex=(r"(?i)^error:", r"(?i)^fatal:", r": error:", r"Assertion failed"),
     license_regex=(),
     time_regex=r"(?:Simulation finished|\$finish).* at (?:time )?(\d+(?:\.\d+)?\s*\w*)",

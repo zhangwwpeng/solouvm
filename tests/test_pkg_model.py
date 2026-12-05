@@ -15,12 +15,6 @@ import pytest
 
 from solouvm import __version__
 from solouvm.buildkey import compute_build_keys
-from solouvm.check.faketop import run_faketop
-from solouvm.check.incremental import (
-    _write_incremental_dotf,
-    plan_rtl_incremental,
-    run_incremental_rtl,
-)
 from solouvm.check.slang import generate_check_dotf
 from solouvm.cli import main
 from solouvm.config import load_config
@@ -550,84 +544,6 @@ def test_pkg_root_options_in_build_recipe_and_key(tmp_path: Path) -> None:
     assert _compile_key(moved) == semantic_key
 
 
-@pytest.mark.parametrize(
-    ("layer", "where", "b_root", "external"),
-    [
-        ("faketop", "local", "", "../../../../external mirror"),
-        ("incremental", "local", "", "../../../../external mirror"),
-        ("faketop", "remote", "/farm/project", "../../../../shared pkg"),
-        ("incremental", "remote", "/farm/project", "../../../../shared pkg"),
-        ("faketop", "remote", "", "/farm/shared pkg"),
-        ("incremental", "remote", "", "/farm/shared pkg"),
-    ],
-)
-def test_pkg_root_options_in_check(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    layer: str,
-    where: str,
-    b_root: str,
-    external: str,
-) -> None:
-    root = _pkg_root_project(tmp_path)
-    config = load_config(root)
-    backend = config.profile.backend
-    provider = get_provider(config)
-
-    class RemoteTransport:
-        host = "stub"
-
-        def exec_output(self, argv, *, check, cwd=None):
-            if argv == ["pwd", "-P"]:
-                return (0, b_root) if b_root else (1, "")
-            assert argv[-1] == "/farm/shared pkg"
-            return 0, ""
-
-    if where == "remote":
-        provider = replace(provider, transport=RemoteTransport())
-
-    commands = []
-
-    def check_job(*, cmd_tokens, check_rel, **kwargs):
-        assert check_rel == ".solouvm/check/fake"
-        commands.append(cmd_tokens)
-        return 0, "", 0.0
-
-    if layer == "faketop":
-        monkeypatch.setattr("solouvm.check.faketop.run_check_job", check_job)
-        run_check = run_faketop
-    else:
-        backend = replace(backend, builtin="vcs")
-        monkeypatch.setattr("solouvm.check.incremental.run_check_job", check_job)
-        run_check = run_incremental_rtl
-        if where == "remote" and not b_root:
-            _write(root / ".solouvm/check/fake/fast_state.json", "{}")
-
-    result = run_check(
-        config=config,
-        files=package_files(config),
-        backend=backend,
-        provider=provider,
-        where=where,
-    )
-    assert result.ok and not result.skipped
-    if layer == "incremental" and where == "remote" and not b_root:
-        assert result.full_fallback
-        assert not (root / ".solouvm/check/fake/fast_state.json").exists()
-    (command,) = commands
-    offset = command.index("-CFLAGS")
-    assert command[offset : offset + 8] == [
-        "-CFLAGS",
-        "-I../../../local pkg/src",
-        "../../../local pkg/dpi/x.cc",
-        "+OTHER={other}",
-        "+SHELL=${pkg_root}",
-        "+BRACES={{pkg_root}}",
-        "-ntb_incdir",
-        f"{external}/include",
-    ]
-
-
 def test_pkg_compile_key_uses_effective_order_and_content(tmp_path: Path) -> None:
     root = tmp_path / "checkout"
     external = tmp_path / "mirror"
@@ -747,36 +663,6 @@ def test_pkg_generation_and_check_paths(tmp_path: Path) -> None:
         assert f"-v {external}/cells.v" in text
         assert f"{external}/src.sv" in text
         assert text.index("grouped/top.sv") < text.index("lists/sub/local.sv")
-        rtl = _write_incremental_dotf(
-            config=config,
-            files=package_files(config, files, local=local),
-            files_to_compile=[str(mirror / "src.sv")],
-            expand_local=local,
-        ).read_text()
-        assert f"{external}/src.sv" in rtl and f"-v {external}/cells.v" in rtl
-        assert "grouped/src.sv" not in rtl
-
-
-@pytest.mark.parametrize("entry", ["src.sv", "-v src.sv"])
-def test_pkg_flat_filelist_runs_faketop(tmp_path: Path, entry: str) -> None:
-    _project(tmp_path, '"pkgs": {"first": {"path": "first"}}, "use": [use("first")]')
-    _pkg(tmp_path, "first", files=repr([entry]))
-    config = load_config(tmp_path)
-    files = package_files(config)
-    backend = config.profile.backend
-    provider = get_provider(config)
-    result = run_faketop(
-        config=config,
-        files=files,
-        backend=backend,
-        provider=provider,
-        where="local",
-    )
-    assert result.ok and not result.skipped
-    assert "first/src.sv" in (tmp_path / ".solouvm/check/fake/filelist.tb.f").read_text()
-    assert plan_rtl_incremental(config, files, backend, provider).files_to_compile == [
-        "first/src.sv"
-    ]
 
 
 def test_pkg_cache_preserves_artifacts_from_another_b_root(tmp_path: Path) -> None:
@@ -892,7 +778,7 @@ def test_pkg_cli_execution_and_judge(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert judged["summary"]["passed"] == 1
     regression = _run(root, capsys, "regress", "--seeds", "1")
     assert regression["summary"]["passed"] == 1
-    checked = _run(root, capsys, "check", "--where", "local", "--slang-only")
+    checked = _run(root, capsys, "check", "--where", "local")
     assert checked["ok"] and checked["files_checked"] == 1
 
 
@@ -1053,36 +939,6 @@ def test_pkg_b_root_expands_remote_home(
     transport.workdir = workdir
     provider = replace(get_provider(config), transport=transport)
     assert _b_root(config, provider) == str(home.resolve() / workdir.removeprefix("~").lstrip("/"))
-
-
-def test_pkg_incremental_expands_local_environment(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _project(
-        tmp_path,
-        """"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl")],
-        "defines": ["FOO=$PKG_DEFINE"], "incdirs": ["$PKG_INCLUDE"],
-        "builds": {"default": {"defines": ["MODE=$PKG_DEFINE"], "incdirs": ["$PKG_MODE_INCLUDE"]}}""",  # noqa: E501  # fixture config literal
-    )
-    _pkg(tmp_path, "rtl")
-    monkeypatch.setenv("PKG_DEFINE", "3")
-    monkeypatch.setenv("PKG_INCLUDE", "global_include")
-    monkeypatch.setenv("PKG_MODE_INCLUDE", "mode_include")
-    config = load_config(tmp_path)
-    for local in (True, False):
-        dotf = _write_incremental_dotf(
-            config=config,
-            files=package_files(config, local=local),
-            files_to_compile=["rtl/src.sv"],
-            expand_local=local,
-        ).read_text()
-        if local:
-            assert "+define+FOO=3\n+define+MODE=3\n" in dotf
-            assert "+incdir+../../../global_include\n+incdir+../../../mode_include\n" in dotf
-        else:
-            assert "+define+FOO=$PKG_DEFINE\n+define+MODE=$PKG_DEFINE\n" in dotf
-            assert "+incdir+$PKG_INCLUDE\n+incdir+$PKG_MODE_INCLUDE\n" in dotf
 
 
 def test_pkg_dotf_symlink_uses_target_parent(

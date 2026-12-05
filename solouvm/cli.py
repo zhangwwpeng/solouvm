@@ -850,13 +850,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
     res, code = run_check(
         config=config,
         files=flist,
-        backend=_backend_for(config),
         provider=provider,
-        slang_only=args.slang_only,
-        no_faketop=args.no_faketop,
         where=args.where,
         fmt=args.fmt,
-        incremental_rtl=args.incremental,
     )
     if ui.is_json_mode():
         payload = json.loads(format_check_result(res, fmt="json"))

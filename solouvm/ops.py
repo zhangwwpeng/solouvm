@@ -1419,9 +1419,7 @@ _FALLBACK_SUMMARIES: dict[str, str] = {
         "# Verdict Rules\nFixed priority rule order from 0a (build) through 14 (pass), "
         "expect_fail and triage review.\n"
     ),
-    "fast-compile": (
-        "# Fast Compile\nslang lint -> fake_top compile_only -> RTL incremental compile.\n"
-    ),
+    "fast-compile": ("# Fast Compile\nslang lint.\n"),
     "ai-workflow": (
         "# AI Workflow\nMain agent runs regress & triage plan; --role triage subagents "
         "triage packets and write docs; main reviews.\n"

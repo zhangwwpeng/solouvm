@@ -14,7 +14,6 @@ import pytest
 
 from solouvm.backends import get_backend, resolve_sim_profile
 from solouvm.buildkey import compute_build_keys
-from solouvm.check.faketop import expand_compile_only_cmd
 from solouvm.collect.files import FileEntry, FileList
 from solouvm.config.schema import (
     BuildConfig,
@@ -144,21 +143,6 @@ def test_vcs_ntb_opts_in_compile_commands(
         "tb_top",
         "-o",
         "simv",
-    ]
-    check, primary_bin = expand_compile_only_cmd(backend, config)
-    assert primary_bin == "vcs"
-    assert check == [
-        "vcs",
-        "-full64",
-        "-sverilog",
-        *expected,
-        "-f",
-        "filelist.tb.f",
-        "fake_top.sv",
-        "-top",
-        "solouvm_fake_top",
-        "-o",
-        "./simv",
     ]
 
 

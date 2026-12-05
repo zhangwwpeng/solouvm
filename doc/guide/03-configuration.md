@@ -29,9 +29,9 @@ CLI 命令行参数 > 环境变量 > solouvm.local.py (LOCAL) > solouvm.conf.py 
 | `run` | 单 job 运行控制 | `timeout` (`"20m"`), `hang`, `opts`, `env`, `mem_limit` |
 | `checks` | 默认日志检查规则 | `max_uvm_error` (`0`), `max_uvm_fatal` (`0`), `max_uvm_warning`, `fail_regex`, `pass_regex`, `env_fail_regex`, `sim_errors` (`True`), `waivers` |
 | `job` | B 侧单 job 钩子 | `{"pre": "", "post": ""}` |
-| `sim` | 覆写内置仿真器命令/正则模板 | 支持 `build`, `run`, `simv`, `seed`, `wave`, `cov_build`, `cov_run`, `compile_only`, `cov_merge`, `cov_report`, `wave_export`, `error_regex`, `license_regex`, `time_regex`, `version` |
+| `sim` | 覆写内置仿真器命令/正则模板 | 支持 `build`, `run`, `simv`, `seed`, `wave`, `cov_build`, `cov_run`, `cov_merge`, `cov_report`, `wave_export`, `error_regex`, `license_regex`, `time_regex`, `version` |
 | `providers` / `provider` | 调度与远端传输配置 | 默认 `"local"`；每个 provider 含 `transport`, `launcher`, `sync`, `setup` |
-| `check` | Fast Compile 配置 | `slang`, `slang_args`, `uvm_src`, `exclude`, `faketop`, `where` (`"auto"`) |
+| `check` | slang 静态检查配置 | `slang`, `slang_args`, `uvm_src`, `exclude`, `where` (`"auto"`) |
 | `case_dirs` | Case 文件目录列表 | 默认 `[]`（自动加载根目录 `case.py`） |
 | `filelist_dirs` | 追加查找 `filelist.py` 的相对目录列表 | 默认 `[]`（先查项目根，再依次追加 `../rtl` 等相对目录） |
 | `system_doc` | 注入分诊包的系统文档路径 | `[]` |

@@ -67,8 +67,6 @@ ABS_PATH_FIELDS = frozenset(
         "build_dir",
         "simv",
         "job_dir",
-        "check_dir",
-        "fake_top",
     }
 )
 ABS_REFERENCE = r"abs:[^{}]*"
@@ -102,7 +100,6 @@ _TEMPLATE_FIELDS = {
         "seed": _RUN_FIELDS,
         "wave": _RUN_FIELDS,
         "cov_run": _RUN_FIELDS,
-        "compile_only": _BUILD_FIELDS | {"check_dir", "fake_top"},
         "version": {"root"},
         "cov_merge": {"out_dir", "merged_dir", "run_id", "top", "dbs"},
         "cov_report": {"merged_dir", "merged_db", "report_dir", "out_dir", "run_id", "top"},

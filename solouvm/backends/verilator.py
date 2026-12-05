@@ -17,9 +17,6 @@ VERILATOR = Backend(
     wave="+SOLOUVM_WAVE=1",
     cov_build="--coverage",
     cov_run="+verilator+coverage+file+{job_dir}/coverage.dat",
-    compile_only=(
-        "verilator --lint-only -Wall --sv -f {filelist_tb} {fake_top} --top-module solouvm_fake_top"
-    ),
     error_regex=(r"^%Error", r"Assertion failed"),
     license_regex=(),
     time_regex=r"(?:-\$ .*:\$finish|- Verilator: \$finish) at (\d+\s*[a-zA-Z]*)",

@@ -19,7 +19,6 @@ FAKE = Backend(
     wave="+fake_wave",
     cov_build="",
     cov_run="",
-    compile_only=_FAKE_SIM,
     error_regex=(r"^FAKE-ERROR:",),
     license_regex=("Failed to obtain license",),
     time_regex=r"sim time: (\d+)ns",

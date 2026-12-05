@@ -114,16 +114,6 @@ def package_options(
     return options
 
 
-def has_external_pkg_root_option(files: FileList) -> bool:
-    if not isinstance(files, PkgFileList) or files.resolution is None:
-        return False
-    external = {source.pkg.name for source in files.resolution.sources if source.pkg.external}
-    return any(
-        item.pkg in external and _PKG_ROOT_OPTION.search(item.value)
-        for item in files.resolution.directives["options"]
-    )
-
-
 def external_packages(files: FileList) -> list[tuple[str, str]]:
     if not isinstance(files, PkgFileList) or files.resolution is None:
         return []

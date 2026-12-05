@@ -32,7 +32,6 @@ CUSTOM = {
     "simv": "work",
     "seed": "-sv_seed {seed}",
     "wave": "-do wave.do",
-    "compile_only": "vlog -sv -f {filelist_tb} {fake_top}",
 }
 
 
@@ -96,7 +95,6 @@ def test_unknown_backend_partial_lists_only_missing():
         get_backend("custom_sim", partial)
     msg = str(exc.value)
     assert "seed" in msg and "wave" in msg
-    assert "compile_only" not in msg
 
 
 def test_custom_backend():
@@ -170,7 +168,7 @@ def test_builtin_values():
     vcs, xrun, xezim, fake = BACKENDS["vcs"], BACKENDS["xrun"], BACKENDS["xezim"], BACKENDS["fake"]
     assert vcs.seed == "+ntb_random_seed={seed}"
     assert vcs.ntb_opts == "-ntb_opts uvm-1.2"
-    assert "{ntb_opts}" in vcs.build and "{ntb_opts}" in vcs.compile_only
+    assert "{ntb_opts}" in vcs.build
     assert all(backend.ntb_opts == "" for name, backend in BACKENDS.items() if name != "vcs")
     assert xrun.seed == "-svseed {seed}"
     assert "-uvm" in xrun.build
@@ -180,9 +178,6 @@ def test_builtin_values():
     assert xezim.wave == "--fst wave.fst"
     assert xezim.cov_build == "--code-coverage"
     assert xezim.cov_run == "--code-coverage"
-    assert (
-        xezim.compile_only == "xezim --compile -uvm -f {filelist_tb} {fake_top} -s solouvm_fake_top"
-    )
     assert xezim.version == "xezim -V"
     assert fake.build == "bash {root}/.solouvm/gen/bin/fake_sim.sh"
     assert fake.version.endswith("+SOLOUVM_FAKE_MODE=version")
@@ -537,47 +532,6 @@ CFG = {
     assert case_durations(root, simulator="first") == {}
     assert main(["-c", str(root), "judge", "--run", "run-a"]) == 2
     assert "legacy record" in capsys.readouterr().err
-
-
-def test_check_uses_instance_setup_only_for_simulator(tmp_path, capsys):
-    root = tmp_path
-    for filename, source in (
-        ("tb.sv", "module tb; endmodule\n"),
-        ("pkg.sv", "package demo_pkg; endpackage\n"),
-        ("filelist.py", 'FILES = {"tb": ["pkg.sv"], "top": ["tb.sv"]}\n'),
-    ):
-        (root / filename).write_text(source, encoding="utf-8")
-    slang = root / "slang"
-    slang.write_text(
-        '#!/bin/sh\nprintf "%s,%s\\n" "$SITE_MARK" "${SIM_MARK-unset}" > slang-env\nprintf "[]\\n"\n',  # noqa: E501  # fixture script literal
-        encoding="utf-8",
-    )
-    slang.chmod(0o755)
-    config = {
-        "top": "tb",
-        "default_simulator": "first",
-        "providers": {"local": {"setup": "export SITE_MARK=site"}},
-        "check": {"slang": str(slang), "where": "local", "uvm_src": ""},
-        "simulators": [
-            {
-                "name": name,
-                "builtin": "fake",
-                "setup": f"export SIM_MARK={name}",
-                "overrides": {
-                    "compile_only": 'sh -c \'printf "%s,%s\\n" "$SITE_MARK" "$SIM_MARK" > simulator-env\''  # noqa: E501  # fixture command literal
-                },
-            }
-            for name in ("first", "second")
-        ],
-    }
-    (root / "solouvm.conf.py").write_text(f"CFG = {config!r}\n", encoding="utf-8")
-    for name in ("first", "second"):
-        assert main(["-c", str(root), "check", "--sim", name]) == 0
-    for name in ("first", "second"):
-        check = root / ".solouvm" / "check" / name
-        assert (check / "slang-env").read_text() == "site,unset\n"
-        assert (check / "simulator-env").read_text() == f"site,{name}\n"
-    capsys.readouterr()
 
 
 def test_generated_run_works_with_no_python_on_b_path(tmp_path):

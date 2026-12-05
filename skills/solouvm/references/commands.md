@@ -33,7 +33,7 @@
   - `list`, `gen`, `build [--build MODE...] [--rebuild]`, `run` (requires `--case`/`--tag`/`--stage`), `regress`, `rerun [--failed] [--status S...] [--run ID] [--note REF]`
   - Selection flags: `--case PAT`, `--tag T`, `--exclude-tag T`, `--stage S`, `--seed N`, `--seeds SPEC`, `--build MODE`, `--shard I/N`, `--allow-empty`, `--order name|duration`
   - Exec flags: `-j N`, `--force`, `--detach`, `--wave`, `--retry N`, `--max-fail N`, `--budget DUR`, `--dry-run`, `--rebuild`
-  - `check [--slang-only] [--no-faketop] [--where local|remote] [--format text|gcc|json] [--incremental]`
+  - `check [--where local|remote] [--format text|gcc|json]`（slang 静态检查）
 - **Monitor & Post-Run**:
   - `status [--run ID] [--watch]`, `stop [--run ID]`
   - `log [JOB_ID] [--run ID] [--try N] [--tail N | --lines A-B | --around N --context C] [--grep PAT] [-f] [--build MODE]`

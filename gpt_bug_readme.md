@@ -48,9 +48,9 @@
 
 向解析器传入两个不同 ID 的 `$var wire 8 ... mem [0]` 和 `mem [1]`，在 0 ns 分别赋 `0x1`、`0x2`。查询 `tb.mem*` 只返回 `tb.mem=0x2`。解析器忽略 `reference` 后的索引，两个 ID 共用同一个值槽。应区分数组元素索引与向量位范围，并保留不同 ID 的独立值。 [VCD 变量注册](solouvm/wave.py#L232) · [值更新](solouvm/wave.py#L278)
 
-### 11. Fast Compile 会跳过大小和 mtime 保持相同的源码变更 · 已复现
+### 11. Fast Compile 会跳过大小和 mtime 保持相同的源码变更 · 历史记录
 
-生成 `fast_state.json` 后将 `wire a` 改成等长的 `wire b`，再恢复原 mtime。增量规划返回 `files_to_compile=[]`、`changed_files=[]`。即便每次重新读取内容以分析依赖，复用 SHA-1 的条件仍只看大小和 mtime。保留时间戳的同步或文件替换可触发。常规编译键也采用同类元数据捷径，应一并验证同尺寸、同 mtime 的输入替换。 [Fast Compile 缓存检查](solouvm/check/incremental.py#L264) · [常规编译键缓存](solouvm/buildkey.py#L83)
+该预编译层已于 2026-12-05 删除。原复现是在生成 `fast_state.json` 后将 `wire a` 改成等长的 `wire b`，再恢复原 mtime。增量规划返回 `files_to_compile=[]`、`changed_files=[]`，因为复用 SHA-1 时只检查大小和 mtime。常规编译键的同类行为仍可单独验证。 [常规编译键缓存](solouvm/buildkey.py#L83)
 
 ### 12. 后续命令默认从当前 provider 读取已有轮次 · 源码确认
 

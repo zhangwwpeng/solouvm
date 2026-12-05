@@ -16,7 +16,6 @@ QUESTA = Backend(
     wave="-wlf {job_dir}/wave.wlf -do 'log -r /*; run -all; quit -f'",
     cov_build="-coverage +cover=bcesft",
     cov_run="-coverage -do 'coverage save -onexit {job_dir}/cov.ucdb'",
-    compile_only="qrun -64 -sv -compile -outdir {check_dir}/qrun.out -f {filelist_tb} {fake_top}",
     error_regex=(r"^(?:#\s*)?\*\* Error", r"^(?:#\s*)?\*\* Fatal"),
     license_regex=("Failed to obtain license", "Unable to checkout a license"),
     time_regex=r"(?:#\s*)?(?:\*\* Note: \$finish\s*:\s*.*)?Time:\s*(\d+(?:\.\d+)?\s*[a-zA-Z]+)",

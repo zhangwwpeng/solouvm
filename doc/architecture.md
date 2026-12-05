@@ -1,5 +1,7 @@
 # 架构
 
+> incremental 与 fake_top 已删除（2026-12-05）。
+
 本文说明 solouvm 由哪些部分组成、数据怎么流动、各部分之间的接口和文件格式。"做什么"以 [requirements.md](requirements.md) 为准，本文只回答"怎么组织"；括号里的编号指向对应需求。
 
 > 本文描述 SoloUVM 的实现架构及保留的设计约定。

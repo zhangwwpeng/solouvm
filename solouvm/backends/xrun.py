@@ -17,11 +17,6 @@ XRUN = Backend(
     ),
     cov_build="-coverage all",
     cov_run="-coverage all -covworkdir {job_dir}/cov_work",
-    # fast-compile.md §3.3 的示意命令
-    compile_only=(
-        "xrun -64bit -sv -uvm -f {filelist_tb} {fake_top} -top solouvm_fake_top"
-        " -elaborate -xmlibdirpath {check_dir}"
-    ),
     error_regex=(r"^xmsim: \*E,", r"^xmsim: \*F,", r"^ncsim: \*E,"),
     license_regex=("Failed to obtain license",),
     time_regex=r"Simulation complete via \$finish.* at time (\d+)",

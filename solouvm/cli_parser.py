@@ -286,11 +286,8 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     add_exec_flags(p)
 
     p = _add_sub(sub, "check", "check", handlers, common, "Run fast compile checks")
-    p.add_argument("--slang-only", action="store_true")
-    p.add_argument("--no-faketop", action="store_true")
     p.add_argument("--where", choices=("local", "remote"), default=None)
     p.add_argument("--format", dest="fmt", choices=("text", "gcc", "json"), default="text")
-    p.add_argument("--incremental", action="store_true")
 
     # Monitoring, logs, post-run
     p = _add_sub(sub, "status", "status", handlers, common, "Show run progress")

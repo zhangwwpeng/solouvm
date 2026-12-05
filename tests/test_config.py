@@ -366,7 +366,7 @@ def test_missing_required(project: Path, missing: str) -> None:
             None,
             "(alias).overrides.provider",
         ),
-        ([{"name": "custom"}], None, "build, run, simv, seed, wave, compile_only"),
+        ([{"name": "custom"}], None, "build, run, simv, seed, wave"),
         (
             [{"name": "alias", "builtin": "fake", "overrides": {"error_regex": ["("]}}],
             None,

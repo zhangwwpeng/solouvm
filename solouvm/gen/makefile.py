@@ -39,7 +39,7 @@ __all__ = [
     "render_run_mk",
 ]
 
-PLACEHOLDERS = with_absolute_fields(RUN_FIELDS | {"fake_top", "check_dir"})
+PLACEHOLDERS = with_absolute_fields(RUN_FIELDS)
 
 _BAD_TARGET_RE = re.compile(r"[\s:#=$]")
 _SHELL_OPS = frozenset({"&&", "||", ";", "|"})

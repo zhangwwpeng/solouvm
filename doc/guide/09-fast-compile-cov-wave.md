@@ -1,24 +1,16 @@
 # 09 Fast Compile、覆盖率与波形查询
 
-## 1. 三级增量 Fast Compile（`solouvm check`）
+## 1. Slang 静态检查（`solouvm check`）
 
 `solouvm check` 旨在几秒内暴露大多数语法、类型与端口连接错误，减少排队等待商业仿真器全编的耗时（[fast-compile.md](../fast-compile.md)）：
 
 ```bash
-solouvm check                       # 顺序执行可用的快速检查通道
-solouvm check --slang-only          # 仅执行 slang 静态检查
-solouvm check --no-faketop          # 跳过 fake_top 空顶层编译
-solouvm check --where local|remote  # 指定在本机还是远端执行
+solouvm check                       # 执行 slang 静态检查
+solouvm check --where local         # 在本机执行，远端使用 --where remote
 solouvm check --format gcc          # 支持 text / gcc / json（GCC 诊断格式便于 IDE 跳转）
-solouvm check --incremental         # 对 RTL 启用按模块哈希的增量预编译检查
 ```
 
-三个检查层级：
-1. **slang 快速解析**：在本机（若本机无 `slang` 且配置了 `where="auto"` 则探远端）调用 `slang` 解析 RTL/TB，支持按 `check.exclude` 过滤第三方宏不兼容文件。
-2. **UVM 侧 `fake_top`**：自动剥离只保留模块壳定义、不例化完整 DUT 的最小顶层，在商业仿真器只做编译不做 elaboration/连接的前提下验证 UVM 测试平台编译。
-3. **RTL 增量预检**：按设计单元缓存状态哈希，仅对变更文件重检。
-
-> **重要实机说明**：本环境无 `slang`、VCS、Xcelium 或 Questa 安装。`slang` 对大型 UVM 库的参数与 `${VAR}` 解析表现、参数化 `interface` 下 `fake_top` 能否顺利通过三大商业仿真器等细节，均列于 [requirements.md §26](../requirements.md#26-不确定事项) 第 6–7 项，需在真实 EDA 环境逐项确认；`E-06 ~ E-08` 与 `E-10` 当前为 **待定**。
+`check` 只运行 `slang`。默认 `check.where = "auto"`，优先使用本机的 `slang`，本机缺少时尝试远端。通过 `check.exclude` 排除不兼容的源文件。
 
 ## 2. 覆盖率合并与汇总（`cov`）
 

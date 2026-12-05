@@ -25,7 +25,6 @@ class Backend:
     wave: str
     cov_build: str
     cov_run: str
-    compile_only: str
     error_regex: tuple[str, ...]
     license_regex: tuple[str, ...]
     time_regex: str | None
@@ -50,7 +49,7 @@ class SimulatorProfile:
 
 
 # 自定义后端（name 不在内置表里）必须给出的字段
-REQUIRED_FIELDS: tuple[str, ...] = ("build", "run", "simv", "seed", "wave", "compile_only")
+REQUIRED_FIELDS: tuple[str, ...] = ("build", "run", "simv", "seed", "wave")
 
 _REGEX_LIST_FIELDS = frozenset({"error_regex", "license_regex"})
 _OPTIONAL_FIELDS = frozenset({"time_regex", "version"})

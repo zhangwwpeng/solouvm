@@ -200,7 +200,7 @@ solouvm judge
 | `judge` | 读取事实文件与日志，判定、汇总、出报告；可反复执行 |
 | `rerun` | 重跑上一轮失败的 job |
 | `list` | 列出将要执行的 job，不生成、不执行 |
-| `check` | fast compile：slang 检查、UVM 侧 fake_top 编译、RTL 增量编译 |
+| `check` | 用 slang 静态检查 RTL 和测试平台 |
 | `notes` | 跨所有 case 查询记录，默认列出全部未解决的 bug 与 todo |
 | `doc` | 把每个 case 的说明与记录导出为 markdown，附总索引 |
 | `progress` | 验证进度总览：各阶段 case 数、通过率、按 owner 统计的未解决 bug 与 todo |
@@ -241,7 +241,7 @@ solouvm judge
 | [doc/config.md](doc/config.md) | `solouvm.conf.py` / 本地覆盖 / `filelist.py` / `case.py` 完整参考 |
 | [doc/cli.md](doc/cli.md) | 全部命令、参数与退出码 |
 | [doc/verdict.md](doc/verdict.md) | 判定规则、waiver、expect_fail、retry、失败签名 |
-| [doc/fast-compile.md](doc/fast-compile.md) | slang 检查、fake_top、RTL 增量编译 |
+| [doc/fast-compile.md](doc/fast-compile.md) | slang 静态检查 |
 | [doc/formats.md](doc/formats.md) | `job.facts`、`plan.json`、`results.json` 等文件格式 |
 | [doc/ai-workflow.md](doc/ai-workflow.md) | 主 agent / 子 agent 分诊流程、权限边界、上下文包 |
 | [doc/uvm-style.md](doc/uvm-style.md) | UVM 环境风格规范：目录、命名、消息约定、用户代码区 |

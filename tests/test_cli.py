@@ -50,8 +50,6 @@ def test_config_placeholders_text(tmp_path: Path, capsys: pytest.CaptureFixture[
         "Option lists",
         "Package options",
         "Special placeholders",
-        "overrides.compile_only",
-        "{fake_top}",
         "overrides.wave_export",
         "{wave_file}",
         "compile_opts",

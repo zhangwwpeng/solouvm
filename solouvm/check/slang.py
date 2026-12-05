@@ -1,4 +1,4 @@
-"""Layer 1 fast compile: slang full lint check and diagnostic formatting (E-01..E-03, E-09)."""
+"""Slang lint check and diagnostic formatting (E-01..E-03, E-09)."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ _MISSING_BIN_PATTERNS: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class CheckDiagnostic:
-    """Single diagnostic emitted by ``slang`` or simulator fast-compile checks."""
+    """Single diagnostic from the slang check."""
 
     file: str
     line: int
@@ -100,7 +100,7 @@ class CheckDiagnostic:
 
 @dataclass
 class CheckResult:
-    """Aggregated outcome across ``solouvm check`` layers."""
+    """Outcome of the slang check."""
 
     ok: bool
     unavailable: bool = False
@@ -110,9 +110,8 @@ class CheckResult:
     diagnostics: list[CheckDiagnostic] = field(default_factory=list)
     error_count: int = 0
     warning_count: int = 0
-    layers: list[str] = field(default_factory=list)
+    layers: list[str] = field(default_factory=lambda: ["slang"])
     warnings: list[str] = field(default_factory=list)
-    incremental_files: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, object]:
         """Serialize result to a deterministic JSON-compatible dict."""
@@ -127,7 +126,6 @@ class CheckResult:
             "warning_count": self.warning_count,
             "layers": list(self.layers),
             "warnings": list(self.warnings),
-            "incremental_files": list(self.incremental_files),
             "diagnostics": [diag.to_dict() for diag in self.diagnostics],
         }
 
@@ -817,7 +815,7 @@ def run_slang(
     provider: Provider,
     where: str | None = None,
 ) -> CheckResult:
-    """Run Layer 1 ``slang`` full syntax/semantic check locally or remotely."""
+    """Run the ``slang`` syntax and semantic check locally or remotely."""
     effective_where, local_bin, warnings = resolve_check_where(
         config=config,
         files=package_files(config, files, local=True),
@@ -846,7 +844,6 @@ def run_slang(
             diagnostics=[],
             error_count=0,
             warning_count=0,
-            layers=["slang"],
             warnings=warnings,
         )
 
@@ -926,7 +923,6 @@ def run_slang(
         diagnostics=diagnostics,
         error_count=error_count,
         warning_count=warning_count,
-        layers=["slang"],
         warnings=warnings,
     )
 
@@ -975,15 +971,7 @@ def format_check_result(result: CheckResult, fmt: str = "text") -> str:
 
     err_word = "1 error" if result.error_count == 1 else f"{result.error_count} errors"
     warn_word = "1 warning" if result.warning_count == 1 else f"{result.warning_count} warnings"
-    layer_label = (
-        "slang"
-        if result.layers == ["slang"]
-        else ("+".join(result.layers) if result.layers else "check")
-    )
     lines.append(
-        f"{layer_label}: {err_word}, {warn_word} in {result.duration_s:.1f}s "
-        f"({result.files_checked} files)"
+        f"slang: {err_word}, {warn_word} in {result.duration_s:.1f}s ({result.files_checked} files)"
     )
-    if result.incremental_files:
-        lines.append(f"incremental RTL compiled ({len(result.incremental_files)} files)")
     return "\n".join(lines)

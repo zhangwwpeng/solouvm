@@ -55,7 +55,6 @@ DEFAULTS: dict[str, object] = {
         "slang_args": [],
         "uvm_src": "${UVM_HOME}/src",
         "exclude": [],
-        "faketop": True,
         "where": "auto",
     },
     "case_dirs": [],
@@ -307,7 +306,6 @@ SPEC: dict[str, object] = {
         "slang_args": v_str_list,
         "uvm_src": v_str,
         "exclude": v_str_list,
-        "faketop": v_bool,
         "where": v_choice("local", "remote", "auto"),
     },
     "case_dirs": v_str_list,
@@ -408,7 +406,6 @@ class CheckConfig:
     slang_args: list[str] = field(default_factory=list)
     uvm_src: str = "${UVM_HOME}/src"
     exclude: list[str] = field(default_factory=list)
-    faketop: bool = True
     where: str = "auto"
 
 

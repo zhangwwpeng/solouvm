@@ -40,7 +40,7 @@
 | | `uvm sync [--dry-run]` / `uvm diff` | 同步 `tbspec.py` 变更，保留用户代码区 |
 | | `lint-style` | 检查 UVM 目录布局、`user begin/end` 与 `*_files.svh` |
 | **生成与执行** | `gen` / `build` / `run` / `regress` / `rerun` | 生成产物、编译、定向/全量回归与失败重跑 |
-| | `check` | `slang` + `fake_top` + 增量 RTL Fast Compile 检查 |
+| | `check` | 使用 `slang` 静态检查 RTL 和测试平台 |
 | **监控与报告** | `status` / `stop` / `log [JOB_ID]` | 查看运行进度、终止远端/B 侧作业、流式读取日志 |
 | | `explain <JOB_ID>` / `wave <JOB_ID>` | 输出 8 节排错全览 / 文本波形信号检索 |
 | | `judge` / `report` / `history [CASE]` | 独立重写判定结果 / 渲染 text/json/junit/html / 查询历史 |

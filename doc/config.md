@@ -215,9 +215,9 @@ CFG = {
 
 对于没有也不适合放置 `filelist.py` 的目录或 Git 包（如外部共享只读源码 `${UVM_HOME}`），可在 `pkgs.<name>` 中直接声明内联清单键（均为 `list[str]`，不支持函数形式）：`files`（等价于 `FILES`）、`incdirs`（等价于 `INCDIRS`）、`defines`（等价于 `DEFINES`）、`options`（等价于 `OPTIONS`）。`path` 允许环境变量（在 A 端展开），`b_path` 仍必须是字面绝对路径。声明任一内联键时不再要求 `filelist.py`，但两者**互斥**——目录中同时存在 `filelist.py` 会报 `CFG_INVALID`；内联 `files`/`incdirs` 同样只接受包内相对路径并应用相同的 glob/`-f`/`-v` 展开与越界/重复校验。
 
-包的 `OPTIONS` 和内联 `options` 支持 `{pkg_root}`，例如 `OPTIONS = ["-CFLAGS", "-I{pkg_root}/src", "{pkg_root}/dpi/x.cc"]`。每项使用声明该项的包根，生成编译命令时以 build 目录为基准，fake-top 和增量 RTL 检查以 `.solouvm/check/<sim>/` 为基准。本地检查使用 A 端包路径，B 端执行使用外部包的 `b_path`，能确定 B 端执行目录时生成相对路径，否则使用绝对 `b_path`。其它 `{...}`、`${pkg_root}` 和 `{{pkg_root}}` 保留原样。
+包的 `OPTIONS` 和内联 `options` 支持 `{pkg_root}`，例如 `OPTIONS = ["-CFLAGS", "-I{pkg_root}/src", "{pkg_root}/dpi/x.cc"]`。每项使用声明该项的包根，生成编译命令时以 build 目录为基准。B 端执行使用外部包的 `b_path`，能确定 B 端执行目录时生成相对路径，否则使用绝对 `b_path`。其它 `{...}`、`${pkg_root}` 和 `{{pkg_root}}` 保留原样。
 
-统一包构建仍需确认 B 端项目根。远端增量 RTL 检查回退到绝对 `b_path` 时会清除旧的增量基线，执行全量检查，并等到能确认 B 端项目根时再建立基线。Build key 使用展开前的 option token。通过 option 引用文件不会自动将其加入内容跟踪，文件内容仍按已有的清单和目录规则纳入 build key。
+统一包构建仍需确认 B 端项目根。Build key 使用展开前的 option token。通过 option 引用文件不会自动将其加入内容跟踪，文件内容仍按已有的清单和目录规则纳入 build key。
 
 新模型的清单只接受包内相对路径。`-f` 从包根解释清单内容，`-F` 从清单所在目录解释，`-v` 可引用单文件。绝对路径、变量、`~`、越界和 `-y` 会报错。父包的 glob 自动排除子包文件，显式引用子包文件会报错。省略 `pkgs` 时，项目根 `filelist.py` 作为隐式 `project` 包读取并应用同一语法。迁移旧键见 §4.5。`doctor` 检查生效的外部包在 B 端的 `b_path`。
 
@@ -227,7 +227,7 @@ CFG = {
 
 每条记录声明唯一的 `name`（小写字母开头，其余可含小写字母、数字、`_`、`-`，最多 64 字符）、可选 `builtin`、`overrides`、`setup` 和 `provider`。`builtin` 可取 `vcs`、`xrun`、`questa`、`xezim`、`verilator` 或 `fake`，实例名与内置名相同时仍须显式指定 `builtin`。例如 `{"name": "vcs", "builtin": "xrun"}` 使用 Xrun 工具链。
 
-省略 `builtin` 时，`overrides` 必须提供 `build`、`run`、`simv`、`seed`、`wave`、`compile_only`。覆盖率和波形可另填 `cov_merge`、`cov_report`、`wave_export`。配置在加载时验证全部条目的命令、占位符和正则。
+省略 `builtin` 时，`overrides` 必须提供 `build`、`run`、`simv`、`seed`、`wave`。覆盖率和波形可另填 `cov_merge`、`cov_report`、`wave_export`。配置在加载时验证全部条目的命令、占位符和正则。
 
 实例可在 `overrides` 同级写下列项目配置。省略时继承全局配置，每次切换实例都从全局配置合并。
 
@@ -254,8 +254,7 @@ CFG = {
 | `seed` | 种子参数 | `+ntb_random_seed={seed}` |
 | `wave` | `WAVE=1` 时追加的运行参数 | `+fsdb+all=on` |
 | `cov_build` / `cov_run` | 覆盖率编译、运行参数 | `-cm line+cond+fsm+tgl+branch` / `-cm line+cond+fsm+tgl+branch -cm_dir {job_dir}/cov.vdb` |
-| `compile_only` | fast compile 中只编译 tb 组的命令 | 见 [fast-compile.md](fast-compile.md) |
-| `ntb_opts` | 内置 VCS 编译与 fake-top 命令使用的选项字符串 | `-ntb_opts uvm-1.2` |
+| `ntb_opts` | 内置 VCS 编译命令使用的选项字符串 | `-ntb_opts uvm-1.2` |
 | `error_regex` | 仿真器自身错误模式 | `^Error-\[`、`^Fatal:`、`Offending '` |
 | `license_regex` | license 失败模式，作为 `checks.env_fail_regex` 的默认值 | `Failed to obtain license` |
 | `time_regex` | 从结束打印中取仿真结束时间，第 1 个分组为时间值（J-21） | 见 verdict.md §4.4 |
@@ -280,7 +279,6 @@ CFG = {
 | `{seed}` | 本 job 的种子 |
 | `{job_dir}` | 本 job 本次尝试的运行目录 |
 | `{job_id}` / `{case}` / `{uvm_test}` | 本 job 的标识 |
-| `{fake_top}` / `{check_dir}` | 仅 `compile_only` 使用：fake_top 文件与 check 目录 |
 
 未知占位符直接报错，不原样保留。
 
@@ -290,10 +288,9 @@ CFG = {
 |---|---|
 | `overrides.build`、`overrides.cov_build`、`builds.<mode>.compile_opts` | `{root}`、`{filelist}`、`{filelist_rtl}`、`{filelist_tb}`、`{filelist_top}`、`{top}`、`{build_dir}`、`{simv}`、`{simv_name}`、`{ntb_opts}` |
 | `overrides.run`、`overrides.seed`、`overrides.wave`、`overrides.cov_run`、`builds.<mode>.run_opts`、`run.opts`、`Case.opts` | 全部编译占位符，加上 `{seed}`、`{job_dir}`、`{job_id}`、`{case}`、`{uvm_test}` |
-| `overrides.compile_only` | 全部编译占位符，加上 `{fake_top}`、`{check_dir}` |
-| 以上字段及生成阶段、`cov merge` / `cov report` 版本复核时的 `overrides.version` | 路径占位符可写成 `{abs:NAME}`，允许的 `NAME` 为 `root`、`filelist`、`filelist_rtl`、`filelist_tb`、`filelist_top`、`build_dir`、`simv`、`job_dir`、`check_dir`、`fake_top`，各字段沿用基础名的作用域。`overrides.version` 仅支持 `{abs:root}`。 |
+| 以上字段及生成阶段、`cov merge` / `cov report` 版本复核时的 `overrides.version` | 路径占位符可写成 `{abs:NAME}`，允许的 `NAME` 为 `root`、`filelist`、`filelist_rtl`、`filelist_tb`、`filelist_top`、`build_dir`、`simv`、`job_dir`，各字段沿用基础名的作用域。`overrides.version` 仅支持 `{abs:root}`。 |
 
-四个参数列表中的每个元素是一个 argv。生成 `run.mk` 时只替换元素里的占位符，元素内的空格和引号原样保留，无需为 shell 再包一层引号。例如 `compile_opts = ["-f", "{root}/cfg/build options.f"]`，或 `Case(name="smoke", opts=["+TRACE={job_dir}/trace log.txt", "+SEED={seed}"])`。`Suite.opts` 随用例参数一起展开。运行时以本次尝试目录为基准，`{job_dir}` 为 `.`。快速编译以 `.solouvm/check/<sim>/` 为基准，`{build_dir}` 为 `.`。增量 RTL 编译中的 `{filelist}` 和 `{filelist_rtl}` 指向 `filelist.rtl.inc.f`，其他分组清单由生成该分组的流程提供。
+四个参数列表中的每个元素是一个 argv。生成 `run.mk` 时只替换元素里的占位符，元素内的空格和引号原样保留，无需为 shell 再包一层引号。例如 `compile_opts = ["-f", "{root}/cfg/build options.f"]`，或 `Case(name="smoke", opts=["+TRACE={job_dir}/trace log.txt", "+SEED={seed}"])`。`Suite.opts` 随用例参数一起展开。运行时以本次尝试目录为基准，`{job_dir}` 为 `.`。
 
 参数列表用 `{{` 和 `}}` 输出字面的花括号。例如旧参数中的字面 `{root}` 或 Tcl 的 `{all}` 要改写为 `{{root}}` 或 `{{all}}`。未知名字和超出字段范围的占位符会报 `CFG_INVALID`。`{1,2}` 等非标识符内容以及 `${VAR}` 保持字面形式。`Case.params`、包的 `OPTIONS`、`run.env`、`Case.env` 和 `job.pre`、`job.post`、`setup` 沿用各自的规则。
 
@@ -395,7 +392,6 @@ push 按显式清单进行（H-08、H-09）：
 | `slang_args` | `[]` | 追加参数，如 `["-Wno-unused"]` |
 | `uvm_src` | `"${UVM_HOME}/src"` | UVM 源码目录，slang 解析 `uvm_pkg` 时需要（E-11） |
 | `exclude` | `[]` | 不交给 slang 的文件 glob（加密 IP 等） |
-| `faketop` | `True` | 是否执行 UVM 侧 fake_top 编译 |
 | `where` | `"auto"` | `local` / `remote` / `auto`（A 上有 slang 就本地跑） |
 
 ### 2.10 `triage`
@@ -532,15 +528,15 @@ FILES = {
 
 目录布局与上面的 glob 写法见 uvm-style.md §2；`solouvm init` 生成的就是这份。
 
-| 组 | 放什么 | 参与 fake_top |
-|----|--------|---------------|
-| `rtl` | 设计代码、IP | 否 |
-| `tb` | UVM 包、agent、sequence、interface | 是 |
-| `top` | `tb_top`、`bind`、任何引用 DUT 层次路径的代码 | 否 |
+| 组 | 放什么 |
+|----|--------|
+| `rtl` | 设计代码、IP |
+| `tb` | UVM 包、agent、sequence、interface |
+| `top` | `tb_top`、`bind`、任何引用 DUT 层次路径的代码 |
 
 - 三组都可省略，省略即为空。合并的 `filelist.f` 按包的拓扑顺序拼接，每个包内按 rtl → tb → top 展开。
 - 生成目录中的 `filelist.f.README` 记录 solouvm 版本，并标明同目录的 `filelist*.f` 由工具生成、勿手改。`.f` 保持原有格式，供仿真器与逐行读取清单的工具使用。
-- 也可以直接写列表 `FILES = [...]`，等同于全部放进 `rtl` 组；这时 `check` 无法执行 fake_top，会给出提示。
+- 也可以直接写列表 `FILES = [...]`，等同于全部放进 `rtl` 组。
 - 同一文件出现多次时只保留第一次。
 - 生成的文件清单中，路径都改写为相对于工具运行目录（编译目录、check 目录）的形式，项目可以整体搬移（N-05）。
 

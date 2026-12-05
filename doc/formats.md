@@ -22,7 +22,6 @@
 | `env.json` | A | A | `runs/<run_id>/` |
 | `results.json` | A | A、CI、用户脚本 | `runs/<run_id>/` |
 | `triage/tasks.json` | A | A | `runs/<run_id>/` |
-| `fast_state.json` | A | A | `check/<sim>/` |
 | `run_stats.json` | A | A | `cache/`，schema 2，按实例名分桶 |
 | `cache/hash.json` | A | A | `.solouvm/cache/`：编译键用的哈希缓存，内部格式，不对外承诺 |
 | 调试文档 | 子 agent（经 `triage write`） | 人、AI | `docs/debug/<run_id>/<序号>.md`（入库） |
@@ -254,10 +253,6 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 `results.txt` 与 JUnit XML 均由 `results.json` 派生，不单独定义。
 
 `simulator` 复制自 `plan.json`。`run_stats.json` schema 2 的 `simulators` 映射以实例名、运行 ID 和用例名逐层索引统计数据。schema 1 的统计缓存会重建。
-
-## 7. `fast_state.json`
-
-见 [fast-compile.md](fast-compile.md) §4.1。
 
 ## 8. JUnit XML 映射
 

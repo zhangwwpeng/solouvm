@@ -304,16 +304,14 @@ gen → push → build → run → judge → report。两者流程相同，区�
 
 ### `solouvm check`（M3）
 
-fast compile：slang 检查 → fake_top 编译（→ RTL 增量编译，P2）。详见 [fast-compile.md](fast-compile.md)。
+fast compile：slang 检查。详见 [fast-compile.md](fast-compile.md)。
 
 | 参数 | 说明 |
 |------|------|
-| `--slang-only` | 只跑 slang |
-| `--no-faketop` | 跳过 fake_top |
 | `--where local\|remote` | 覆盖 `check.where` |
 | `--format text\|gcc\|json` | 诊断输出格式；`gcc` 为 `file:line:col: error: msg`，便于编辑器解析（E-10） |
 
-发现代码错误时退出码 1；slang 或仿真器无法运行时退出码 2。
+发现代码错误时退出码 1；slang 无法运行时退出码 2。
 
 ## 5. 运行中与运行后
 
