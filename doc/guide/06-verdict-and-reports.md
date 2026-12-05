@@ -41,8 +41,14 @@ solouvm 不信任仿真器退出码本身，所有通过与否均由 A 侧在汇
 ```bash
 solouvm report                              # 终端文本汇总
 solouvm report --format junit -o junit.xml  # CI 友好的 JUnit XML
-solouvm report --format html -o report.html # 独立静态 HTML 报告
+solouvm report --format html -o report.html # 离线 HTML 报告
 solouvm report --compare <prev_run_id>      # 对比上一轮的新增失败 / 修复通过
 ```
+
+HTML 报告按失败签名 ID 汇总本轮未通过的 job。无签名的 job 按类别和状态分组。同一签名 ID 下出现不同文本时，分组会标记差异，各成员详情保留其签名文本。
+
+可以组合筛选 case、十进制 seed、环境错误和本轮已知 bug 引用。分组显示命中数和原始成员数，代表链接会随筛选更新。代表链接和成员链接都跳到下方 Jobs 表中的详情。关闭 JavaScript 后仍可展开分组和详情。
+
+详情保留首错、attempt 和可用的同轮计划字段。日志和波形入口提供可复制的 CLI 命令，请在对应项目中运行。查询波形前将 `SIGNAL` 换成所需信号。复跑命令以原 run ID 选择该轮失败 job。
 
 > 说明：趋势历史面板与按时间范围对比（`K-09` / `K-10`）当前属 **待定**。

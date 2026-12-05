@@ -20,7 +20,7 @@ from solouvm.errors import ConfigError
 from solouvm.gen.placeholders import BUILD_FIELDS, RUN_FIELDS
 from solouvm.init import init_project
 from solouvm.model import Job, Plan
-from solouvm.plan import write_plan
+from solouvm.plan import read_plan, write_plan
 from solouvm.report import gates
 
 
@@ -835,6 +835,51 @@ def gate_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
+def test_html_report_uses_current_plan_and_offline_commands(
+    gate_project: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = gate_project
+    directory = _write_gate_run(root, "current", {"smoke": "fail"})
+    _write_gate_run(root, "base", {"smoke": "pass"})
+    plan_path = directory / "plan.json"
+    plan = read_plan(plan_path)
+    plan.jobs[0].params = {"MESSAGE": "'<&"}
+    plan.jobs[0].opts = ["+label=with spaces"]
+    plan.jobs[0].env = {"PRIVATE": "private-value"}
+    write_plan(plan_path, plan)
+    result_path = directory / "results.json"
+    result = json.loads(result_path.read_text())
+    result["jobs"][0].update(
+        chosen_try=2, attempts=[{"try": 2}, {"try": 3, "wave": True}],
+        first_error={"line": 13, "text": "first failure"},
+        signature={"id": "failure", "text": "signature text"},
+    )
+    result["jobs"].append({**result["jobs"][0], "job_id": "unplanned"})
+    result_path.write_text(json.dumps(result))
+    args = ["-c", str(root), "report", "--run", "current", "--compare", "base"]
+    path = root / "exports" / "report.html"
+
+    assert main([*args, "--format", "html", "-o", str(path)]) == 0
+    capsys.readouterr()
+    report = path.read_text()
+    assert '<h2>Comparison vs base</h2>' in report
+    assert '<h2>Failure Signatures</h2>' in report
+    assert "First error (line 13)" in report and "try2 (judged)" in report
+    assert "Build key: &quot;test_build&quot;" in report
+    assert "+label=with spaces" in report and "private-value" not in report
+    assert "solouvm log --run=current --try 2 -- smoke__1" in report
+    assert "solouvm wave --run=current --try 3 --signals SIGNAL -- smoke__1" in report
+    assert "-- unplanned" not in report
+    assert "Recorded plan details unavailable." in report
+    assert main([*args, "--format", "html"]) == 0
+    assert capsys.readouterr().out.rstrip() == report.rstrip()
+
+    assert main([*args, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["jobs"] == result["jobs"]
+    assert "html_context" not in data
+
+
 def test_cli_gate_baseline(
     gate_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1096,6 +1141,10 @@ def test_output_parity(gate_project: Path, capsys: pytest.CaptureFixture[str]) -
         else:
             assert f"Counts: {json.dumps(gate['counts'])}" in html.unescape(rendered)
             assert f"Triggers: {json.dumps(gate['triggers'])}" in html.unescape(rendered)
+            if fmt == "html":
+                assert "<h2>CI Gate</h2>" in rendered
+                assert "<h2>Failure Signatures</h2>" in rendered
+                assert "Build key: &quot;test_build&quot;" in rendered
     assert main([*args[:-1], "absent", "--json", "-o", str(path)]) == 2
     error_stdout = capsys.readouterr().out
     assert path.read_text() == error_stdout

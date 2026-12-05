@@ -80,6 +80,7 @@ from solouvm.plan import Plan, build_plan, check_plan_packages, read_plan
 from solouvm.providers import Provider, get_provider
 from solouvm.report import DEFAULT_FILENAMES, render_report, write_reports
 from solouvm.report.gates import gate_report
+from solouvm.report.inspect import HtmlContext
 from solouvm.report.json import atomic_write_text, compare_results, read_results_json, render_json
 from solouvm.report.text import render_text
 from solouvm.roles import check_role
@@ -1280,8 +1281,11 @@ def _cmd_gate_report(args: argparse.Namespace) -> int:
         compare=args.compare,
     )
     formats = dict.fromkeys([*args.gate_formats, *args.gate_targets])
+    html_context = HtmlContext(args.run_id, args.historical_plan) if "html" in formats else None
     rendered = {
-        fmt: render_report(payload, fmt=fmt, project=config.project, include_gate=True)
+        fmt: render_report(
+            payload, fmt=fmt, project=config.project, include_gate=True, html_context=html_context,
+        )
         for fmt in formats
     }
     for fmt, target in args.gate_targets.items():
@@ -1305,6 +1309,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         else None
     )
     formats = args.formats or ["text"]
+    html_context = HtmlContext(actual_run, args.historical_plan) if "html" in formats else None
     if args.output_path:
         out_p = Path(args.output_path)
         write_reports(
@@ -1314,6 +1319,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
             project=config.project,
             compare=compare_data,
             output_path=None if out_p.is_dir() else out_p,
+            html_context=html_context,
         )
         if ui.is_json_mode():
             output.emit_json(
@@ -1335,7 +1341,10 @@ def _cmd_report(args: argparse.Namespace) -> int:
                 fallback_text=render_text(payload, compare=compare_data),
             )
         else:
-            print(render_report(payload, fmt=fmt, project=config.project, compare=compare_data))
+            print(render_report(
+                payload, fmt=fmt, project=config.project, compare=compare_data,
+                html_context=html_context,
+            ))
     return 0
 
 

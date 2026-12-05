@@ -3,8 +3,21 @@
 from __future__ import annotations
 
 import html
+import json
 
+from solouvm.model import Job
 from solouvm.report.gates import gate_summary
+from solouvm.report.inspect import (
+    FailureGroup,
+    HtmlContext,
+    group_failures,
+    job_commands,
+    job_filter_values,
+    known_bugs,
+    planned_jobs,
+    selected_attempt,
+    signature_text,
+)
 from solouvm.report.json import (
     CATEGORY_ORDER,
     PASS_STATUSES,
@@ -38,6 +51,85 @@ pre { background: #f6f8fa; padding: 8px; border-radius: 4px; overflow-x: auto; m
 .st-fail, .st-xpass, .st-false_pass { background: #ffebe9; color: #cf222e; }
 .st-timeout, .st-killed, .st-incomplete, .st-error { background: #fff8c5; color: #9a6700; }
 details summary { cursor: pointer; color: #0969da; }
+.filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 12px; }
+.filters label { display: grid; gap: 4px; }
+.filters select { max-width: min(22rem, 82vw); }
+.filters button, .copy-command { cursor: pointer; }
+.failure-group { border-top: 1px solid #d0d7de; padding: 8px 0; overflow-wrap: anywhere; }
+.failure-group ul { margin: 6px 0; }
+.group-note { color: #57606a; }
+.command { margin: 8px 0; }
+tr:target { background: #fff8c5; }
+[hidden] { display: none !important; }
+""".strip()
+
+_SCRIPT = """
+(() => {
+    const controls = document.getElementById("job-filters");
+    if (controls) {
+        const container = document.getElementById("failure-groups");
+        const empty = document.getElementById("empty-filter");
+        const selects = [...controls.querySelectorAll("select")];
+        const groups = [...container.querySelectorAll(".failure-group")].map(group => ({
+            group,
+            count: group.querySelector(".matched"),
+            representative: group.querySelector(".representative"),
+            members: [...group.querySelectorAll("li[data-filters]")].map(member => ({
+                member, values: JSON.parse(member.dataset.filters),
+                link: member.querySelector("a")
+            }))
+        }));
+        const update = () => {
+            const selected = selects.filter(select => select.value !== "")
+                .map(select => [select.name, JSON.parse(select.value)]);
+            for (const entry of groups) {
+                const visible = entry.members.filter(({member, values}) => {
+                    const match = selected.every(([field, value]) => values[field].includes(value));
+                    member.hidden = !match;
+                    return match;
+                });
+                entry.hits = visible.length;
+                entry.group.hidden = !entry.hits;
+                entry.count.textContent = String(entry.hits);
+                if (entry.hits) {
+                    const link = visible[0].link;
+                    entry.representative.textContent = link.textContent;
+                    entry.representative.setAttribute("href", link.getAttribute("href"));
+                }
+            }
+            groups.sort((left, right) => right.hits - left.hits ||
+                Number(left.group.dataset.order) - Number(right.group.dataset.order));
+            for (const {group} of groups) container.append(group);
+            empty.hidden = groups.some(entry => entry.hits);
+        };
+        controls.addEventListener("change", update);
+        document.querySelectorAll(".clear-filters").forEach(button => {
+            button.addEventListener("click", () => {
+                selects.forEach(select => { select.selectedIndex = 0; });
+                update();
+                selects[0].focus();
+            });
+        });
+        update();
+        controls.hidden = false;
+    }
+    document.querySelectorAll(".copy-command").forEach(button => {
+        button.addEventListener("click", async () => {
+            const code = button.parentElement.querySelector("code");
+            try {
+                await navigator.clipboard.writeText(code.textContent);
+                button.textContent = "Copied";
+            } catch {
+                const range = document.createRange();
+                range.selectNodeContents(code);
+                const selection = window.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
+            }
+        });
+        button.hidden = false;
+    });
+})();
 """.strip()
 
 
@@ -51,12 +143,109 @@ def _badge(status: str) -> str:
     return f'<span class="badge {cls}">{safe}</span>'
 
 
+def _filter_select(field: str, label: str, options: list[tuple[str, str]]) -> str:
+    items = ['<option value="">All</option>']
+    items.extend(
+        f'<option value="{_esc(json.dumps(value))}">{_esc(text)}</option>'
+        for value, text in options
+    )
+    return f'<label>{label}<select name="{field}">{"".join(items)}</select></label>'
+
+
+def _job_link(row: int, job: dict[str, object], *, css: str = "") -> str:
+    cls = f' class="{css}"' if css else ""
+    return f'<a href="#job-{row}"{cls}>{_esc(job.get("job_id") or f"Job {row}")}</a>'
+
+
+def _render_groups(groups: list[FailureGroup]) -> list[str]:
+    parts = ["<h2>Failure Signatures</h2>"]
+    if not groups:
+        return [*parts, "<p>No failed jobs.</p>"]
+
+    filters = {
+        row: job_filter_values(job)
+        for group in groups
+        for row, job in group.members
+    }
+    cases = sorted({values["case"][0] for values in filters.values()})
+    seeds = sorted({seed for values in filters.values() for seed in values["seed"]}, key=int)
+    bugs = sorted({
+        value.removeprefix("ref:")
+        for values in filters.values()
+        for value in values["known"]
+        if value.startswith("ref:")
+    })
+    parts.extend([
+        '<div id="job-filters" class="filters" hidden>',
+        _filter_select("case", "Case", [(case, case or "(unrecorded)") for case in cases]),
+        _filter_select("seed", "Seed", [(seed, seed) for seed in seeds]),
+        _filter_select("environment", "Environment errors", [
+            ("only", "Only environment errors"), ("exclude", "Exclude environment errors"),
+        ]),
+        _filter_select("known", "Known bugs", [
+            ("has", "Has known bugs"), ("none", "No known bugs"),
+            *((f"ref:{bug}", bug) for bug in bugs),
+        ]),
+        '<button type="button" class="clear-filters">Clear filters</button></div>',
+        '<p id="empty-filter" hidden>No matching failures. '
+        '<button type="button" class="clear-filters">Clear filters</button></p>',
+        '<div id="failure-groups">',
+    ])
+    order = {key: rank for rank, key in enumerate(sorted(group.key for group in groups))}
+    for group in groups:
+        kind, label, *rest = group.key
+        row, representative = group.members[0]
+        note = ""
+        if kind == "signature":
+            texts = sorted({signature_text(job) for _, job in group.members})
+            text = next((text for text in texts if text), "(no signature text)")
+            title = f"<code>{_esc(label)}</code> &middot; {_esc(text)}"
+            if len(texts) > 1:
+                note = '<p class="group-note">Signature text differs across members.</p>'
+        else:
+            title = f"No signature &middot; {_esc(label)} / {_esc(rest[0])}"
+        representative_link = _job_link(row, representative, css="representative")
+        parts.extend([
+            f'<details class="failure-group" data-order="{order[group.key]}">',
+            f'<summary>{title} &middot; <span class="matched">{len(group.members)}</span>'
+            f'/{group.total} &middot; {representative_link}</summary>',
+            f"{note}<ul>",
+        ])
+        for row, job in group.members:
+            parts.append(
+                f'<li data-filters="{_esc(json.dumps(filters[row]))}">'
+                f'{_job_link(row, job)} &middot; {_esc(job.get("case"))} / '
+                f'{_esc(job.get("seed"))} {_badge(str(job.get("status") or ""))}</li>'
+            )
+        parts.append("</ul></details>")
+    return [*parts, "</div>"]
+
+
+def _plan_details(job: Job, context: HtmlContext) -> str:
+    fields = {
+        "Seed": job.seed,
+        "UVM test": job.uvm_test,
+        "Params": job.params,
+        "Options": job.opts,
+        "Timeout (s)": job.timeout_s,
+        "Hang timeout (s)": job.hang_s,
+        "Build mode": job.build,
+        "Build key": context.plan.builds.get(job.build),
+    }
+    text = "\n".join(
+        f"{label}: {json.dumps(value, ensure_ascii=False) if value is not None else 'unrecorded'}"
+        for label, value in fields.items()
+    )
+    return f"<div><strong>Recorded plan</strong><pre>{_esc(text)}</pre></div>"
+
+
 def render_html(
     payload: dict[str, object],
     *,
     project: str = "solouvm",
     compare: dict[str, object] | None = None,
     include_gate: bool = False,
+    context: HtmlContext | None = None,
 ) -> str:
     """Render a zero-external-dependency static HTML report from ``results.json`` payload."""
     validate_results_payload(payload)
@@ -75,7 +264,7 @@ def render_html(
     by_category = summary_dict.get("by_category")
     by_category_dict = by_category if isinstance(by_category, dict) else {}
     jobs = [j for j in (payload.get("jobs") or []) if isinstance(j, dict)]
-    signatures = [s for s in (payload.get("signatures") or []) if isinstance(s, dict)]
+    planned = planned_jobs(run_id, context)
 
     parts: list[str] = [
         "<!DOCTYPE html>",
@@ -133,24 +322,7 @@ def render_html(
             parts.append(f"<tr><td>{_esc(label)} ({len(items)})</td><td>{desc}</td></tr>")
         parts.append("</tbody></table>")
 
-    if signatures:
-        parts.append("<h2>Failure Signatures</h2>")
-        parts.append(
-            "<table><thead><tr><th>ID</th><th>Count</th><th>Cases</th>"
-            "<th>Example</th><th>Text</th></tr></thead><tbody>"
-        )
-        for sig in signatures:
-            cases_str = ", ".join(str(c) for c in (sig.get("cases") or []))
-            parts.append(
-                "<tr>"
-                f"<td><code>{_esc(sig.get('id'))}</code></td>"
-                f"<td>{int(sig.get('count', 0) or 0)}</td>"
-                f"<td>{_esc(cases_str)}</td>"
-                f"<td><code>{_esc(sig.get('example'))}</code></td>"
-                f"<td><code>{_esc(sig.get('text'))}</code></td>"
-                "</tr>"
-            )
-        parts.append("</tbody></table>")
+    parts.extend(_render_groups(group_failures(jobs)))
 
     waivers = payload.get("waivers")
     if isinstance(waivers, dict) and any(waivers.get(k) for k in ("used", "unused", "expired")):
@@ -179,10 +351,14 @@ def render_html(
         "<table><thead><tr><th>Job</th><th>Case</th><th>Seed</th><th>Status</th>"
         "<th>Category</th><th>Duration</th><th>Reason &amp; Details</th></tr></thead><tbody>"
     )
-    for job in jobs:
+    for row, job in enumerate(jobs, start=1):
         status = str(job.get("status", ""))
         dur = job_duration(job)
         details: list[str] = []
+        attempt, judged = selected_attempt(job)
+        if attempt is not None:
+            source = "judged" if judged else "last recorded non-wave attempt"
+            details.append(f"<div><strong>Attempt:</strong> try{attempt} ({source})</div>")
         if job.get("flaky"):
             details.append("<div><strong>Flaky:</strong> true</div>")
         first_err = job.get("first_error")
@@ -191,11 +367,12 @@ def render_html(
                 f"<div><strong>First error (line {_esc(first_err.get('line'))}):</strong> "
                 f"<code>{_esc(first_err.get('text'))}</code></div>"
             )
-        known = job.get("known")
-        if isinstance(known, list) and known:
-            details.append(
-                f"<div><strong>Known bugs:</strong> {_esc(', '.join(str(k) for k in known))}</div>"
-            )
+        signature = signature_text(job)
+        if signature:
+            details.append(f"<div><strong>Signature:</strong> {_esc(signature)}</div>")
+        known = known_bugs(job)
+        if known:
+            details.append(f"<div><strong>Known bugs:</strong> {_esc(', '.join(known))}</div>")
         weak = job.get("weak_signals")
         if isinstance(weak, list) and weak:
             details.append(
@@ -209,10 +386,18 @@ def render_html(
                 f"review={_esc(triage.get('review'))} "
                 f"stale={_esc(triage.get('stale'))}</div>"
             )
-        repro = job.get("repro")
-        if isinstance(repro, dict) and (repro.get("make") or repro.get("solouvm")):
-            cmds = "\n".join(str(repro[k]) for k in ("make", "solouvm") if repro.get(k))
-            details.append(f"<div><strong>Repro:</strong><pre>{_esc(cmds)}</pre></div>")
+        plan_job = planned.get(str(job.get("job_id") or ""))
+        if plan_job is not None and context is not None:
+            details.append(_plan_details(plan_job, context))
+        elif status not in PASS_STATUSES:
+            details.append("<div>Recorded plan details unavailable.</div>")
+        if context is None or plan_job is not None:
+            for label, command in job_commands(run_id, job, legacy=bool(payload.get("legacy"))):
+                details.append(
+                    f'<div class="command"><strong>{label}</strong> '
+                    '<button type="button" class="copy-command" hidden>Copy</button>'
+                    f'<pre><code>{_esc(command)}</code></pre></div>'
+                )
 
         detail_html = ""
         if details:
@@ -222,7 +407,7 @@ def render_html(
             )
 
         parts.append(
-            "<tr>"
+            f'<tr id="job-{row}">'
             f"<td><code>{_esc(job.get('job_id'))}</code></td>"
             f"<td>{_esc(job.get('case'))}</td>"
             f"<td>{_esc(job.get('seed'))}</td>"
@@ -233,5 +418,5 @@ def render_html(
             "</tr>"
         )
     parts.append("</tbody></table>")
-    parts.extend(["</body>", "</html>", ""])
+    parts.extend([f"<script>{_SCRIPT}</script>", "</body>", "</html>", ""])
     return "\n".join(parts)

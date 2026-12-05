@@ -8,6 +8,7 @@ from pathlib import Path
 from solouvm.errors import ConfigError
 from solouvm.output import make_json_envelope
 from solouvm.report.html import render_html
+from solouvm.report.inspect import HtmlContext
 from solouvm.report.json import (
     CATEGORY_ORDER,
     PASS_STATUSES,
@@ -67,6 +68,7 @@ def render_report(
     project: str = "solouvm",
     compare: dict[str, object] | None = None,
     include_gate: bool = False,
+    html_context: HtmlContext | None = None,
 ) -> str:
     """Render ``payload`` into one of ``text``, ``json``, ``junit``, or ``html``."""
     validate_results_payload(payload)
@@ -87,7 +89,10 @@ def render_report(
     if fmt == "junit":
         return render_junit(payload, project=project, include_gate=include_gate)
     if fmt == "html":
-        return render_html(payload, project=project, compare=compare, include_gate=include_gate)
+        return render_html(
+            payload, project=project, compare=compare, include_gate=include_gate,
+            context=html_context,
+        )
     raise ConfigError(
         f"unsupported report format {fmt!r}; expected one of {', '.join(SUPPORTED_FORMATS)}",
         code="CFG_INVALID",
@@ -102,6 +107,7 @@ def write_reports(
     project: str = "solouvm",
     compare: dict[str, object] | None = None,
     output_path: Path | None = None,
+    html_context: HtmlContext | None = None,
 ) -> list[Path]:
     """Write requested report formats atomically and return written file paths."""
     validate_results_payload(payload)
@@ -120,7 +126,10 @@ def write_reports(
     if output_path is not None:
         out_p = Path(output_path)
         if len(fmt_list) == 1 and not out_p.is_dir():
-            text = render_report(payload, fmt=fmt_list[0], project=project, compare=compare)
+            text = render_report(
+                payload, fmt=fmt_list[0], project=project, compare=compare,
+                html_context=html_context,
+            )
             atomic_write_text(out_p, text)
             return [out_p]
         if out_p.exists() and not out_p.is_dir():
@@ -135,7 +144,9 @@ def write_reports(
 
     for fmt in fmt_list:
         dest = target_dir / DEFAULT_FILENAMES[fmt]
-        text = render_report(payload, fmt=fmt, project=project, compare=compare)
+        text = render_report(
+            payload, fmt=fmt, project=project, compare=compare, html_context=html_context,
+        )
         atomic_write_text(dest, text)
         written.append(dest)
     return written

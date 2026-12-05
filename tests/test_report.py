@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
+from html import unescape
 from pathlib import Path
 from threading import Barrier
 
@@ -19,6 +22,7 @@ from solouvm.judge import write_results
 from solouvm.model import Result
 from solouvm.report import (
     CATEGORY_ORDER,
+    PASS_STATUSES,
     STATUS_ORDER,
     compare_results,
     gates,
@@ -29,6 +33,7 @@ from solouvm.report import (
     results_to_payload,
     write_reports,
 )
+from solouvm.report.inspect import JobFilters, group_failures, known_bugs, matches_job
 from solouvm.report.junit import render_junit
 
 T0 = datetime(2026, 11, 18, 11, 2, 10, tzinfo=timezone.utc)
@@ -506,6 +511,156 @@ def test_compare_text_and_self_contained_html_and_read_validation(tmp_path: Path
 
     with pytest.raises(ConfigError):
         render_report(cur_payload, fmt="pdf")
+
+
+@pytest.fixture
+def failure_jobs() -> list[dict[str, object]]:
+    jobs = []
+    for count, signature, category, status in (
+        (40, "a", "design", "fail"),
+        (25, "b", "design", "fail"),
+        (15, None, "design", "fail"),
+        (12, None, None, "error"),
+        (8, None, "execution", "timeout"),
+    ):
+        for index in range(count):
+            pos = len(jobs)
+            case = "beta" if signature == "a" and index % 2 else "alpha"
+            job = {
+                "job_id": f"{case}__{pos}", "case": case, "seed": pos + 10,
+                "status": status, "category": category,
+            }
+            if signature is not None:
+                job["signature"] = {"id": signature, "text": f"{signature} failure"}
+            if signature == "a" and index % 4 in (2, 3):
+                job["known"] = ["bugs#1", "bugs#1", "other#2"]
+            jobs.append(job)
+    jobs[2].update(
+        seed="0012", attempts=[{"try": 2}], first_error={"line": 9, "text": "fallback"},
+    )
+    jobs[3].update(
+        attempts=[{"try": 1}], chosen_try=1, first_error={"line": 17, "text": "judged"},
+        signature={"id": "a", "text": "another a failure"},
+    )
+    jobs[4].update(attempts=[{"try": 1}])
+    jobs.extend(
+        {**jobs[0], "job_id": status, "status": status, "judged_status": "fail"}
+        for status in ("pass", "skip", "xfail")
+    )
+    return jobs
+
+
+def test_html_failure_groups_count_order_and_shared_static_links(failure_jobs: list[dict]) -> None:
+    groups = group_failures(failure_jobs)
+    assert [(group.key, group.total) for group in groups] == [
+        (("signature", "a"), 40),
+        (("signature", "b"), 25),
+        (("unsigned", "design", "fail"), 15),
+        (("unsigned", "environment", "error"), 12),
+        (("unsigned", "execution", "timeout"), 8),
+    ]
+    assert sum(len(group.members) for group in groups) == sum(
+        job["status"] not in PASS_STATUSES for job in failure_jobs
+    ) == 100
+    assert [row for row, _ in groups[0].members[:3]] == [4, 3, 5]
+    assert known_bugs(failure_jobs[2]) == ("bugs#1", "other#2")
+
+    rendered = render_html({
+        "schema": 1, "run_id": "current", "summary": {}, "jobs": failure_jobs,
+        "signatures": [{"id": "stale", "count": 999}],
+    })
+    assert rendered.count('<details class="failure-group"') == 5
+    assert '>40</span>/40 &middot; <a href="#job-4" class="representative">' in rendered
+    assert "Signature text differs across members." in rendered
+    assert "another a failure" in rendered and "stale" not in rendered
+    assert rendered.count(">bugs#1</option>") == 1
+    assert "bugs#1, bugs#1" not in rendered
+    assert len(re.findall(r'<li data-filters="[^"]+"><a href="#job-(\d+)"', rendered)) == 100
+    anchors = set(re.findall(r'<tr id="(job-\d+)">', rendered))
+    assert len(anchors) == 103
+    assert set(re.findall(r'href="#(job-\d+)"', rendered)) == {
+        f"job-{row}" for row in range(1, 101)
+    } <= anchors
+    assert '<h2>CI Gate</h2>' not in rendered and '<script src=' not in rendered
+    assert 'id="job-filters" class="filters" hidden' in rendered
+    assert 'id="empty-filter" hidden>No matching failures.' in rendered
+    assert "<summary>Details</summary>" in rendered
+
+
+def test_html_failure_filter_intersection_and_representative(failure_jobs: list[dict]) -> None:
+    filtered = group_failures(failure_jobs, JobFilters(case="alpha"))
+    assert [(group.key, len(group.members), group.total) for group in filtered[:2]] == [
+        (("signature", "b"), 25, 25), (("signature", "a"), 20, 40),
+    ]
+    assert filtered[1].members[0][0] == 3
+    assert [group.key for group in group_failures(
+        failure_jobs, JobFilters(case="beta", environment="exclude", known="has"),
+    )] == [("signature", "a")]
+    environment = group_failures(failure_jobs, JobFilters(environment="only", known="none"))
+    assert [(group.key, len(group.members)) for group in environment] == [
+        (("unsigned", "environment", "error"), 12),
+    ]
+    assert group_failures(failure_jobs, JobFilters(environment="only", known="has")) == []
+    filters = JobFilters(case="alpha", seed=" +00012 ", environment="exclude", known="ref:bugs#1")
+    assert matches_job(failure_jobs[2], filters)
+    assert not matches_job(failure_jobs[3], filters)
+    assert [group.members for group in group_failures(failure_jobs, filters)] == [
+        [(3, failure_jobs[2])],
+    ]
+    for seed in ("12x", "0xc", "12.0", "", True):
+        assert not matches_job(failure_jobs[2], JobFilters(seed=seed))
+    assert not matches_job(failure_jobs[2], JobFilters(case="Alpha"))
+    assert not matches_job(failure_jobs[2], JobFilters(known="ref:bugs#"))
+
+
+def test_html_offline_encodes_filter_data_and_copy_commands() -> None:
+    label = 'case<&"\r\n</script><img src=x onerror=alert(1)>'
+    job_id = "-job '$();<&\""
+    run_id = "run ' &"
+    job = {
+        "case": label, "job_id": job_id, "seed": "+007", "status": "fail",
+        "known": [label, label], "chosen_try": 1,
+        "attempts": [
+            {"try": 1, "log": "../../../private.log"},
+            {"try": 3, "wave": True, "log": "/private.log"},
+        ],
+        "repro": {"solouvm": "solouvm log; echo BAD", "make": "make BAD"},
+    }
+    payload = {
+        "schema": 1, "run_id": run_id, "summary": {},
+        "jobs": [
+            job, {**job, "job_id": "../foreign"}, {**job, "job_id": r"foreign\job"},
+            {
+                **job, "job_id": "bad-attempt", "chosen_try": None,
+                "attempts": [{"try": "../foreign"}],
+            },
+        ],
+    }
+    rendered = render_html(payload)
+    attrs = re.findall(r'data-filters="([^"]+)"', rendered)
+    assert len(attrs) == 4
+    assert json.loads(unescape(attrs[0])) == {
+        "case": [label], "seed": ["7"], "environment": ["exclude"],
+        "known": ["has", f"ref:{label}"],
+    }
+    options = [
+        json.loads(unescape(value))
+        for value in re.findall(r'<option value="([^"]+)">', rendered)
+    ]
+    assert label in options and f"ref:{label}" in options
+    assert label not in rendered and "<img" not in rendered
+    assert all(text not in rendered for text in ("private.log", "echo BAD", "make BAD"))
+    commands = [
+        shlex.split(unescape(text))
+        for text in re.findall(r'<pre><code>(solouvm [^<]+)</code></pre>', rendered)
+    ]
+    assert commands == [
+        ["solouvm", "log", f"--run={run_id}", "--try", "1", "--", job_id],
+        ["solouvm", "wave", f"--run={run_id}", "--try", "3", "--signals", "SIGNAL", "--", job_id],
+        ["solouvm", "rerun", f"--run={run_id}", "--failed", "--wave"],
+        ["solouvm", "rerun", f"--run={run_id}", "--failed", "--wave"],
+    ]
+    assert "solouvm log " not in render_html({**payload, "run_id": "../outside"})
 
 
 def test_job_duration_missing_attempts_and_results_validation(tmp_path: Path) -> None:
