@@ -84,6 +84,13 @@ from solouvm.report.inspect import HtmlContext
 from solouvm.report.json import atomic_write_text, compare_results, read_results_json, render_json
 from solouvm.report.text import render_text
 from solouvm.roles import check_role
+from solouvm.testplan import (
+    load_testplan,
+    plan_testplan_data,
+    render_plan_testplan,
+    render_report_testplan,
+    report_testplan_data,
+)
 from solouvm.triage import (
     plan_tasks,
     render_packet,
@@ -561,10 +568,15 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     )
     for w in warns:
         ui.warning(w)
+    testplan = load_testplan(config.root)
+    testplan_data = None
+    if testplan is not None:
+        testplan.check_cases(cases)
+        testplan_data = plan_testplan_data(testplan, plan.jobs)
     cmap = {c.name: c for c in cases}
     shown, trunc = output.truncate_items(plan.jobs, _limit(args), more="solouvm plan --limit 0")
     if ui.is_json_mode():
-        data = {
+        data: dict[str, object] = {
             "total_jobs": len(plan.jobs),
             "total_cases": len({j.case for j in plan.jobs}),
             "jobs": [
@@ -580,6 +592,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
                 for j in shown
             ],
         }
+        if testplan_data is not None:
+            data["testplan"] = testplan_data
         output.emit_json("plan", data, truncated=trunc, next_=["solouvm gen", "solouvm regress"])
         return 0
     rows = [
@@ -600,6 +614,9 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     ui.summary(
         f"{_plural(len(plan.jobs), 'job')} from {_plural(len({j.case for j in plan.jobs}), 'case')}"
     )
+    if testplan_data is not None:
+        ui.raw("")
+        ui.raw(render_plan_testplan(testplan_data))
     return 0
 
 
@@ -1308,6 +1325,11 @@ def _cmd_report(args: argparse.Namespace) -> int:
         if compare_payload is not None
         else None
     )
+    testplan = load_testplan(config.root)
+    testplan_data = None
+    if testplan is not None:
+        testplan.check_cases(collect_cases(config))
+        testplan_data = report_testplan_data(testplan, payload)
     formats = args.formats or ["text"]
     html_context = HtmlContext(actual_run, args.historical_plan) if "html" in formats else None
     if args.output_path:
@@ -1320,6 +1342,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
             compare=compare_data,
             output_path=None if out_p.is_dir() else out_p,
             html_context=html_context,
+            testplan=testplan_data,
         )
         if ui.is_json_mode():
             output.emit_json(
@@ -1330,7 +1353,11 @@ def _cmd_report(args: argparse.Namespace) -> int:
             ui.summary(f"wrote {report_word} for {actual_run} to {out_p}")
         return 0
     if ui.is_json_mode():
-        json_data = {**payload, "compare": compare_data} if compare_data is not None else payload
+        json_data = dict(payload)
+        if testplan_data is not None:
+            json_data["testplan"] = testplan_data
+        if compare_data is not None:
+            json_data["compare"] = compare_data
         output.emit_json("report", json_data)
         return 0
     for fmt in formats:
@@ -1338,12 +1365,15 @@ def _cmd_report(args: argparse.Namespace) -> int:
             ui.print_run_summary(
                 payload,
                 compare=compare_data,
-                fallback_text=render_text(payload, compare=compare_data),
+                fallback_text=render_text(payload, compare=compare_data, testplan=testplan_data),
             )
+            if testplan_data is not None:
+                ui.raw("")
+                ui.raw(render_report_testplan(testplan_data))
         else:
             print(render_report(
                 payload, fmt=fmt, project=config.project, compare=compare_data,
-                html_context=html_context,
+                html_context=html_context, testplan=testplan_data,
             ))
     return 0
 

@@ -201,6 +201,19 @@ smoke__1     smoke  -          1  default  -            ready
 [info]  2 jobs from 2 cases
 ```
 
+存在项目根 `testplan.py`（见 [config.md](config.md) §5.6）时，job 表后追加功能点对照：
+
+```text
+Testplan:
+FEATURE      STAGE  CASES       JOBS  STATUS
+fifo_basic   V1     smoke,burst    4  covered
+fifo_reset   V1     -              0  gap
+
+[info] 2 features, 1 gaps
+```
+
+`STATUS` 为 `covered`（testpoint 已声明用例）或 `gap`（`tests=[]`）；`JOBS` 是本轮 plan 选中的、属于该功能点的 job 数。`--json` 的 `data` 增加 `testplan` 对象：`features[]`（`name`、`stage`、`desc`、`cases`、`jobs`、`status`）与 `summary`（`features`、`gaps`）。没有 `testplan.py` 时输出不变。
+
 ### `solouvm doctor`（M2）
 
 检查环境并逐项给出结论与修复建议（Z-02）：
@@ -416,6 +429,17 @@ solouvm wave burst__4417 --signals tb_top.dut.araddr,tb_top.dut.arvalid --from 1
 | `--gate NAME` | 评估 `CFG["gates"][NAME]` 定义的 CI 门禁；门禁状态为 `fail` 时退出码 1，`pass`/`warn` 时退出码 0 |
 | `--baseline RUN_ID` | 为 `--gate` 指定基线 run ID（优先级高于环境变量 `SOLOUVM_BASELINE_RUN` 与 `gates.<name>.baseline`；自动 `clean` 仅保留配置中固定的基线） |
 | `-o PATH` | 输出位置 |
+
+存在 `testplan.py` 且该 run 有结果时，text 报告末尾追加功能点通过率：
+
+```text
+Testplan:
+FEATURE      CASES       JOBS  PASSED  PASS_RATE
+fifo_basic   smoke,burst    4       3      75.0%
+fifo_reset   -              0       0           -
+```
+
+`PASS_RATE` 是该功能点下通过的 job 数 / 该功能点下的 job 数，`pass` / `xfail` / `skip` 视为通过。`tests=[]` 的缺口功能点、以及本轮没有跑到任何 job 的功能点显示 `-`。`--json` 的 `data` 增加同样的 `testplan` 对象（`summary` 另含 `jobs`、`passed`、整体 `pass_rate`）；`--format json` 和 `-o` 写出的报告同样携带它。没有 `testplan.py` 时输出不变。
 
 ### `solouvm history`（M2）
 

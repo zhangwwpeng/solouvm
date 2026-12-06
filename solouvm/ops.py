@@ -36,6 +36,7 @@ from solouvm.gen.placeholders import BUILD_FIELDS, RUN_FIELDS, validate_options
 from solouvm.gen.shell import sh_quote
 from solouvm.model import validate_records
 from solouvm.providers import LocalTransport, SshTransport
+from solouvm.testplan import load_testplan
 from solouvm.ui import _tag_prefix, wrap_prefixed
 from solouvm.uvmgen.pkgfiles import find_svh_inconsistencies
 
@@ -374,9 +375,67 @@ def validate_project(
     return _validate_project_cases(config, issues)
 
 
+def _validate_testplan(
+    config: Config,
+    sources: Sequence[CaseSource],
+    issues: list[ValidationIssue],
+) -> None:
+    """Report dangling testplan references (K-10); a missing testplan.py is fine."""
+    root = Path(config.root)
+    try:
+        testplan = load_testplan(root)
+    except SolouvmError as exc:
+        issues.append(
+            ValidationIssue(
+                file=_rel_display(root, exc.file),
+                line=exc.line,
+                severity="error",
+                message=exc.message,
+                code=exc.code,
+                hint=exc.hint,
+            )
+        )
+        return
+    if testplan is None or not sources:
+        return
+    by_name = {cs.case.name: cs for cs in sources}
+    for point, test in testplan.unknown_tests(by_name):
+        matches = get_close_matches(test, list(by_name), n=1)
+        issues.append(
+            ValidationIssue(
+                file=_rel_display(root, testplan.path),
+                line=point.line,
+                severity="error",
+                message=f"testpoint {point.name!r} references unknown case {test!r}",
+                code="CFG_INVALID",
+                hint=f"did you mean {matches[0]!r}?" if matches else None,
+            )
+        )
+    for case, feature in testplan.undeclared_features(
+        source.case for source in sources
+    ):
+        cs = by_name[case.name]
+        matches = get_close_matches(feature, list(testplan.names), n=1)
+        issues.append(
+            ValidationIssue(
+                file=_rel_display(root, cs.file),
+                line=cs.line,
+                severity="error",
+                message=(
+                    f"case {case.name!r} declares feature {feature!r} "
+                    "that is not declared in testplan.py"
+                ),
+                code="CFG_INVALID",
+                hint=f"did you mean {matches[0]!r}?" if matches else None,
+            )
+        )
+
+
 def _validate_project_cases(config: Config, issues: list[ValidationIssue]) -> ValidationReport:
     root = Path(config.root)
-    for cs in _collect_cases_resilient(config, issues):
+    sources = _collect_cases_resilient(config, issues)
+    _validate_testplan(config, sources, issues)
+    for cs in sources:
         rel = _rel_display(root, cs.file)
         case = cs.case
         try:
@@ -751,6 +810,7 @@ SCHEMAS: dict[str, dict[str, object]] = {
             "intent": {"type": "string"},
             "method": {"type": "string"},
             "spec_refs": {"type": "array", "items": {"type": "string"}},
+            "features": {"type": "array", "items": {"type": "string"}},
             "expect": {"type": "array", "items": {"type": "object"}},
             "doc": {"type": "string"},
             "notes": {"type": "array"},

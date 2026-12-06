@@ -683,6 +683,7 @@ CASES = [
 | `doc` | str | `""` | 说明文档，markdown；首尾空白与公共缩进会被去掉 | M-01 |
 | `notes` | list | `[]` | 记录；约定写在最后一个参数 | M-02 |
 | `alias` | str \| None | `None` | 用于显示和 `--case` 选择的短别名，例如 `tb_000`。字符规则与 `name` 相同，且不得与任何 case 名或其它别名重复 | |
+| `features` | list[str] \| tuple[str, ...] | `()` | 该 case 覆盖的功能点，名字须在 `testplan.py` 中声明；重复项去重 | K-10 |
 
 job ID、产物目录和历史记录使用 `name`。Suite 展开时保留 case 的别名。
 
@@ -786,6 +787,33 @@ Expect(uvm_info_min=1, id="AXI_SCB")                        # 消息 ID 为 AXI_
 | `reason` | 可选，失败时显示的说明 |
 
 写 `expect` 的目的是拦截虚假 pass：scoreboard 一笔没比、sequence 没启动、objection 提前撤销、checker 被关闭。每个 `ready` 及以上的 case 至少应有一条 `scoreboard` 类的 expect；环境里有多个 scoreboard 时，每个都写一条，避免一个比了 0 笔却被另一个的打印掩盖。
+
+### 5.6 `testplan.py`
+
+项目根 `testplan.py` 声明功能点，`Case(features=[...])` 把 case 挂到功能点上。`solouvm plan` 显示功能点到用例的覆盖与缺口，`solouvm report` 显示功能点通过率。
+
+```python
+from solouvm import Testpoint
+
+TESTPLAN = [
+    Testpoint(name="fifo_basic", stage="V1", desc="基本收发", tests=["smoke", "burst"]),
+    Testpoint(name="fifo_reset", stage="V1", desc="复位清空", tests=[]),   # 缺口
+]
+```
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `name` | str | 必填 | 功能点名，全局唯一；只允许字母、数字、`_`、`-`、`.` |
+| `stage` | str | `""` | 功能点所处阶段，自由文本（如 `V1`、`V2`），只用于显示 |
+| `desc` | str | `""` | 说明 |
+| `tests` | list[str] | `[]` | 覆盖该功能点的 case 名；引用不存在的 case 会报 `CFG_INVALID` |
+
+规则：
+
+- `tests=[]` 是合法状态，表示该功能点还没有用例；`plan` / `report` 中标为 `gap`。
+- 同名 testpoint、引用不存在的 case、case 声明了未在 `testplan.py` 出现的 feature，均由 `solouvm validate` 报 `CFG_INVALID`；`plan` / `report` 遇到同样的悬空引用也直接报错。
+- 同一个 case 可以出现在多个 testpoint 中；同一个 case 的 `features` 只是声明，不参与 case 选择。
+- 没有 `testplan.py` 时 `features` 不校验，`plan` / `report` 输出与之前完全一致。
 
 ## 6. `tbspec.py`
 

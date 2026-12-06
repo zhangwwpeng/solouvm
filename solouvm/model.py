@@ -13,6 +13,7 @@ from solouvm.errors import ConfigError
 from solouvm.units import parse_duration, parse_sim_time_ns
 
 _CASE_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
+_FEATURE_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 _PARAM_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
 # fromisoformat 在 3.11+ 还接受 20261102 等写法，先用正则把格式钉死为 YYYY-MM-DD
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
@@ -552,6 +553,22 @@ def _validate_str_seq(owner: str, field_name: str, value: object) -> list[str]:
     return list(value)
 
 
+def _validate_features(owner: str, value: object) -> tuple[str, ...]:
+    if (
+        isinstance(value, str)
+        or not isinstance(value, (list, tuple))
+        or not all(
+            isinstance(item, str) and _FEATURE_NAME.fullmatch(item) for item in value
+        )
+    ):
+        raise _case_error(
+            f"{owner}: field 'features' must be a sequence of feature names "
+            "(letters, digits, '_', '-', '.'), got {value!r}"
+        )
+    # 同一 case 重复声明同一个功能点没有意义：按首次出现去重
+    return tuple(dict.fromkeys(value))
+
+
 def _validate_str_dict(owner: str, field_name: str, value: object) -> None:
     if not isinstance(value, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in value.items()
@@ -587,12 +604,14 @@ class Case:
     notes: list[object] = field(default_factory=list)
     groups: tuple[str, ...] = field(default=(), compare=False)
     alias: str | None = None
+    features: list[str] | tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         self._check_name()
         if self.alias is not None:
             _validate_case_name(f"case {self.name!r}", self.alias, field_name="alias")
         self.groups = tuple(_validate_str_seq(f"case {self.name!r}", "groups", self.groups))
+        self.features = _validate_features(f"case {self.name!r}", self.features)
         self._check_stage()
         self._check_expect_fail()
         self._check_durations()

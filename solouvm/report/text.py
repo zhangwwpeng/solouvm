@@ -11,6 +11,7 @@ from solouvm.report.json import (
     job_duration,
     validate_results_payload,
 )
+from solouvm.testplan import render_report_testplan
 
 __all__ = ["render_text"]
 
@@ -53,6 +54,7 @@ def render_text(
     compare: dict[str, object] | None = None,
     slow_n: int = 5,
     include_gate: bool = False,
+    testplan: dict[str, object] | None = None,
 ) -> str:
     """Render ``results.txt`` strictly from the ``results.json`` payload."""
     validate_results_payload(payload)
@@ -262,5 +264,9 @@ def render_text(
                 ]
                 tbl = ui.format_table(["JOB", "CHANGE", "REASON"], cmp_rows, max_width=96)
                 lines.extend(f"    {ln}" for ln in tbl.splitlines())
+
+    if testplan is not None:
+        lines.append("")
+        lines.append(render_report_testplan(testplan))
 
     return "\n".join(lines) + "\n"

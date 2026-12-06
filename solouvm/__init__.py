@@ -16,6 +16,7 @@ from solouvm.model import (
     Waiver,
 )
 from solouvm.runtime import current_backend, current_simulator
+from solouvm.testplan import Testpoint
 from solouvm.ui import echo, error, info, warn
 
 __version__ = "0.1.0"
@@ -30,6 +31,7 @@ __all__ = [
     "Result",
     "Stage",
     "Suite",
+    "Testpoint",
     "Todo",
     "Triage",
     "Waiver",

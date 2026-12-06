@@ -57,3 +57,22 @@ Waiver(
 
 - 仅允许豁免配置里列出的 severity，且受 `max` 次数与 `until` 截止日期约束。
 - 全局 `checks.waivers` 与当前 `Case` 匹配的豁免会统一统计入报告 `waivers`（`used` / `unused` / `expired`）。
+
+## 5. 用 `testplan.py` 挂功能点
+
+在项目根 `testplan.py` 声明功能点，再在 case 上写 `features=[...]`：
+
+```python
+# testplan.py
+from solouvm import Testpoint
+
+TESTPLAN = [
+    Testpoint(name="fifo_basic", stage="V1", desc="基本收发", tests=["smoke"]),
+    Testpoint(name="fifo_reset", stage="V1", desc="复位清空", tests=[]),   # 还没有用例
+]
+
+# case.py
+CASES = [Case(name="smoke", features=["fifo_basic"])]
+```
+
+`solouvm plan` 追加 `FEATURE | STAGE | CASES | JOBS | STATUS` 表，`solouvm report` 追加 `FEATURE | CASES | JOBS | PASSED | PASS_RATE` 表；`tests=[]` 记为缺口，通过率显示 `-`。testpoint 引用不存在的 case、或 case 引用未声明的 feature，`solouvm validate` 都会报 `CFG_INVALID`。

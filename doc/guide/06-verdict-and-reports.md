@@ -46,10 +46,12 @@ solouvm report --compare <prev_run_id> [--compare-mode status|judged] # 对比�
 solouvm report --gate <name> [--baseline <run_id>]                    # 评估 CFG["gates"] 中定义的 CI 门禁
 ```
 
+项目根有 `testplan.py` 时，text 报告末尾追加功能点通过率表（`FEATURE | CASES | JOBS | PASSED | PASS_RATE`），`--json` / `--format json` 输出同时带 `testplan` 对象；缺口功能点（`tests=[]`）与未跑到的功能点通过率显示 `-`。
+
 HTML 报告按失败签名 ID 汇总本轮未通过的 job。无签名的 job 按类别和状态分组。同一签名 ID 下出现不同文本时，分组会标记差异，各成员详情保留其签名文本。
 
 可以组合筛选 case、十进制 seed、环境错误和本轮已知 bug 引用。分组显示命中数和原始成员数，代表链接会随筛选更新。代表链接和成员链接都跳到下方 Jobs 表中的详情。关闭 JavaScript 后仍可展开分组和详情。
 
 详情保留首错、attempt 和可用的同轮计划字段。日志和波形入口提供可复制的 CLI 命令，请在对应项目中运行。查询波形前将 `SIGNAL` 换成所需信号。复跑命令以原 run ID 选择该轮失败 job。
 
-> 说明：趋势历史面板与按时间范围对比（`K-09` / `K-10`）当前属 **待定**。
+> 说明：趋势历史面板与按时间范围对比（`K-09`）当前属 **待定**；功能点通过率（`K-10`）已由 `testplan.py` 支持。
