@@ -53,6 +53,7 @@
 ## Package Compilation Libraries
 
 - Select a named package with `use("vip", lib=True)` to build it under its package name, or use `use("uvm-1.2", lib="uvm12")` to assign a valid library name. Omit `lib` to inherit the boolean `LIB` from `filelist.py` or `lib` from the `.f` package declaration. `lib=False` disables the library for that selection.
+- Libraries fit self-contained RTL/IP packages. A library compiles in its own simulator process: tb-side packages (UVM/VIP) that rely on types or macros defined in the same single compilation unit need explicit `import` in every consumer, or must join the same library, before they can be split off.
 - Use package names in `DEPENDS`. A direct library dependency creates a build prerequisite. A non-library dependency contributes its transitive include directories for compilation. Move macros shared across compile units into project or build-mode `defines`.
 - Project `filelist.py` must not reference `.solouvm/**` directly. Expose shared headers through the owning package's `INCDIRS`, or place them on a project-visible path listed in project or build-mode `incdirs`.
 - Use `solouvm build --dry-run --json` to see per-mode `lib_builds` and generated input paths. Use `solouvm status --run ID --json` to check readiness. On failure, follow the named library's `build.log`.

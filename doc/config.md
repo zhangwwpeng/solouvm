@@ -220,6 +220,8 @@ CFG = {
 
 库自身的 `DEFINES` 与 `OPTIONS` 只用于本库。将共用 `vcs` 调用的工程迁移到独立编译库时，把库和主构建都需要的宏移到项目级 `defines`，或放到各相关 `builds.<mode>.defines`。独立编译进程各自处理源码中的宏定义。
 
+库划分适合 RTL/IP 等自包含包。仿真器把每次编译调用视为独立编译单元：UVM/VIP 等 tb 侧包若依赖“同一次编译调用里定义的类型或宏”，拆成库前必须给每个使用方补显式 `import`，或把这些文件一起放进同一库；否则主构建会报类型/宏不可见。未完成迁移时，保持这些包在主构建中。
+
 对于没有也不适合放置 `filelist.py` 的目录或 Git 包（如外部共享只读源码 `${UVM_HOME}`），可在 `pkgs.<name>` 中直接声明内联清单键（均为 `list[str]`，不支持函数形式）：`files`（等价于 `FILES`）、`incdirs`（等价于 `INCDIRS`）、`defines`（等价于 `DEFINES`）、`options`（等价于 `OPTIONS`）。`path` 允许环境变量（在 A 端展开），`b_path` 仍必须是字面绝对路径。声明任一内联键时不再要求 `filelist.py`，但两者**互斥**——目录中同时存在 `filelist.py` 会报 `CFG_INVALID`；内联 `files`/`incdirs` 同样只接受包内相对路径并应用相同的 glob/`-f`/`-v` 展开与越界/重复校验。
 
 包的 `OPTIONS` 和内联 `options` 支持 `{pkg_root}`，例如 `OPTIONS = ["-CFLAGS", "-I{pkg_root}/src", "{pkg_root}/dpi/x.cc"]`。每项使用声明该项的包根，生成编译命令时以 build 目录为基准。B 端执行使用外部包的 `b_path`，能确定 B 端执行目录时生成相对路径，否则使用绝对 `b_path`。其它 `{...}`、`${pkg_root}` 和 `{{pkg_root}}` 保留原样。
