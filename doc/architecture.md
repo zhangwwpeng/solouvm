@@ -237,11 +237,13 @@ key = sha1(
 
 ### 4.3 包级编译库
 
-使用库的计划在 `lib_builds` 记录各 build mode 的库键。`run.mk` 按 `DEPENDS` 添加库目标的前置关系，选中 mode 的主目标等待全部库就绪。库键包含本单元输入、实际解析出的递归头文件、编译环境及直接依赖库键。主键包含非库输入和全部库键。`--rebuild` 换用该 mode 整个构建闭包的新键。
+使用库的计划在 `lib_builds` 按库名记录各 build mode 的库键。`use(..., lib="别名")` 指定的库名用于目录、Make 目标和后端映射，源码归属及 `DEPENDS` 使用包名。`run.mk` 将库到库的直接依赖转换为构建前置关系，选中 mode 的主目标等待全部库就绪。库到非库包的依赖只传递头文件目录，仍可沿完整包依赖图继承 `INCDIRS`。库键包含本单元输入、按继承的搜索路径实际解析出的递归头文件、编译环境及直接依赖库键。主键包含非库输入和全部库键。`--rebuild` 换用该 mode 整个构建闭包的新键。
 
 库目录是 `.solouvm/build/libs/<lib>/<mode>/<sim>/<lib_key>`。A 生成每库 `filelist.f` 与后端需要的静态映射，B 在 `.work/` 写工具产物，并在该库目录记录 `build.log`、`job.facts`、`.ok` 和 `.b-root`。执行包装入口使用库目录的守卫锁协调缓存修复，并在编译和仿真使用库时登记引用。保留轮次和活动轮次的 `lib_builds` 供历史清理追踪。
 
-第一阶段使用 fake 验证端到端流程。VCS `vlogan -work`、私有 `synopsys_sim.setup` 与 xrun `-makelib`、`-reflib` 已提供生成模板，均待实机验证。实机需核对工作目录隔离、跨库链接、UVM/Coverage/加密 VIP 参数的阶段归属、产物路径和 LSF/SSH 执行与取消。
+各编译单元分别执行，共享宏由项目或 build mode 的 `defines` 提供。项目 `filelist.py` 禁止直接引用 `.solouvm/**`。公共头文件通过所属包的 `INCDIRS` 暴露，或放在工程可见路径并使用项目或 build mode 的 `incdirs`。
+
+fake 已验证端到端流程。2026 年 12 月 6 日的 VCS X-2025.06 验证通过了无库基线和两个库的独立编译，主构建受测试平台的跨单元宏依赖阻断。本轮修复后的 VCS 回归、主构建消费库并完成仿真、并行与缓存行为，以及 xrun 的 `-makelib`、`-reflib` 均待实机验证。
 
 ## 5. 生成物
 

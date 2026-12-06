@@ -284,7 +284,11 @@ def test_local_pkg_merge_normalizes_source_aliases(tmp_path: Path) -> None:
     [
         ('[use("one"), use("one")]', "duplicate use"),
         ('[use("missing")]', "unknown pkg"),
-        ('[use("one", lib="shared")]', "expected a boolean or None"),
+        ('[use("one", lib=1)]', "expected a boolean, None, or a library name"),
+        ('[use("one", lib=[])]', "expected a boolean, None, or a library name"),
+        ('[use("one", lib="")]', "invalid or reserved library name"),
+        ('[use("one", lib="uvm-1.2")]', "invalid or reserved library name"),
+        ('[use("one", lib="iEeE")]', "invalid or reserved library name"),
     ],
 )
 def test_config_rejects_invalid_use(tmp_path: Path, selections: str, message: str) -> None:
@@ -299,16 +303,19 @@ def test_config_rejects_invalid_use(tmp_path: Path, selections: str, message: st
     ("right", "message"),
     [("", "not in the effective use list"), ('DEPENDS = ["one"]\n', "cycle: one -> two -> one")],
 )
+@pytest.mark.parametrize("library", [False, True])
 def test_dependency_errors_shared_by_files_and_validate(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     right: str,
     message: str,
+    library: bool,
 ) -> None:
     deps = '"two"' if right else '"unknown"'
     _project(
         tmp_path,
-        '"pkgs": {"one": {"path": "one"}, "two": {"path": "two"}}, "use": [use("one"), use("two")]',
+        '"pkgs": {"one": {"path": "one"}, "two": {"path": "two"}}, '
+        f'"use": [use("one", lib={library}), use("two")]',
     )
     _pkg(tmp_path, "one", metadata=f"DEPENDS = [{deps}]\n")
     _pkg(tmp_path, "two", metadata=right)
@@ -1129,6 +1136,116 @@ def test_library_compile_keys_and_visibility(tmp_path, capsys) -> None:
     )
 
 
+def test_library_inherits_plain_package_incdirs_without_build_edges(tmp_path, capsys) -> None:
+    _project(
+        tmp_path,
+        '"pkgs": {"lib_a": {"path": "lib_a"}, "plain": {"path": "plain"}, '
+        '"leaf": {"path": "leaf"}, "shared": {"path": "shared"}}, '
+        '"use": [use("lib_a", lib=True), use("plain"), use("leaf"), use("shared", lib=True)]',
+    )
+    _pkg(tmp_path, "lib_a", metadata='DEPENDS = ("plain",)\n')
+    _pkg(
+        tmp_path,
+        "plain",
+        metadata='DEPENDS = ["leaf"]\nINCDIRS = ["inc"]\nDEFINES = ["PLAIN_PRIVATE"]\n',
+        files='{"top": ["src.sv"]}',
+    )
+    _pkg(
+        tmp_path,
+        "leaf",
+        metadata='DEPENDS = ["shared"]\nINCDIRS = ["inc"]\nDEFINES = ["LEAF_PRIVATE"]\n',
+    )
+    _pkg(tmp_path, "shared", metadata='INCDIRS = ["inc"]\nDEFINES = ["SHARED_PRIVATE"]\n')
+    _write(tmp_path / "lib_a/src.sv", '`include "plain.svh"\nmodule lib_a; endmodule\n')
+    _write(tmp_path / "plain/inc/plain.svh", '`include "leaf.svh"\n')
+    _write(tmp_path / "leaf/inc/leaf.svh", '`include "shared.svh"\n')
+    _write(tmp_path / "shared/inc/shared.svh", "`define SHARED_HEADER 1\n")
+
+    first = _run(tmp_path, capsys, "build", "-j2")
+    library = _library_dir(tmp_path, first, "lib_a")
+    assert set(first["lib_builds"]["default"]) == {"shared", "lib_a"}
+    assert (library / ".ok").is_file()
+    filelist = (library / "filelist.f").read_text()
+    work = library / ".work"
+    assert [
+        (work / line.removeprefix("+incdir+")).resolve().relative_to(tmp_path.resolve()).as_posix()
+        for line in filelist.splitlines()
+        if line.startswith("+incdir+")
+    ] == ["shared/inc", "leaf/inc", "plain/inc"]
+    for package in ("plain", "leaf", "shared"):
+        assert f"{package}/src.sv" not in filelist
+        assert f"{package.upper()}_PRIVATE" not in filelist
+    run_dir = tmp_path / ".solouvm/runs" / first["run_id"]
+    makefile = (run_dir / "run.mk").read_text()
+    assert "$(L_default_lib_a)/.ok: force-lib-check" in makefile
+    assert "L_default_plain" not in makefile
+    assert "L_default_leaf" not in makefile
+    assert "consumed library" not in (library / "build.log").read_text()
+    cached = _run(tmp_path, capsys, "build")
+    assert cached["lib_builds"] == first["lib_builds"]
+
+    _write(tmp_path / "plain/inc/plain.svh", '`include "leaf.svh"\n`define PLAIN_HEADER 1\n')
+    changed_plain = _run(tmp_path, capsys, "build", "-j2")
+    assert _library_dir(tmp_path, changed_plain, "lib_a") != library
+    assert (_library_dir(tmp_path, changed_plain, "lib_a") / ".ok").is_file()
+    assert changed_plain["builds"] != first["builds"]
+
+    _write(tmp_path / "leaf/inc/leaf.svh", '`include "shared.svh"\n`define LEAF_HEADER 1\n')
+    changed_leaf = _run(tmp_path, capsys, "build", "-j2")
+    assert _library_dir(tmp_path, changed_leaf, "lib_a") != _library_dir(
+        tmp_path, changed_plain, "lib_a"
+    )
+    assert _library_dir(tmp_path, changed_leaf, "shared") == _library_dir(tmp_path, first, "shared")
+
+
+@pytest.mark.parametrize("backend", ["fake", "vcs"])
+def test_library_alias_used_in_artifacts_dependencies_and_errors(
+    tmp_path, capsys, monkeypatch, backend
+) -> None:
+    _project(
+        tmp_path,
+        '"pkgs": {"uvm-1.2": {"path": "uvm"}, "vip": {"path": "vip"}, '
+        '"tb": {"path": "tb"}}, '
+        '"use": [use("vip", lib=True), use("uvm-1.2", lib="uvm12"), use("tb")]',
+    )
+    config = tmp_path / "solouvm.conf.py"
+    config.write_text(config.read_text().replace('"fake"', f'"{backend}"'))
+    _pkg(tmp_path, "uvm", metadata='INCDIRS = ["inc"]\n')
+    _write(tmp_path / "uvm/inc/uvm_local.svh")
+    _pkg(tmp_path, "vip", metadata='DEPENDS = ["uvm-1.2"]\n')
+    _pkg(tmp_path, "tb", files='{"top": ["src.sv"]}')
+    args = ("build", "-j2") if backend == "fake" else ("gen",)
+    generated = _run(tmp_path, capsys, *args)
+    keys = generated["lib_builds"]["default"]
+    assert list(keys) == ["uvm12", "vip"]
+    run_dir = tmp_path / ".solouvm/runs" / generated["run_id"]
+    plan = read_plan(run_dir / "plan.json")
+    assert plan.lib_builds["default"] == keys
+    assert set(plan.packages) == {"uvm-1.2", "vip", "tb"}
+    aliased = tmp_path / lib_build_path("uvm12", "default", backend, keys["uvm12"])
+    vip = tmp_path / lib_build_path("vip", "default", backend, keys["vip"])
+    assert "uvm/src.sv" in (aliased / "filelist.f").read_text()
+    assert "uvm/inc" in (vip / "filelist.f").read_text()
+    assert not (tmp_path / ".solouvm/build/libs/uvm-1.2").exists()
+    makefile = (run_dir / "run.mk").read_text()
+    assert "$(L_default_vip)/.ok: $(L_default_uvm12)/.ok force-lib-check" in makefile
+    if backend == "vcs":
+        assert "-work uvm12" in makefile
+        assert "WORK > uvm12" in (aliased / "synopsys_sim.setup").read_text()
+        assert "uvm12 : " in (vip / "synopsys_sim.setup").read_text()
+        main_dir = tmp_path / build_path("default", backend, generated["builds"]["default"])
+        assert "uvm12 : " in (main_dir / "synopsys_sim.setup").read_text()
+    else:
+        assert (aliased / ".ok").is_file()
+        status = _run(tmp_path, capsys, "status", "--run", plan.run_id)
+        assert status["build_ready"] == {"default": True}
+        monkeypatch.setenv("SOLOUVM_FAKE_LIB_FAIL", "uvm12")
+        error = _run(tmp_path, capsys, "build", "--rebuild", code=2)
+        assert error["code"] == "BUILD_FAILED"
+        assert "library 'uvm12'" in error["message"]
+        assert "/libs/uvm12/" in error["file"]
+
+
 @pytest.mark.parametrize(
     ("name", "metadata", "files", "simulator", "message"),
     [
@@ -1136,7 +1253,6 @@ def test_library_compile_keys_and_visibility(tmp_path, capsys) -> None:
         ("line-name", "", '["src.sv"]', "fake", "invalid"),
         ("alpha", "", '{"top": ["src.sv"]}', "fake", "top"),
         ("alpha", "", "[]", "fake", "empty library"),
-        ("alpha", 'DEPENDS = ["testbench"]\n', '["src.sv"]', "fake", "non-library"),
         ("alpha", "", '["src.sv"]', "verilator", "no library support"),
     ],
 )
@@ -1155,6 +1271,8 @@ def test_library_config_rejects_invalid_units(
     result = _run(tmp_path, capsys, "gen", code=2)
     assert result["code"] == "CFG_INVALID"
     assert name in result["message"] and message in result["message"]
+    if name in ("work", "line-name"):
+        assert f'use({name!r}, lib="valid_library_name")' in result["hint"]
 
 
 def test_library_opt_out_and_dotf_only_library(tmp_path, capsys) -> None:
@@ -1188,6 +1306,31 @@ def test_library_legacy_and_duplicate_names(tmp_path, capsys) -> None:
     _pkg(tmp_path, "first")
     _pkg(tmp_path, "second")
     assert "duplicate library" in _run(tmp_path, capsys, "gen", code=2)["message"]
+
+
+@pytest.mark.parametrize("other", ['use("uvm12", lib=True)', 'use("uvm12", lib="UVM12")'])
+def test_library_alias_cannot_duplicate_library_names(tmp_path, capsys, other) -> None:
+    _project(
+        tmp_path,
+        '"pkgs": {"uvm-1.2": {"path": "first"}, "uvm12": {"path": "second"}}, '
+        f'"use": [use("uvm-1.2", lib="uvm12"), {other}]',
+    )
+    _pkg(tmp_path, "first")
+    _pkg(tmp_path, "second")
+    error = _run(tmp_path, capsys, "gen", code=2)
+    assert error["code"] == "CFG_INVALID"
+    assert "duplicate library name" in error["message"]
+
+
+@pytest.mark.parametrize("dotf", [False, True])
+def test_package_library_declaration_keeps_boolean_type(tmp_path, capsys, dotf) -> None:
+    declaration = '{"dotf": "src/list.f", "lib": "alias"}' if dotf else '{"path": "src"}'
+    _project(tmp_path, f'"pkgs": {{"pkg": {declaration}}}, "use": [use("pkg")]')
+    _pkg(tmp_path, "src", metadata='LIB = "alias"\n')
+    _write(tmp_path / "src/list.f", "src.sv\n")
+    error = _run(tmp_path, capsys, "gen", code=2)
+    assert error["code"] == "CFG_INVALID"
+    assert "expected a boolean" in error["message"]
 
 
 @pytest.mark.parametrize("backend", ["vcs", "xrun"])

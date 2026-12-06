@@ -214,9 +214,11 @@ CFG = {
 
 显式 `pkgs` 的生效包由 `use` 决定。仿真器条目中的 `use` 整份替换全局列表。`DEPENDS` 要求被依赖的包排在前面，当前可排入的包按 `priority`、`use` 索引排序。优先级依次取 `use(priority=...)`、包声明值、默认 100。目录包在 `filelist.py` 声明 `PRIORITY`、`DEPENDS`、`LIB`，还可声明 `INCDIRS`、`DEFINES`、`OPTIONS`。`dotf` 包在声明中使用 `priority`、`depends`、`lib`。`use(opts=...)` 为预留字段。
 
-`use("vip", lib=True)` 将选中的具名包编成独立库。省略 `lib` 或填写 `None` 时，使用包自己的 `LIB` 或 `lib` 声明，默认关闭。`use("vip", lib=False)` 为当前仿真器强制关闭此包的编译库。库名使用包名，须匹配 `[A-Za-z_][A-Za-z0-9_]*`，`work`、`std`、`ieee` 及大小写重名不可用。隐式 `project`、含 `top` 输入的包、空包和依赖非库包的库会报 `CFG_INVALID`。
+`use("vip", lib=True)` 将选中的具名包编成同名独立库。省略 `lib` 或填写 `None` 时，继承包自己的布尔 `LIB` 或 `lib` 声明，默认关闭。`use("vip", lib=False)` 为当前仿真器关闭该库。包名不符合库名规则时，可用 `use("uvm-1.2", lib="uvm12")` 指定别名。库名须匹配 `[A-Za-z_][A-Za-z0-9_]*`，`work`、`std`、`ieee` 及大小写重名不可用。`DEPENDS` 仍按包名声明，例如 `DEPENDS = ["uvm-1.2"]`。计划、构建目标、工具映射和构建日志使用库名。隐式 `project`、含 `top` 输入的包和空包启用库时会报 `CFG_INVALID`。
 
-库自身的 `DEFINES` 与 `OPTIONS` 只用于本库。若库 B 需要库 A 的头文件，在 B 的 `DEPENDS` 中声明 A，并在 A 的 `INCDIRS` 中声明头文件目录。主构建可见全部库的 `INCDIRS`。跨单元共享的宏请放到项目或 build mode 的 `defines`。
+库单元按包解析顺序读取自身及所有传递依赖的 `INCDIRS`，包括非库包及其依赖。库直接依赖另一个库时，后者须先就绪。指向非库包的依赖只为库编译提供头文件可见性，沿这条路径传递的依赖也只贡献头文件目录。主构建可见全部包的 `INCDIRS`。库键追踪本单元实际引用的递归头文件。
+
+库自身的 `DEFINES` 与 `OPTIONS` 只用于本库。将共用 `vcs` 调用的工程迁移到独立编译库时，把库和主构建都需要的宏移到项目级 `defines`，或放到各相关 `builds.<mode>.defines`。独立编译进程各自处理源码中的宏定义。
 
 对于没有也不适合放置 `filelist.py` 的目录或 Git 包（如外部共享只读源码 `${UVM_HOME}`），可在 `pkgs.<name>` 中直接声明内联清单键（均为 `list[str]`，不支持函数形式）：`files`（等价于 `FILES`）、`incdirs`（等价于 `INCDIRS`）、`defines`（等价于 `DEFINES`）、`options`（等价于 `OPTIONS`）。`path` 允许环境变量（在 A 端展开），`b_path` 仍必须是字面绝对路径。声明任一内联键时不再要求 `filelist.py`，但两者**互斥**——目录中同时存在 `filelist.py` 会报 `CFG_INVALID`；内联 `files`/`incdirs` 同样只接受包内相对路径并应用相同的 glob/`-f`/`-v` 展开与越界/重复校验。
 
@@ -224,7 +226,7 @@ CFG = {
 
 统一包构建仍需确认 B 端项目根。Build key 使用展开前的 option token。通过 option 引用文件不会自动将其加入内容跟踪，文件内容仍按已有的清单和目录规则纳入 build key。
 
-新模型的清单只接受包内相对路径。`-f` 从包根解释清单内容，`-F` 从清单所在目录解释，`-v` 可引用单文件。启用编译库的包也可通过 `-y` 引用包内库搜索目录。绝对路径、变量、`~` 和越界会报错。父包的 glob 自动排除子包文件，显式引用子包文件会报错。省略 `pkgs` 时，项目根 `filelist.py` 作为隐式 `project` 包读取并应用同一语法。使用编译库时须迁入具名包。迁移旧键见 §4.5。`doctor` 检查生效的外部包在 B 端的 `b_path`。
+新模型的清单只接受包内相对路径。`-f` 从包根解释清单内容，`-F` 从清单所在目录解释，`-v` 可引用单文件。启用编译库的包也可通过 `-y` 引用包内库搜索目录。绝对路径、变量、`~` 和越界会报错。父包的 glob 自动排除子包文件，显式引用子包文件会报错。项目 `filelist.py` 不得直接引用 `.solouvm/**`。复用公共头文件时，可在所属包声明包内 `INCDIRS`，由依赖方继承，或将公共头文件放到工程可见路径并配置项目或 `builds.<mode>.incdirs`。省略 `pkgs` 时，项目根 `filelist.py` 作为隐式 `project` 包读取并应用同一语法。使用编译库时须迁入具名包。迁移旧键见 §4.5。`doctor` 检查生效的外部包在 B 端的 `b_path`。
 
 ### 2.7 `simulators`
 

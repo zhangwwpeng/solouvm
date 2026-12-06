@@ -127,11 +127,16 @@ def package_options(
 def external_packages(files: FileList) -> list[tuple[str, str]]:
     if not isinstance(files, PkgFileList) or files.resolution is None:
         return []
-    return [
-        (source.pkg.name, str(source.pkg.b_path))
+    packages = {
+        source.pkg.name: str(source.pkg.b_path)
         for source in files.resolution.sources
         if source.pkg.external
-    ]
+    }
+    for directive in files.resolution.directives["incdirs"]:
+        if directive.path is not None and directive.path.pkg.external:
+            pkg = directive.path.pkg
+            packages.setdefault(pkg.name, str(pkg.b_path))
+    return list(packages.items())
 
 
 def check_external_packages(files: FileList, provider: Provider) -> None:

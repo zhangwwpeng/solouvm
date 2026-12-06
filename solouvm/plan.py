@@ -803,7 +803,6 @@ def read_plan(path: Path) -> Plan:
             or not libraries
             or any(not isinstance(name, str) or not valid_lib_name(name) for name in libraries)
             or len({name.casefold() for name in libraries}) != len(libraries)
-            or (packages is not None and not set(libraries).issubset(packages))
             or (library_names is not None and set(libraries) != library_names)
         ):
             raise ConfigError(

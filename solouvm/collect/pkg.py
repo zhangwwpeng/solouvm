@@ -62,7 +62,12 @@ class PkgResolution:
 
     @property
     def library_deps(self) -> dict[str, tuple[str, ...]]:
-        return {source.lib_name: source.depends for source in self.sources if source.lib_name}
+        names = {source.pkg.name: source.lib_name for source in self.sources if source.lib_name}
+        return {
+            source.lib_name: tuple(names[dep] for dep in source.depends if dep in names)
+            for source in self.sources
+            if source.lib_name is not None
+        }
 
     def visible_libraries(self, name: str | None) -> tuple[str, ...]:
         graph = self.library_deps
@@ -80,7 +85,17 @@ class PkgResolution:
     def compile_unit(self, name: str | None) -> PkgResolution:
         sources = [source for source in self.sources if source.lib_name == name]
         own = {source.pkg.name for source in sources}
-        include_pkgs = own | set(self.visible_libraries(name))
+        if name is None:
+            include_pkgs = {source.pkg.name for source in self.sources}
+        else:
+            dependencies = {source.pkg.name: source.depends for source in self.sources}
+            include_pkgs = set(own)
+            pending = list(own)
+            while pending:
+                for dep in dependencies[pending.pop()]:
+                    if dep not in include_pkgs:
+                        include_pkgs.add(dep)
+                        pending.append(dep)
         return PkgResolution(
             sources=sources,
             entries=[item for item in self.entries if item.pkg.name in own],
@@ -224,9 +239,9 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
             priority, origin = declared_priority, "pkg"
         else:
             priority, origin = DEFAULT_FILELIST_PRIORITY, "default"
-        enabled = selected.lib if selected.lib is not None else metadata.get("LIB", pkg.lib)
-        lib_name = pkg.name if enabled else None
-        if lib_name:
+        library = selected.lib if selected.lib is not None else metadata.get("LIB", pkg.lib)
+        lib_name = library if isinstance(library, str) else pkg.name if library else None
+        if lib_name is not None:
             if pkg.name == "project" and (
                 config.implicit_project
                 or not any(key == "pkgs" or key.startswith("pkgs.") for key in config.sources)
@@ -234,7 +249,11 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
                 raise _source_error(pkg, file, "LIB", "the implicit project package owns the top")
             if not valid_lib_name(lib_name):
                 raise _source_error(
-                    pkg, file, "LIB", f"invalid or reserved library name {lib_name!r}"
+                    pkg,
+                    file,
+                    "LIB",
+                    f"invalid or reserved library name {lib_name!r}",
+                    hint=f'set use({pkg.name!r}, lib="valid_library_name") to provide an alias',
                 )
             if lib_name.casefold() in library_names:
                 raise _source_error(pkg, file, "LIB", f"duplicate library name {lib_name!r}")
@@ -795,28 +814,27 @@ def resolve_pkgs(config: Config) -> PkgResolution:
     """Resolve the selected package view without fetching repos or writing build state."""
     with runtime.simulator_context(config.profile):
         resolution = _PkgCollector(config, _ordered(_load_sources(config))).collect(config)
-    graph = resolution.library_deps
     for source in resolution.sources:
         if source.lib_name is None:
             continue
-        for dep in source.depends:
-            if dep not in graph:
-                raise _source_error(
-                    source.pkg,
-                    source.file,
-                    "DEPENDS",
-                    f"library depends on non-library pkg {dep!r}",
-                )
         inputs = [
             *resolution.entries,
             *(item.path for item in resolution.directives["libs"] if item.path is not None),
         ]
         owned = [item for item in inputs if item.pkg.name == source.pkg.name]
         if any(item.group == "top" for item in owned):
-            raise _source_error(source.pkg, source.file, "LIB", "library contains top group inputs")
+            raise _source_error(
+                source.pkg,
+                source.file,
+                "LIB",
+                f"library {source.lib_name!r} contains top group inputs",
+            )
         if not owned:
             raise _source_error(
-                source.pkg, source.file, "LIB", "empty library: no source, -v or -y input"
+                source.pkg,
+                source.file,
+                "LIB",
+                f"empty library {source.lib_name!r}: no source, -v or -y input",
             )
     return resolution
 

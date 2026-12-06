@@ -20,7 +20,7 @@ _INLINE_KEYS = frozenset({"files", "incdirs", "defines", "options"})
 @dataclass(frozen=True)
 class PackageUse:
     name: str
-    lib: bool | None = None
+    lib: bool | str | None = None
     priority: int | None = None
     opts: tuple[str, ...] = ()
 
@@ -28,11 +28,11 @@ class PackageUse:
 def use(
     name: str,
     *,
-    lib: bool | None = None,
+    lib: bool | str | None = None,
     priority: int | None = None,
     opts: list[str] | None = None,
 ) -> PackageUse:
-    """Select a declared package, optionally overriding its priority."""
+    """Select a declared package, optionally setting its library or priority."""
     values = () if opts is None else tuple(opts) if isinstance(opts, (list, tuple)) else opts
     return PackageUse(name, lib, priority, values)
 
@@ -244,8 +244,10 @@ def validate_uses(raw: object, pkgs: dict[str, Pkg], field: str) -> tuple[Packag
             raise ConfigError(f"{key}: unknown pkg {name!r}")
         if name in selected:
             raise ConfigError(f"{key}: duplicate use of pkg {name!r}")
-        if item.lib is not None and type(item.lib) is not bool:
-            raise ConfigError(f"{key} ({name}).lib: expected a boolean or None")
+        if item.lib is not None and not isinstance(item.lib, (bool, str)):
+            raise ConfigError(f"{key} ({name}).lib: expected a boolean, None, or a library name")
+        if isinstance(item.lib, str) and not valid_lib_name(item.lib):
+            raise ConfigError(f"{key} ({name}).lib: invalid or reserved library name {item.lib!r}")
         if item.priority is not None and type(item.priority) is not int:
             raise ConfigError(f"{key} ({name}).priority: expected an integer")
         if not isinstance(item.opts, tuple) or not all(isinstance(opt, str) for opt in item.opts):
