@@ -196,6 +196,8 @@ def test_case_features_reject_invalid_values(features: object) -> None:
     with pytest.raises(ConfigError) as info:
         Case("smoke", features=features)  # type: ignore
     assert info.value.code == "CASE_INVALID"
+    assert repr(features) in info.value.message
+    assert "{value!r}" not in info.value.message
 
 
 def test_testpoint_defaults_and_dedupe() -> None:
@@ -735,3 +737,33 @@ def test_gate_json_includes_testplan(
     assert data["gate"]["status"] == "pass"
     features = {feature["name"]: feature for feature in data["testplan"]["features"]}
     assert features["fifo_basic"]["jobs"] == 1
+
+
+def test_gate_junit_does_not_load_the_current_testplan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj = _project(tmp_path)
+    _local(proj, {"gates": {"pr": {"baseline": "r0"}}})
+    _write_gate_run(proj, "r0", [_job("dv_lib_smoke__1", "dv_lib_smoke", "pass")])
+    _write_gate_run(proj, "r1", [_job("dv_lib_smoke__1", "dv_lib_smoke", "pass")])
+    (proj / "case.py").write_text(
+        "from solouvm import Case\n\nCASES = [Case(name=\"renamed\")]\n", encoding="utf-8"
+    )
+    assert main(
+        ["-c", str(proj), "report", "--run", "r1", "--gate", "pr", "--format", "junit"]
+    ) == 0
+    captured = capsys.readouterr()
+    assert "<testsuite" in captured.out
+    assert "testplan" not in captured.err
+
+
+def test_format_json_captures_testplan_prints(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj = _project(tmp_path, testplan=POLLUTED_TESTPLAN)
+    _write_run(proj, "r1", [_job("dv_lib_smoke__1", "dv_lib_smoke", "pass")])
+    assert main(["-c", str(proj), "report", "--run", "r1", "--format", "json"]) == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["testplan"]["features"][0]["jobs"] == 1
+    assert "loading testplan" in captured.err

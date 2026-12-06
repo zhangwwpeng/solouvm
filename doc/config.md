@@ -813,8 +813,9 @@ TESTPLAN = [
 - 功能点的覆盖来源是 `tests` 与 `Case(features=...)` 的并集：某个 case 在 `features` 里写了功能点名，即使该 testpoint 的 `tests=[]`，也算覆盖。`plan` 的 `CASES` 列显示合并去重后的 case。
 - `gap` 只在两侧都没有映射时成立：`tests=[]` 且没有任何 case 的 `features` 引用该功能点。`tests=[]` 本身是合法写法。
 - 同一个 case 可以出现在多个 testpoint 中；同一个 case 的 `features` 只是声明，不参与 case 选择。
-- 同名 testpoint、case 声明了未在 `testplan.py` 出现的 feature，由 `solouvm validate` 报 `CFG_INVALID`；`plan` / `report` 同样直接报错。
+- 同名 testpoint、case 声明了未在 `testplan.py` 出现的 feature，由 `solouvm validate` 报 `CFG_INVALID`；`plan` 遇到同样的悬空引用直接报错，`report` 按下面的快照/回退规则处理。
 - `tests` 引用不存在的 case 时，校验使用配置中各模拟器实例的 case 名并集：项目级 `testplan.py` 可以引用只在某个实例（`case.py` 里按 `current_simulator()` 分支导出）存在的 case。每个实例的 `plan` / `report` 统计仍只算本实例的 job。
+- 跨实例覆盖以 `Testpoint.tests` 为准：若某功能点只由另一实例专用 case 的 `Case(features=...)` 覆盖，当前实例的 `plan` / `report` 看不到那个 case，会显示 `CASES=-`、`gap`。需要每个实例都显示 `covered` 时，把这些 case 名写进 `Testpoint.tests`（`JOBS` 仍只计本实例）。
 - case 目录完整（包括合法的 `CASES=[]`）时悬空引用照常报告；某个 case 文件加载失败时，`validate` 保留原始加载错误，并暂缓悬空引用判断，不产生"unknown case"噪声。
 - 每次 `gen` 把当时解析出的功能点 → case 映射快照写入 run 目录的 `testplan.json`。`report` 优先读该快照，因此历史 run 的功能统计不受之后改名、删除用例或 case 文件暂时无法加载的影响；没有快照（旧 run）时回退到当前项目映射，映射不可用则省略功能统计并给出诊断，基础报告照常输出。JUnit 与 HTML 报告不带功能统计。
 - 没有 `testplan.py` 时 `features` 不校验，`plan` / `report` 输出与之前完全一致。

@@ -563,7 +563,7 @@ def _validate_features(owner: str, value: object) -> tuple[str, ...]:
     ):
         raise _case_error(
             f"{owner}: field 'features' must be a sequence of feature names "
-            "(letters, digits, '_', '-', '.'), got {value!r}"
+            f"(letters, digits, '_', '-', '.'), got {value!r}"
         )
     # 同一 case 重复声明同一个功能点没有意义：按首次出现去重
     return tuple(dict.fromkeys(value))

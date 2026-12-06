@@ -46,7 +46,7 @@ solouvm report --compare <prev_run_id> [--compare-mode status|judged] # 对比�
 solouvm report --gate <name> [--baseline <run_id>]                    # 评估 CFG["gates"] 中定义的 CI 门禁
 ```
 
-项目根有 `testplan.py` 时，text 报告末尾追加功能点通过率表（`FEATURE | CASES | JOBS | PASSED | PASS_RATE`），`--json` / `--format json` 输出同时带 `testplan` 对象；缺口功能点（`tests=[]`）与未跑到的功能点通过率显示 `-`。
+项目根有 `testplan.py` 时，text 报告末尾追加功能点通过率表（`FEATURE | CASES | JOBS | PASSED | PASS_RATE`），`--json` / `--format json` 输出同时带 `testplan` 对象；缺口功能点（`tests=[]` 且无 `Case(features=...)` 映射）与未跑到的功能点通过率显示 `-`。
 
 HTML 报告按失败签名 ID 汇总本轮未通过的 job。无签名的 job 按类别和状态分组。同一签名 ID 下出现不同文本时，分组会标记差异，各成员详情保留其签名文本。
 

@@ -1343,7 +1343,13 @@ def _cmd_gate_report(args: argparse.Namespace) -> int:
     )
     formats = dict.fromkeys([*args.gate_formats, *args.gate_targets])
     html_context = HtmlContext(args.run_id, args.historical_plan) if "html" in formats else None
-    testplan_data = _report_testplan_data(config, payload, args.run_id)
+    # JUnit/HTML never consume the feature summary; keep them free of the
+    # current testplan.py and case catalogue.
+    testplan_data = (
+        _report_testplan_data(config, payload, args.run_id)
+        if any(fmt in ("text", "json") for fmt in formats)
+        else None
+    )
     rendered = {
         fmt: render_report(
             payload, fmt=fmt, project=config.project, include_gate=True,
@@ -1375,7 +1381,10 @@ def _cmd_report(args: argparse.Namespace) -> int:
     # JUnit and HTML render stored results only; the feature summary is for
     # text/JSON output and must never gate those formats on the current project.
     testplan_data = None
-    if ui.is_json_mode() or any(fmt in ("text", "json") for fmt in formats):
+    # JSON stdout merges the summary; a JSON write receipt does not.
+    if any(fmt in ("text", "json") for fmt in formats) or (
+        ui.is_json_mode() and args.output_path is None
+    ):
         testplan_data = _report_testplan_data(config, payload, actual_run)
     html_context = HtmlContext(actual_run, args.historical_plan) if "html" in formats else None
     if args.output_path:

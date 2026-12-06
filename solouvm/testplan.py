@@ -319,14 +319,11 @@ def _load_testpoints(path: Path) -> tuple[Testpoint, ...]:
     extra_paths: list[str] = [str(path.parent)]
     for entry in reversed(extra_paths):
         sys.path.insert(0, entry)
-    captured = io.StringIO() if ui.is_json_mode() else None
-    redirect = (
-        contextlib.redirect_stdout(captured)
-        if captured is not None
-        else contextlib.nullcontext()
-    )
+    # testplan.py is project code: never let its prints corrupt a JSON (or any
+    # machine-read) report; stdout stays for the command's own output.
+    captured = io.StringIO()
     try:
-        with redirect:
+        with contextlib.redirect_stdout(captured):
             try:
                 namespace = runpy.run_path(str(path), run_name="__solouvm_testplan__")
             except ConfigError as exc:
@@ -346,8 +343,8 @@ def _load_testpoints(path: Path) -> tuple[Testpoint, ...]:
                     line=_user_line(exc, path),
                 ) from exc
     finally:
-        if captured is not None and captured.getvalue():
-            # keep stdout a single JSON envelope; route stray prints to diagnostics
+        if captured.getvalue():
+            # route stray prints to diagnostics so stdout stays a single document
             sys.stderr.write(captured.getvalue())
         for entry in extra_paths:
             with contextlib.suppress(ValueError):

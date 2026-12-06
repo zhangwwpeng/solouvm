@@ -75,4 +75,4 @@ TESTPLAN = [
 CASES = [Case(name="smoke", features=["fifo_basic"])]
 ```
 
-`solouvm plan` 追加 `FEATURE | STAGE | CASES | JOBS | STATUS` 表，`solouvm report` 追加 `FEATURE | CASES | JOBS | PASSED | PASS_RATE` 表；`tests=[]` 记为缺口，通过率显示 `-`。testpoint 引用不存在的 case、或 case 引用未声明的 feature，`solouvm validate` 都会报 `CFG_INVALID`。
+`solouvm plan` 追加 `FEATURE | STAGE | CASES | JOBS | STATUS` 表，`solouvm report` 追加 `FEATURE | CASES | JOBS | PASSED | PASS_RATE` 表；`tests=[]` 且没有任何 `Case(features=...)` 引用该功能点时记为缺口，未跑到的功能点通过率显示 `-`。testpoint 引用不存在的 case、或 case 引用未声明的 feature，`solouvm validate` 都会报 `CFG_INVALID`。
