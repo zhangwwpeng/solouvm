@@ -65,6 +65,7 @@ from solouvm.providers.sync_rsync import RsyncSync
 from solouvm.providers.transport_local import LocalTransport
 from solouvm.report.json import PASS_STATUSES, atomic_write_text, read_results_json
 from solouvm.report.text import render_text
+from solouvm.testplan import write_testplan_snapshot
 from solouvm.units import parse_duration
 
 if TYPE_CHECKING:
@@ -589,6 +590,7 @@ def gen(
         )
 
         write_plan(rpath / "plan.json", plan)
+        write_testplan_snapshot(config, rpath)
         env_data = capture_env(
             root,
             run_id=plan.run_id,

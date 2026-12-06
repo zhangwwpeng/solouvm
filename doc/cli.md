@@ -212,7 +212,9 @@ fifo_reset   V1     -              0  gap
 [info] 2 features, 1 gaps
 ```
 
-`STATUS` 为 `covered`（testpoint 已声明用例）或 `gap`（`tests=[]`）；`JOBS` 是本轮 plan 选中的、属于该功能点的 job 数。`--json` 的 `data` 增加 `testplan` 对象：`features[]`（`name`、`stage`、`desc`、`cases`、`jobs`、`status`）与 `summary`（`features`、`gaps`）。没有 `testplan.py` 时输出不变。
+`CASES` 是 `Testpoint.tests` 与该功能点下所有 `Case(features=...)` 的并集；`STATUS` 为 `covered`（并集非空）或 `gap`（两侧都没有映射）。`JOBS` 是本轮 plan 选中的、属于这些 case 的 job 数，按完整 plan 计算，不受下面 `--limit` 的展示截断影响。
+
+`--limit N` 只截断上面的 job 表；功能点表与 `[info]` 汇总始终输出全部功能点，省略信息只在 `truncated` 中说明 job 表。`--json` 的 `data` 增加 `testplan` 对象：`features[]`（`name`、`stage`、`desc`、`cases`、`jobs`、`status`）与 `summary`（`features`、`gaps`）；即使 job 表被截断，`features[].jobs` 仍按完整 plan 统计。没有 `testplan.py` 时输出不变。
 
 ### `solouvm doctor`（M2）
 
@@ -430,7 +432,7 @@ solouvm wave burst__4417 --signals tb_top.dut.araddr,tb_top.dut.arvalid --from 1
 | `--baseline RUN_ID` | 为 `--gate` 指定基线 run ID（优先级高于环境变量 `SOLOUVM_BASELINE_RUN` 与 `gates.<name>.baseline`；自动 `clean` 仅保留配置中固定的基线） |
 | `-o PATH` | 输出位置 |
 
-存在 `testplan.py` 且该 run 有结果时，text 报告末尾追加功能点通过率：
+存在 `testplan.py` 且该 run 有结果时，text 报告末尾追加功能点通过率（功能点 → case 的映射与 `plan` 相同，是 `tests` 与 `Case.features` 的并集）：
 
 ```text
 Testplan:
@@ -439,7 +441,15 @@ fifo_basic   smoke,burst    4       3      75.0%
 fifo_reset   -              0       0           -
 ```
 
-`PASS_RATE` 是该功能点下通过的 job 数 / 该功能点下的 job 数，`pass` / `xfail` / `skip` 视为通过。`tests=[]` 的缺口功能点、以及本轮没有跑到任何 job 的功能点显示 `-`。`--json` 的 `data` 增加同样的 `testplan` 对象（`summary` 另含 `jobs`、`passed`、整体 `pass_rate`）；`--format json` 和 `-o` 写出的报告同样携带它。没有 `testplan.py` 时输出不变。
+`PASS_RATE` 是该功能点下通过的 job 数 / 该功能点下的 job 数，`pass` / `xfail` / `skip` 视为通过。逐功能点的计数按映射次数累计；`summary.jobs` 和 `summary.passed` 按唯一 job 去重，一个 job 同时覆盖多个功能点只计一次。两侧都没有映射的缺口功能点、以及本轮没有跑到任何 job 的功能点显示 `-`。
+
+功能统计携带的位置分三种，结构不同：
+
+- 不带 `-o` 的 `--json`：stdout 的 `data` 增加 `testplan` 对象（`summary` 另含 `jobs`、`passed`、整体 `pass_rate`），stdout 仍只有一个 envelope。
+- `-o PATH --format json`：写出的 JSON 报告文件是一个顶层对象，含 `testplan`；stdout 是既有的写出回执 `{"run_id", "formats", "output"}`，不带 `testplan`。
+- `--format junit` / `--format html`：报告文件不含功能统计。渲染这两种格式不读取当前 `testplan.py` 与当前 case 目录，历史 run 即使用例已改名也能导出。
+
+带 `-o` 写出 text 报告时文件末尾同样追加功能点表。`--gate` 的 text/JSON 报告也携带同一份功能统计，门禁判定与退出码只由 gate 策略决定。映射来源优先是 run 目录里 `gen` 时保存的 `testplan.json` 快照；旧 run 没有快照时使用当前项目映射，映射已失效（例如用例改名）只输出一条诊断并省略功能统计，基础报告照常成功。没有 `testplan.py` 时输出不变。
 
 ### `solouvm history`（M2）
 

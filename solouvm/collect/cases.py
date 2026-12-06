@@ -14,7 +14,7 @@ from difflib import get_close_matches
 from pathlib import Path
 
 from solouvm.config.schema import Config
-from solouvm.errors import ConfigError
+from solouvm.errors import ConfigError, SolouvmError
 from solouvm.model import Case, Suite, validate_records
 
 CASE_FILE_NAME = "case.py"
@@ -25,6 +25,7 @@ __all__ = [
     "collect_cases",
     "collect_cases_with_sources",
     "find_case_line",
+    "other_simulator_case_names",
     "resolve_case_name",
 ]
 
@@ -303,6 +304,32 @@ def collect_cases_with_sources(config: Config) -> list[CaseSource]:
 def collect_cases(config: Config) -> list[Case]:
     """Return all validated :class:`Case` objects for ``config``."""
     return [cs.case for cs in collect_cases_with_sources(config)]
+
+
+def other_simulator_case_names(config: Config) -> tuple[set[str], bool]:
+    """Case names exported by the *other* simulator instances of ``config``.
+
+    The project-level ``testplan.py`` is shared by every instance, so its
+    ``tests`` may name cases that only another instance exports.  ``complete``
+    is ``False`` when any instance's case files could not be loaded; callers
+    then avoid calling names missing from the union dangling.
+    """
+    from solouvm import runtime
+
+    names: set[str] = set()
+    complete = True
+    for name in config.simulators:
+        if name == config.active_simulator:
+            continue
+        try:
+            variant = config.for_simulator(name)
+            with runtime.simulator_context(variant.profile):
+                sources = collect_cases_with_sources(variant)
+        except SolouvmError:
+            complete = False
+            continue
+        names.update(source.case.name for source in sources)
+    return names, complete
 
 
 def resolve_case_name(cases: Iterable[Case], selector: str) -> str | None:

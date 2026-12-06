@@ -1,15 +1,18 @@
 """Testplan: feature -> case mapping declared in a project-root ``testplan.py`` (K-10).
 
-A testplan lists ``Testpoint`` entries.  A testpoint without cases is a legal
-state and counts as a gap; every case may declare the features it covers via
-``Case(features=[...])``.  ``solouvm plan`` / ``solouvm report`` append feature
-tables; ``solouvm validate`` checks both directions of the mapping.
+A testplan lists ``Testpoint`` entries.  A feature is covered by the union of
+the testpoint's ``tests`` and every case that names it in ``Case(features=...)``;
+only a feature with neither is a gap.  ``solouvm plan`` / ``solouvm report``
+append feature tables; ``solouvm validate`` checks both directions of the
+mapping.  Every run stores the resolved mapping in ``testplan.json``.
 """
 
 from __future__ import annotations
 
 import ast
 import contextlib
+import io
+import json
 import re
 import runpy
 import sys
@@ -19,25 +22,34 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import get_close_matches
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from solouvm import ui
 from solouvm.errors import ConfigError
 from solouvm.model import Case
-from solouvm.ui import format_table
+
+if TYPE_CHECKING:
+    from solouvm.config.schema import Config
 
 TESTPLAN_FILE_NAME = "testplan.py"
+SNAPSHOT_FILE_NAME = "testplan.json"
 
 _NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
 __all__ = [
+    "SNAPSHOT_FILE_NAME",
     "TESTPLAN_FILE_NAME",
     "Testplan",
     "Testpoint",
     "load_testplan",
+    "load_testplan_snapshot",
     "plan_testplan_data",
+    "point_cases",
     "render_plan_testplan",
     "render_report_testplan",
     "report_testplan_data",
     "testplan_path",
+    "write_testplan_snapshot",
 ]
 
 
@@ -155,13 +167,28 @@ class Testplan:
             if feature not in declared
         ]
 
-    def check_cases(self, cases: Iterable[Case]) -> None:
-        """Raise ``CFG_INVALID`` when tests or features reference unknown names."""
+    def check_cases(
+        self,
+        cases: Iterable[Case],
+        *,
+        known_cases: Iterable[str] | None = None,
+    ) -> None:
+        """Raise ``CFG_INVALID`` when tests or features reference unknown names.
+
+        ``known_cases`` widens the case-name universe for the ``tests`` check
+        (``validate`` and ``plan`` pass the union over every simulator instance);
+        the feature check always uses ``cases`` for this command.
+        """
         materialized = list(cases)
-        unknown = self.unknown_tests(case.name for case in materialized)
+        known = (
+            [case.name for case in materialized]
+            if known_cases is None
+            else list(known_cases)
+        )
+        unknown = self.unknown_tests(known)
         if unknown:
             point, test = unknown[0]
-            hint = _did_you_mean(test, [case.name for case in materialized])
+            hint = _did_you_mean(test, known)
             raise ConfigError(
                 f"testpoint {point.name!r} references unknown case {test!r}",
                 code="CFG_INVALID",
@@ -182,6 +209,15 @@ class Testplan:
             )
 
 
+def point_cases(point: Testpoint, cases: Iterable[Case] = ()) -> tuple[str, ...]:
+    """Return the cases covering ``point``: declared ``tests`` plus ``Case.features``."""
+    names = list(point.tests)
+    for case in cases:
+        if point.name in case.features and case.name not in names:
+            names.append(case.name)
+    return tuple(names)
+
+
 def _did_you_mean(value: str, choices: Sequence[str]) -> str | None:
     matches = get_close_matches(value, list(choices), n=1)
     return f"did you mean {matches[0]!r}?" if matches else None
@@ -191,40 +227,66 @@ def testplan_path(root: str | Path) -> Path:
     return Path(root) / TESTPLAN_FILE_NAME
 
 
+def _is_testpoint_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    return (isinstance(func, ast.Name) and func.id == "Testpoint") or (
+        isinstance(func, ast.Attribute) and func.attr == "Testpoint"
+    )
+
+
+def _call_name(call: ast.Call) -> str | None:
+    for kw in call.keywords:
+        if (
+            kw.arg == "name"
+            and isinstance(kw.value, ast.Constant)
+            and isinstance(kw.value.value, str)
+        ):
+            return kw.value.value
+    if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+        return call.args[0].value
+    return None
+
+
 def _testpoint_lines(source: str) -> dict[str, list[int]]:
+    """Locate the ``Testpoint(...)`` calls that build the exported ``TESTPLAN``.
+
+    Only elements of the last top-level ``TESTPLAN`` assignment are followed, and
+    simple variable references are resolved through earlier module assignments.
+    Objects that cannot be tied to an exported element keep no line number.
+    """
     lines: dict[str, list[int]] = {}
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return lines
-    calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and (
-            (isinstance(node.func, ast.Name) and node.func.id == "Testpoint")
-            or (isinstance(node.func, ast.Attribute) and node.func.attr == "Testpoint")
-        )
-    ]
-    calls.sort(key=lambda node: (node.lineno, node.col_offset))
-    for call in calls:
-        name: str | None = None
-        for kw in call.keywords:
-            if (
-                kw.arg == "name"
-                and isinstance(kw.value, ast.Constant)
-                and isinstance(kw.value.value, str)
-            ):
-                name = kw.value.value
-        if (
-            name is None
-            and call.args
-            and isinstance(call.args[0], ast.Constant)
-            and isinstance(call.args[0].value, str)
-        ):
-            name = call.args[0].value
+    assignments: dict[str, ast.AST] = {}
+    exported: ast.AST | None = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments[target.id] = node.value
+                    if target.id == "TESTPLAN":
+                        exported = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            assignments[node.target.id] = node.value
+            if node.target.id == "TESTPLAN":
+                exported = node.value
+    if not isinstance(exported, (ast.List, ast.Tuple)):
+        return lines
+    for element in exported.elts:
+        expr: ast.AST | None = element
+        seen: set[int] = set()
+        while isinstance(expr, ast.Name) and id(expr) not in seen:
+            seen.add(id(expr))
+            expr = assignments.get(expr.id)
+        if not _is_testpoint_call(expr):
+            continue
+        name = _call_name(expr)  # type: ignore[arg-type]
         if name is not None:
-            lines.setdefault(name, []).append(call.lineno)
+            lines.setdefault(name, []).append(expr.lineno)  # type: ignore[union-attr]
     return lines
 
 
@@ -257,25 +319,36 @@ def _load_testpoints(path: Path) -> tuple[Testpoint, ...]:
     extra_paths: list[str] = [str(path.parent)]
     for entry in reversed(extra_paths):
         sys.path.insert(0, entry)
+    captured = io.StringIO() if ui.is_json_mode() else None
+    redirect = (
+        contextlib.redirect_stdout(captured)
+        if captured is not None
+        else contextlib.nullcontext()
+    )
     try:
-        namespace = runpy.run_path(str(path), run_name="__solouvm_testplan__")
-    except ConfigError as exc:
-        if exc.file is None:
-            exc.file = str(path)
-            if exc.line is None:
-                exc.line = _user_line(exc, path)
-        raise
-    except BaseException as exc:
-        if isinstance(exc, KeyboardInterrupt):
-            raise
-        last = traceback.format_exception_only(type(exc), exc)[-1].strip()
-        raise ConfigError(
-            f"{path.name} raised an exception: {last}",
-            code="CFG_LOAD_FAILED",
-            file=path,
-            line=_user_line(exc, path),
-        ) from exc
+        with redirect:
+            try:
+                namespace = runpy.run_path(str(path), run_name="__solouvm_testplan__")
+            except ConfigError as exc:
+                if exc.file is None:
+                    exc.file = str(path)
+                    if exc.line is None:
+                        exc.line = _user_line(exc, path)
+                raise
+            except BaseException as exc:
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
+                last = traceback.format_exception_only(type(exc), exc)[-1].strip()
+                raise ConfigError(
+                    f"{path.name} raised an exception: {last}",
+                    code="CFG_LOAD_FAILED",
+                    file=path,
+                    line=_user_line(exc, path),
+                ) from exc
     finally:
+        if captured is not None and captured.getvalue():
+            # keep stdout a single JSON envelope; route stray prints to diagnostics
+            sys.stderr.write(captured.getvalue())
         for entry in extra_paths:
             with contextlib.suppress(ValueError):
                 sys.path.remove(entry)
@@ -324,6 +397,75 @@ def load_testplan(
     return testplan
 
 
+def write_testplan_snapshot(config: Config, directory: str | Path) -> Path | None:
+    """Record the feature -> case mapping resolved for a run (best effort).
+
+    ``config`` is a :class:`solouvm.config.Config`; the import stays local so
+    ``testplan`` keeps no hard dependency on the collection layer.  Loading a
+    broken testplan or case file must never fail ``gen``: the snapshot is
+    optional and readers fall back to the project mapping.
+    """
+    from solouvm.collect.cases import collect_cases
+    from solouvm.report.json import atomic_write_text
+
+    try:
+        testplan = load_testplan(config.root)
+        if testplan is None:
+            return None
+        cases = collect_cases(config)
+    except ConfigError:
+        return None
+    features = [
+        {
+            "name": point.name,
+            "stage": point.stage,
+            "desc": point.desc,
+            "cases": list(point_cases(point, cases)),
+        }
+        for point in testplan.testpoints
+    ]
+    path = Path(directory) / SNAPSHOT_FILE_NAME
+    atomic_write_text(
+        path, json.dumps({"schema": 1, "features": features}, indent=2, ensure_ascii=False) + "\n"
+    )
+    return path
+
+
+def load_testplan_snapshot(directory: str | Path) -> Testplan | None:
+    """Load the mapping snapshot stored with a run; ``None`` when absent or unreadable."""
+    path = Path(directory) / SNAPSHOT_FILE_NAME
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("schema") != 1:
+        return None
+    raw = data.get("features")
+    if not isinstance(raw, list):
+        return None
+    points: list[Testpoint] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return None
+        try:
+            points.append(
+                Testpoint(
+                    name=item.get("name"),  # type: ignore[arg-type]
+                    stage=item.get("stage", ""),
+                    desc=item.get("desc", ""),
+                    tests=item.get("cases", []),
+                )
+            )
+        except ConfigError:
+            return None
+    try:
+        return Testplan(testpoints=tuple(points), path=path)
+    except ConfigError:
+        return None
+
+
 # ---------------------------------------------------------------- summaries
 
 
@@ -332,31 +474,40 @@ def _case_of(job: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _feature_status(point: Testpoint) -> str:
-    return "covered" if point.tests else "gap"
+def _feature_status(cases: Sequence[str]) -> str:
+    return "covered" if cases else "gap"
 
 
 def plan_testplan_data(
     testplan: Testplan,
     jobs: Iterable[object],
+    cases: Iterable[Case] = (),
 ) -> dict[str, object]:
-    """Summarize ``testplan`` against the jobs of a ``solouvm plan`` preview."""
+    """Summarize ``testplan`` against the jobs of a ``solouvm plan`` preview.
+
+    Coverage and the ``CASES`` column use ``Testpoint.tests`` merged with every
+    case that declares the feature; ``JOBS`` counts the selected jobs of those
+    cases (the full plan, independent of display truncation).
+    """
+    materialized = list(cases)
     counts: Counter[str] = Counter()
     for job in jobs:
         name = _case_of(job)
         if name is not None:
             counts[name] += 1
-    features = [
-        {
-            "name": point.name,
-            "stage": point.stage,
-            "desc": point.desc,
-            "cases": list(point.tests),
-            "jobs": sum(counts[test] for test in point.tests),
-            "status": _feature_status(point),
-        }
-        for point in testplan.testpoints
-    ]
+    features = []
+    for point in testplan.testpoints:
+        covered = point_cases(point, materialized)
+        features.append(
+            {
+                "name": point.name,
+                "stage": point.stage,
+                "desc": point.desc,
+                "cases": list(covered),
+                "jobs": sum(counts[test] for test in covered),
+                "status": _feature_status(covered),
+            }
+        )
     return {
         "features": features,
         "summary": {
@@ -369,10 +520,16 @@ def plan_testplan_data(
 def report_testplan_data(
     testplan: Testplan,
     payload: Mapping[str, object],
+    cases: Iterable[Case] = (),
 ) -> dict[str, object]:
-    """Summarize ``testplan`` against the jobs of a ``results.json`` payload."""
+    """Summarize ``testplan`` against the jobs of a ``results.json`` payload.
+
+    Per-feature counts stay mapping based; the overall ``summary`` counts each
+    result row once even when one job feeds several features.
+    """
     from solouvm.report.json import PASS_STATUSES
 
+    materialized = list(cases)
     raw_jobs = payload.get("jobs")
     jobs = (
         [
@@ -384,27 +541,31 @@ def report_testplan_data(
         else []
     )
     features: list[dict[str, object]] = []
-    total_jobs = 0
-    total_passed = 0
+    overall_rows: dict[object, bool] = {}
     for point in testplan.testpoints:
-        tests = set(point.tests)
+        covered = point_cases(point, materialized)
+        tests = set(covered)
         matched = [job for job in jobs if job.get("case") in tests]
         passed = sum(1 for job in matched if str(job.get("status", "")) in PASS_STATUSES)
         rate = round(passed / len(matched), 4) if matched else None
-        total_jobs += len(matched)
-        total_passed += passed
+        for job in matched:
+            key = job.get("job_id")
+            row = key if key is not None else id(job)
+            overall_rows.setdefault(row, str(job.get("status", "")) in PASS_STATUSES)
         features.append(
             {
                 "name": point.name,
                 "stage": point.stage,
                 "desc": point.desc,
-                "cases": list(point.tests),
+                "cases": list(covered),
                 "jobs": len(matched),
                 "passed": passed,
                 "pass_rate": rate,
-                "status": _feature_status(point),
+                "status": _feature_status(covered),
             }
         )
+    total_jobs = len(overall_rows)
+    total_passed = sum(1 for value in overall_rows.values() if value)
     overall = round(total_passed / total_jobs, 4) if total_jobs else None
     return {
         "features": features,
@@ -461,7 +622,7 @@ def render_plan_testplan(data: Mapping[str, object]) -> str:
     return "\n".join(
         [
             "Testplan:",
-            format_table(
+            ui.format_table(
                 ["FEATURE", "STAGE", "CASES", "JOBS", "STATUS"],
                 rows,
                 right_align=[False, False, False, True, False],
@@ -488,7 +649,7 @@ def render_report_testplan(data: Mapping[str, object]) -> str:
     return "\n".join(
         [
             "Testplan:",
-            format_table(
+            ui.format_table(
                 ["FEATURE", "CASES", "JOBS", "PASSED", "PASS_RATE"],
                 rows,
                 right_align=[False, False, True, True, True],

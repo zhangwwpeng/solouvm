@@ -20,7 +20,7 @@ from solouvm.check import CheckResult, format_check_result, run_check
 from solouvm.check.slang import REMOTE_FALLBACK_WARNING
 from solouvm.cli_parser import Handler, build_parser
 from solouvm.collect import collect_cases, collect_cases_with_sources
-from solouvm.collect.cases import resolve_case_name
+from solouvm.collect.cases import other_simulator_case_names, resolve_case_name
 from solouvm.completion import generate_completion
 from solouvm.config import Config, find_config, load_config
 from solouvm.cov import cov_merge, cov_report
@@ -85,7 +85,9 @@ from solouvm.report.json import atomic_write_text, compare_results, read_results
 from solouvm.report.text import render_text
 from solouvm.roles import check_role
 from solouvm.testplan import (
+    SNAPSHOT_FILE_NAME,
     load_testplan,
+    load_testplan_snapshot,
     plan_testplan_data,
     render_plan_testplan,
     render_report_testplan,
@@ -542,6 +544,46 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_testplan_cases(testplan, cases: list, config: Config) -> None:
+    """Validate a project-level testplan against the cases of every instance.
+
+    The current instance supplies the case objects; names that only another
+    simulator instance exports are accepted for ``Testpoint.tests``.
+    """
+    try:
+        testplan.check_cases(cases)
+    except ConfigError:
+        others, _complete = other_simulator_case_names(config)
+        if not others:
+            raise
+        known = [case.name for case in cases]
+        known.extend(sorted(others - set(known)))
+        testplan.check_cases(cases, known_cases=known)
+
+
+def _report_testplan_data(
+    config: Config, payload: dict, run_id: str
+) -> dict[str, object] | None:
+    """Feature summary for a stored run: snapshot first, current mapping as fallback.
+
+    The current project mapping is advisory for historical runs: when it cannot
+    be loaded or no longer matches, the base report still succeeds.
+    """
+    snapshot = load_testplan_snapshot(run_dir(config.root, run_id))
+    if snapshot is not None:
+        return report_testplan_data(snapshot, payload)
+    try:
+        testplan = load_testplan(config.root)
+        if testplan is None:
+            return None
+        cases = collect_cases(config)
+        _check_testplan_cases(testplan, cases, config)
+    except SolouvmError as exc:
+        ui.warning(f"testplan unavailable for run {run_id}: {exc.message}")
+        return None
+    return report_testplan_data(testplan, payload, cases)
+
+
 def _cmd_plan(args: argparse.Namespace) -> int:
     config, _provider = _load_ctx(args)
     cases = collect_cases(config)
@@ -571,8 +613,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     testplan = load_testplan(config.root)
     testplan_data = None
     if testplan is not None:
-        testplan.check_cases(cases)
-        testplan_data = plan_testplan_data(testplan, plan.jobs)
+        _check_testplan_cases(testplan, cases, config)
+        testplan_data = plan_testplan_data(testplan, plan.jobs, cases)
     cmap = {c.name: c for c in cases}
     shown, trunc = output.truncate_items(plan.jobs, _limit(args), more="solouvm plan --limit 0")
     if ui.is_json_mode():
@@ -1270,7 +1312,9 @@ def _gate_output_paths(args: argparse.Namespace, formats: list[str]) -> dict[str
         if path.exists() and not path.is_dir():
             raise ConfigError(f"cannot write multiple report formats to file {path}")
         targets = {fmt: path / DEFAULT_FILENAMES[fmt] for fmt in formats}
-    reserved = {"plan.json", "env.json", "git.diff", *DEFAULT_FILENAMES.values()}
+    reserved = {
+        "plan.json", "env.json", "git.diff", SNAPSHOT_FILE_NAME, *DEFAULT_FILENAMES.values()
+    }
     for target in targets.values():
         try:
             resolved = target.resolve()
@@ -1299,9 +1343,11 @@ def _cmd_gate_report(args: argparse.Namespace) -> int:
     )
     formats = dict.fromkeys([*args.gate_formats, *args.gate_targets])
     html_context = HtmlContext(args.run_id, args.historical_plan) if "html" in formats else None
+    testplan_data = _report_testplan_data(config, payload, args.run_id)
     rendered = {
         fmt: render_report(
-            payload, fmt=fmt, project=config.project, include_gate=True, html_context=html_context,
+            payload, fmt=fmt, project=config.project, include_gate=True,
+            html_context=html_context, testplan=testplan_data,
         )
         for fmt in formats
     }
@@ -1325,12 +1371,12 @@ def _cmd_report(args: argparse.Namespace) -> int:
         if compare_payload is not None
         else None
     )
-    testplan = load_testplan(config.root)
-    testplan_data = None
-    if testplan is not None:
-        testplan.check_cases(collect_cases(config))
-        testplan_data = report_testplan_data(testplan, payload)
     formats = args.formats or ["text"]
+    # JUnit and HTML render stored results only; the feature summary is for
+    # text/JSON output and must never gate those formats on the current project.
+    testplan_data = None
+    if ui.is_json_mode() or any(fmt in ("text", "json") for fmt in formats):
+        testplan_data = _report_testplan_data(config, payload, actual_run)
     html_context = HtmlContext(actual_run, args.historical_plan) if "html" in formats else None
     if args.output_path:
         out_p = Path(args.output_path)

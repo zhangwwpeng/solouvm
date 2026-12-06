@@ -25,6 +25,7 @@ from solouvm.collect.cases import (
     CaseSource,
     _case_files,
     _load_file,
+    other_simulator_case_names,
 )
 from solouvm.collect.pkg import PkgResolution, resolve_pkgs
 from solouvm.config.load import expand_env, load_config
@@ -239,8 +240,14 @@ def _check_top_group(
             )
 
 
-def _collect_cases_resilient(config: Config, issues: list[ValidationIssue]) -> list[CaseSource]:
-    """Collect cases across all files without aborting on the first broken case file."""
+def _collect_cases_resilient(
+    config: Config, issues: list[ValidationIssue]
+) -> tuple[list[CaseSource], bool]:
+    """Collect cases across all files without aborting on the first broken case file.
+
+    The second value is ``False`` when any case file failed to load (or no case
+    file exists), i.e. the collected names are not the complete catalogue.
+    """
     root = Path(config.root)
     try:
         case_files = _case_files(config)
@@ -255,16 +262,18 @@ def _collect_cases_resilient(config: Config, issues: list[ValidationIssue]) -> l
                 hint=exc.hint,
             )
         )
-        return []
+        return [], False
 
     seen_names: dict[str, tuple[str | None, int | None]] = {}
     collected: list[CaseSource] = []
+    complete = True
 
     for path in case_files:
         rel_path = _rel_display(root, path) or str(path)
         try:
             items = _load_file(path, root)
         except SolouvmError as exc:
+            complete = False
             issues.append(
                 ValidationIssue(
                     file=_rel_display(root, exc.file) or rel_path,
@@ -312,7 +321,7 @@ def _collect_cases_resilient(config: Config, issues: list[ValidationIssue]) -> l
                 )
             collected.append(cs)
 
-    return collected
+    return collected, complete
 
 
 def validate_project(
@@ -378,9 +387,16 @@ def validate_project(
 def _validate_testplan(
     config: Config,
     sources: Sequence[CaseSource],
+    complete: bool,
     issues: list[ValidationIssue],
 ) -> None:
-    """Report dangling testplan references (K-10); a missing testplan.py is fine."""
+    """Report dangling testplan references (K-10); a missing testplan.py is fine.
+
+    Case names are checked against every simulator instance: the testplan is
+    project-level, so a case exported only by another instance is not dangling.
+    When a case file failed to load its names are unknown, and the dangling
+    check is skipped to avoid masking the original load error.
+    """
     root = Path(config.root)
     try:
         testplan = load_testplan(root)
@@ -396,21 +412,28 @@ def _validate_testplan(
             )
         )
         return
-    if testplan is None or not sources:
+    if testplan is None:
         return
     by_name = {cs.case.name: cs for cs in sources}
-    for point, test in testplan.unknown_tests(by_name):
-        matches = get_close_matches(test, list(by_name), n=1)
-        issues.append(
-            ValidationIssue(
-                file=_rel_display(root, testplan.path),
-                line=point.line,
-                severity="error",
-                message=f"testpoint {point.name!r} references unknown case {test!r}",
-                code="CFG_INVALID",
-                hint=f"did you mean {matches[0]!r}?" if matches else None,
+    if complete:
+        unknown = testplan.unknown_tests(by_name)
+        if unknown:
+            others, others_complete = other_simulator_case_names(config)
+            unknown = [(point, test) for point, test in unknown if test not in others]
+            if not others_complete:
+                unknown = []
+        for point, test in unknown:
+            matches = get_close_matches(test, list(by_name), n=1)
+            issues.append(
+                ValidationIssue(
+                    file=_rel_display(root, testplan.path),
+                    line=point.line,
+                    severity="error",
+                    message=f"testpoint {point.name!r} references unknown case {test!r}",
+                    code="CFG_INVALID",
+                    hint=f"did you mean {matches[0]!r}?" if matches else None,
+                )
             )
-        )
     for case, feature in testplan.undeclared_features(
         source.case for source in sources
     ):
@@ -433,8 +456,8 @@ def _validate_testplan(
 
 def _validate_project_cases(config: Config, issues: list[ValidationIssue]) -> ValidationReport:
     root = Path(config.root)
-    sources = _collect_cases_resilient(config, issues)
-    _validate_testplan(config, sources, issues)
+    sources, complete = _collect_cases_resilient(config, issues)
+    _validate_testplan(config, sources, complete, issues)
     for cs in sources:
         rel = _rel_display(root, cs.file)
         case = cs.case

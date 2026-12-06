@@ -683,7 +683,7 @@ CASES = [
 | `doc` | str | `""` | 说明文档，markdown；首尾空白与公共缩进会被去掉 | M-01 |
 | `notes` | list | `[]` | 记录；约定写在最后一个参数 | M-02 |
 | `alias` | str \| None | `None` | 用于显示和 `--case` 选择的短别名，例如 `tb_000`。字符规则与 `name` 相同，且不得与任何 case 名或其它别名重复 | |
-| `features` | list[str] \| tuple[str, ...] | `()` | 该 case 覆盖的功能点，名字须在 `testplan.py` 中声明；重复项去重 | K-10 |
+| `features` | list[str] \| tuple[str, ...] | `()` | 该 case 覆盖的功能点，名字须在 `testplan.py` 中声明；重复项去重。与 `Testpoint.tests` 一起决定覆盖，见 §5.6 | K-10 |
 
 job ID、产物目录和历史记录使用 `name`。Suite 展开时保留 case 的别名。
 
@@ -797,7 +797,7 @@ from solouvm import Testpoint
 
 TESTPLAN = [
     Testpoint(name="fifo_basic", stage="V1", desc="基本收发", tests=["smoke", "burst"]),
-    Testpoint(name="fifo_reset", stage="V1", desc="复位清空", tests=[]),   # 缺口
+    Testpoint(name="fifo_reset", stage="V1", desc="复位清空", tests=[]),   # 由 features 覆盖，否则为缺口
 ]
 ```
 
@@ -806,13 +806,17 @@ TESTPLAN = [
 | `name` | str | 必填 | 功能点名，全局唯一；只允许字母、数字、`_`、`-`、`.` |
 | `stage` | str | `""` | 功能点所处阶段，自由文本（如 `V1`、`V2`），只用于显示 |
 | `desc` | str | `""` | 说明 |
-| `tests` | list[str] | `[]` | 覆盖该功能点的 case 名；引用不存在的 case 会报 `CFG_INVALID` |
+| `tests` | list[str] | `[]` | 覆盖该功能点的 case 名（与 `Case.features` 合并）；引用不存在的 case 会报 `CFG_INVALID` |
 
 规则：
 
-- `tests=[]` 是合法状态，表示该功能点还没有用例；`plan` / `report` 中标为 `gap`。
-- 同名 testpoint、引用不存在的 case、case 声明了未在 `testplan.py` 出现的 feature，均由 `solouvm validate` 报 `CFG_INVALID`；`plan` / `report` 遇到同样的悬空引用也直接报错。
+- 功能点的覆盖来源是 `tests` 与 `Case(features=...)` 的并集：某个 case 在 `features` 里写了功能点名，即使该 testpoint 的 `tests=[]`，也算覆盖。`plan` 的 `CASES` 列显示合并去重后的 case。
+- `gap` 只在两侧都没有映射时成立：`tests=[]` 且没有任何 case 的 `features` 引用该功能点。`tests=[]` 本身是合法写法。
 - 同一个 case 可以出现在多个 testpoint 中；同一个 case 的 `features` 只是声明，不参与 case 选择。
+- 同名 testpoint、case 声明了未在 `testplan.py` 出现的 feature，由 `solouvm validate` 报 `CFG_INVALID`；`plan` / `report` 同样直接报错。
+- `tests` 引用不存在的 case 时，校验使用配置中各模拟器实例的 case 名并集：项目级 `testplan.py` 可以引用只在某个实例（`case.py` 里按 `current_simulator()` 分支导出）存在的 case。每个实例的 `plan` / `report` 统计仍只算本实例的 job。
+- case 目录完整（包括合法的 `CASES=[]`）时悬空引用照常报告；某个 case 文件加载失败时，`validate` 保留原始加载错误，并暂缓悬空引用判断，不产生"unknown case"噪声。
+- 每次 `gen` 把当时解析出的功能点 → case 映射快照写入 run 目录的 `testplan.json`。`report` 优先读该快照，因此历史 run 的功能统计不受之后改名、删除用例或 case 文件暂时无法加载的影响；没有快照（旧 run）时回退到当前项目映射，映射不可用则省略功能统计并给出诊断，基础报告照常输出。JUnit 与 HTML 报告不带功能统计。
 - 没有 `testplan.py` 时 `features` 不校验，`plan` / `report` 输出与之前完全一致。
 
 ## 6. `tbspec.py`
