@@ -19,8 +19,10 @@ CLI 命令行参数 > 环境变量 > solouvm.local.py (LOCAL) > solouvm.conf.py 
 
 | 键 | 含义 | 默认值 / 说明 |
 |----|------|---------------|
-| `simulator` | 必填：仿真器名 | 内置 `fake` / `vcs` / `xrun` / `questa` / `xezim` / `verilator` |
+| `simulators` / `default_simulator` | 必填：仿真器实例列表 / 默认实例名 | 实例内建后端支持 `fake` / `vcs` / `xrun` / `questa` / `xezim` / `verilator`，支持 `overrides` 覆写命令与正则模板 |
 | `top` | 必填：仿真顶层模块名 | 如 `"tb_top"` |
+| `pkgs` / `use` | 统一包声明与选用列表 | 省略时以项目根 `filelist.py` 作为隐式 `project` 包 |
+| `gates` | 命名 CI 门禁策略字典 | 供 `solouvm report --gate NAME` 评估（含 `compare_mode`、`baseline`、`on_missing_baseline` 与阈值） |
 | `project` | 项目名称 | 默认取根目录名 |
 | `uvm_test` | 全局默认 UVM test 名 | `None` |
 | `incdirs` / `defines` | 全局编译 include 目录与宏 | `[]` |
@@ -29,11 +31,9 @@ CLI 命令行参数 > 环境变量 > solouvm.local.py (LOCAL) > solouvm.conf.py 
 | `run` | 单 job 运行控制 | `timeout` (`"20m"`), `hang`, `opts`, `env`, `mem_limit` |
 | `checks` | 默认日志检查规则 | `max_uvm_error` (`0`), `max_uvm_fatal` (`0`), `max_uvm_warning`, `fail_regex`, `pass_regex`, `env_fail_regex`, `sim_errors` (`True`), `waivers` |
 | `job` | B 侧单 job 钩子 | `{"pre": "", "post": ""}` |
-| `sim` | 覆写内置仿真器命令/正则模板 | 支持 `build`, `run`, `simv`, `seed`, `wave`, `cov_build`, `cov_run`, `cov_merge`, `cov_report`, `wave_export`, `error_regex`, `license_regex`, `time_regex`, `version` |
 | `providers` / `provider` | 调度与远端传输配置 | 默认 `"local"`；每个 provider 含 `transport`, `launcher`, `sync`, `setup` |
-| `check` | slang 静态检查配置 | `slang`, `slang_args`, `uvm_src`, `exclude`, `where` (`"auto"`) |
+| `check` | slang 静态检查配置 | `enabled` (`True`), `reason` (`""`), `slang`, `slang_args`, `uvm_src`, `exclude`, `where` (`"auto"`) |
 | `case_dirs` | Case 文件目录列表 | 默认 `[]`（自动加载根目录 `case.py`） |
-| `filelist_dirs` | 追加查找 `filelist.py` 的相对目录列表 | 默认 `[]`（先查项目根，再依次追加 `../rtl` 等相对目录） |
 | `system_doc` | 注入分诊包的系统文档路径 | `[]` |
 | `triage` | 分诊策略 | `pass_policy` (`"changed"`), `group_by` (`"signature"`), `packet_limit` (`20000`), `debug_dir` (`"docs/debug"`), `weak_signals` (`True`) |
 | `doc` / `history` / `limits` / `uvm` / `plugins` | 文档导出、历史保留、上限、模板、插件 | `doc={"lang":"zh","out":"docs/cases"}`；`history={"keep":50}`；`limits={"max_jobs":2000}` |

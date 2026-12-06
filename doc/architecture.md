@@ -71,7 +71,7 @@ retry（R-01）不是新阶段：judge 之后，以 `TRY=<N+1>` 再执行本轮 
 | `validate` | ✓ | ✓ | | | | | | | |
 | `explain` / `triage *` | ✓ | ✓ | 读已有 plan | | | | | 读已有结果 | |
 | `bug` / `note` / `todo` 写入 | ✓ | ✓ | | | | | | | |
-| `check` | ✓ | ✓ | | 生成 fake_top | 视 provider | slang / tb 编译 | | | |
+| `check` | ✓ | ✓ | | 生成 `check.f` | 视 `check.where` | slang | | | |
 | `new` / `uvm sync` | ✓ | 读 `tbspec.py` | | 生成 SV 组件 | | | | | |
 
 `judge` 也要 collect：判定参数（checks、waiver）和 case 记录（报告里的"已知问题"）都来自当前的 case 定义，这正是"改了规则不用重跑"（J-08）的来源。
@@ -127,7 +127,7 @@ solouvm/
     signature.py       错误签名归一化                                        (J-11)
     __init__.py        判定编排：编译事实 + 每个 job 的 facts/日志 → Result 列表
   report/
-    text.py json.py junit.py html.py                                         (K)
+    text.py json.py junit.py html.py gates.py inspect.py                     (K)
   records/
     write.py           记录写回 Python 源文件：加锁、ast 定位、插入、重载校验、回滚 (M-14)
   triage/
@@ -142,7 +142,7 @@ solouvm/
     export.py          markdown 导出                                         (M-08 ~ M-10)
     progress.py        进度总览                                              (M-20)
   check/
-    slang.py faketop.py incremental.py                                       (E)
+    slang.py                                                                 (E)
   history.py           runs 目录、env 信息、保留策略                         (Y)
   uvmgen/
     spec.py            tbspec.py 的数据模型：Env、Agent、Signal、Field       (U-02)
@@ -164,7 +164,7 @@ cli ─▶ 各业务模块 ─▶ model / errors
 providers ✗─▶ judge      provider 只搬运字节，不理解内容
 triage    ─▶ judge / explain / records   分诊只读判定结果，写入只经 records.write
 records.write 是唯一修改用户 Python 源文件的模块（含 new test 新增 case）
-uvmgen 是唯一生成或修改用户目录下 SV 文件的模块（.solouvm/ 内的 fake_top 由 check 生成）
+uvmgen 是唯一生成或修改用户目录下 SV 文件的模块
 任何模块 ✗─▶ _vendor   只有 ui.py 可以 import _vendor 中的库
 judge     ✗─▶ providers  judge 只吃一个"按行迭代"的输入，不关心来自本地还是远端
 backends  ✗─▶ providers  后端只产出命令模板与错误模式
@@ -192,7 +192,7 @@ A 和 B 上的目录树形状相同，路径都相对项目根（N-05）。差�
       simv 等产物  build.log  job.facts                                             [B 写]
       .ok                                   编译成功标记，失败时不写                [B 写]
     build/<mode>/<sim>/<key>.lock/          编译锁（D23）                           [B 写]
-    check/<sim>/                            check.f、fake_top.sv、产物与 fast_state.json
+    check/<sim>/                            check.f 与诊断日志
     runs/
       <run_id>/
         run.mk                              本轮全部目标，自包含                    [A 写，push 到 B]
@@ -430,14 +430,10 @@ A 对本轮判定后状态在 `regress.retry_on` 中（默认只有 `error`，�
 
 ```text
 solouvm check
-  ├─ slang 全量检查（E-01 ~ E-03）    A 上有 slang 就在 A 跑，否则经 transport 在 B 跑（E-09）
-  ├─ 生成 .solouvm/check/<sim>/fake_top.sv（E-04）
-  │    └─ 只 import tb 组的各 package；是否需要例化 interface 不确定（fast-compile.md §3.2）
-  │       用后端的"仅编译"命令编 tb 组 + fake_top
-  └─ RTL 增量（E-06 ~ E-08）          vcs / xrun；状态文件 .solouvm/check/<sim>/fast_state.json
+  └─ slang 全量检查（E-01 ~ E-03）    A 上有 slang 就在 A 跑，否则经 transport 在 B 跑（E-09）
 ```
 
-`check` 的编译产物和增量状态存放在 `.solouvm/check/<sim>/`。发现错误时的退出码见 §12。细节在 [fast-compile.md](fast-compile.md)。
+`check` 将文件清单和诊断日志存放在 `.solouvm/check/<sim>/`（`<sim>` 为当前仿真器实例名）。发现错误时的退出码见 §10。细节在 [fast-compile.md](fast-compile.md)。
 
 ## 10. 错误与退出码
 
@@ -455,7 +451,7 @@ solouvm check
 | 全部通过（含 xfail） | — | 0 |
 | Ctrl-C | `KeyboardInterrupt` | 130 |
 
-所有异常在 `cli.py` 统一捕获，输出 `solouvm: error: <消息>` 与 `hint: <建议>`（N-09、N-15）；`--json` 时输出错误外壳。错误码的完整列表见 [formats.md](formats.md) §8。
+所有异常在 `cli.py` 统一捕获，输出 `[error] <消息>` 与 `[info] hint: <建议>`（N-09、N-15）；`--json` 时输出错误外壳。错误码的完整列表见 [formats.md](formats.md) §8。
 
 ## 11. 测试策略
 

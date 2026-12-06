@@ -16,6 +16,7 @@
 | `BUILD_FAILED` | 2 | `make build` 返回非零，查看报错提示的 `.solouvm/build/<mode>/<sim>/<key>/build.log` |
 | `PROVIDER_FAILED` / `GIT_DIRTY` | 2 | SSH/rsync/LSF 执行失败，或启用 `sync.kind="git"` 时工作区未提交干净 |
 | `RUN_ACTIVE` / `RUN_NOT_FOUND` | 2 | 尚有运行中作业或 `--run` 指定了不存在的轮次 |
+| `ARG_CONFLICT` / `BASELINE_*` | 2 | `report --gate` 中 `--compare` 与基线冲突，或基线 run 缺失、非法、损坏、与当前 run 同 ID/不同项目/不同仿真器 |
 | `TRIAGE_PENDING` (`status` 返回 `1`) | 1 | `triage status` 检测到仍有未经 `triage review` 的分诊任务 |
 
 ## 2. 经典踩坑提示

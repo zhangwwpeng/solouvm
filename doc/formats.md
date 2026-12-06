@@ -308,6 +308,14 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 | `CHECK_UNAVAILABLE` | 2 | slang 无法运行，`check` 无法完成 |
 | `CHECK_SETUP_FAILED` | 2 | `provider.setup` 提前终止，slang 未执行 |
 | `HOOK_FAILED` | 2 | hook 抛出异常 |
+| `ARG_CONFLICT` | 2 | 参数冲突（如 `report --gate` 中 `--compare` 与基线指向不同 run） |
+| `BASELINE_INVALID` | 2 | 基线 run ID 格式非法，或目标路径为符号链接/非目录 |
+| `BASELINE_NOT_FOUND` | 2 | 指定的基线 run 目录不存在 |
+| `BASELINE_CORRUPT` | 2 | 基线 run 的 `plan.json`/`results.json` 损坏或缺少项目/仿真器元数据 |
+| `BASELINE_SAME_RUN` | 2 | 基线 run ID 与当前 run 相同 |
+| `BASELINE_PROJECT_MISMATCH` | 2 | 基线 run 与当前 run 的 `project` 不一致 |
+| `BASELINE_SIM_MISMATCH` | 2 | 基线 run 与当前 run 的 `simulator`（或内建后端）不一致 |
+| `BASELINE_MISSING` | 2 | 未提供基线 run ID，且 gate 配置 `on_missing_baseline="error"` |
 | `TESTS_FAILED` | 1 | 回归中有不算通过的结果 |
 | `CHECK_FAILED` | 1 | `check` 发现代码错误 |
 | `STYLE_VIOLATION` | 1 | `lint-style` 发现不符合规范的地方 |

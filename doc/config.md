@@ -106,6 +106,7 @@ CFG = {
 | 键 | 类型 | 默认值 | 说明 | 需求 |
 |----|------|--------|------|------|
 | `project` | str | 项目根目录名 | 出现在报告与导出文档中 | |
+| `gates` | dict | `{}` | 命名 CI 门禁策略（`report --gate`），见 2.12 | |
 | `simulators` | list[dict] | 必填 | 仿真器实例列表，见 §2.7 | S |
 | `default_simulator` | str | 单条目时取其名称 | 两个及以上条目时必填，值须为已声明的实例名 | S |
 | `top` | str | 必填 | 顶层模块名，`{top}` 占位符取此值 | |
@@ -135,7 +136,7 @@ CFG = {
 
 ### 2.3 `builds`
 
-每项是一套独立的编译配置，编译产物放在 `.solouvm/build/<名字>/<编译键>/`（D-05）。编译键相同且已编译成功时直接复用（D-06）。
+每项是一套独立的编译配置，编译产物放在 `.solouvm/build/<模式>/<实例>/<编译键>/`（D-05）。编译键相同且已编译成功时直接复用（D-06）。
 
 | 键 | 类型 | 默认值 | 说明 |
 |----|------|--------|------|
@@ -388,6 +389,8 @@ push 按显式清单进行（H-08、H-09）：
 
 | 键 | 默认值 | 说明 |
 |----|--------|------|
+| `enabled` | `True` | 是否启用 slang 静态检查；可在顶层或单个仿真器实例中设为 `False` 以友好跳过（如加密 VIP 实例） |
+| `reason` | `""` | `enabled=False` 时打印的跳过原因说明 |
 | `slang` | `"slang"` | slang 可执行文件 |
 | `slang_args` | `[]` | 追加参数，如 `["-Wno-unused"]` |
 | `uvm_src` | `"${UVM_HOME}/src"` | UVM 源码目录，slang 解析 `uvm_pkg` 时需要（E-11） |
@@ -416,6 +419,24 @@ push 按显式清单进行（H-08、H-09）：
 | 作为仿真器 argv 传递 | `compile_opts`、`run_opts`、`run.opts`、`Case.opts` 及后端命令模板中的普通参数 | 生成器逐元素做 shell 引号保护，并将 `$` 写成 `$$` 交给 Make。B 端 shell 收到的是字面值，由仿真器自身或显式 `bash -c` 决定是否再展开 |
 
 包声明的 `git`、`ref`、`path`、`dir` 和 `dotf` 在 A 端展开环境变量。`b_path` 写成 B 端的字面绝对路径。清单 `FILES`、清单 `INCDIRS` 和导入 `.f` 的路径均使用包内相对路径。
+
+### 2.12 `gates`
+
+以门禁名（须匹配 `[a-z][a-z0-9_-]{0,31}`）为键的 CI 门禁字典，供 `solouvm report --gate <name>` 评估。每个门禁支持以下字段：
+
+| 键 | 默认值 | 说明 |
+|----|--------|------|
+| `compare_mode` | `"status"` | 使用最终状态 `"status"` 或机械判定 `"judged"` |
+| `baseline` | `None` | 固定的基线 run ID；自动 `clean` 会保留此处引用的基线 |
+| `on_missing_baseline` | `"error"` | 无基线时的行为：`"error"`（退出码 2，`BASELINE_MISSING`）、`"fail"`（门禁失败，退出码 1）、`"warn"`（记录警告，退出码 0） |
+| `max_new_design_fail` | `0` | 允许的新增设计失败数（基线通过、当前为 `design`） |
+| `max_unbaselined_design_fail` | `0` | 允许的无基线设计失败数 |
+| `max_incomplete` | `None` | 允许的 `incomplete`（含 `timeout`/`killed`）数量上限，`None` 不限 |
+| `max_env_fail` | `None` | 允许的环境失败（`error` 及其他）数量上限，`None` 不限 |
+| `max_new_incomplete` | `None` | 允许的新增 `incomplete` 数量上限，`None` 不限 |
+| `max_new_env_fail` | `None` | 允许的新增环境失败数量上限，`None` 不限 |
+| `max_missing_baseline_jobs` | `None` | 允许基线中存在但当前轮次缺失的 job 数量上限，`None` 不限 |
+| `max_xfail` | `None` | 允许的 `xfail` 数量上限，`None` 不限 |
 
 ## 3. 本地配置覆盖
 

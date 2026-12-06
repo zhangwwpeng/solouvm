@@ -28,8 +28,9 @@ description: Drive SystemVerilog/UVM regression runs, UVM scaffolding, fast comp
    - `solouvm check --format json` (when `slang` is available)
    - `solouvm lint-style --json`
 2. Run & judge:
-   - `solouvm regress --json` (or `solouvm run --case <pat> --json`)
+   - `solouvm regress --json` (or `solouvm run -i <pat> -s <seed> --json`)
    - To re-evaluate after updating `checks` / `waivers` without re-simulating: `solouvm judge --json`
+   - To evaluate configured CI gates: `solouvm report --gate <name> [--baseline <run_id>] --json`
 3. Triage & review when non-pass or risky-pass jobs exist:
    - `solouvm triage plan --json`
    - Dispatch subagents (`--role triage`) with each `task_id`; read [references/triage-workflow.md](references/triage-workflow.md).

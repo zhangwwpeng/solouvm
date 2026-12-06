@@ -22,10 +22,10 @@ solouvm todo done smoke#2                   # 注意 Bug 与 Todo 在同一 case
 solouvm 严格区分 **`main`（默认）** 与 **`triage`（受限子 agent）** 两种角色（[ai-workflow.md](../ai-workflow.md)）：
 
 - **`--role triage` 只允许**：
-  - 只读排查：`config`, `files`, `validate`, `schema`, `list`, `uvm diff`, `lint-style`, `status`, `log`, `explain`, `wave`, `history`, `notes`, `progress`, `triage packet`, `triage status`, `help`, `--version`
+  - 只读排查：`config`, `files`, `validate`, `schema`, `list`, `plan`, `uvm diff`, `lint-style`, `status`, `log`, `explain`, `wave`, `history`, `notes`, `progress`, `triage packet`, `triage status`, `help`, `completion`, `pkg list`, `--version`
   - 追加记录：`bug add`, `bug update`（限改自己建且尚未被审查的 Bug）, `note add`, `todo add`, `triage write`
 - **`--role triage` 禁止**（触发 `ROLE_DENIED`，退出码 2）：
-  - 执行与修改环境：`init`, `new`, `uvm sync`, `gen`, `build`, `run`, `regress`, `rerun`, `check`, `stop`, `judge`, `report`, `todo done`, `triage plan`, `triage review`, `cov merge/report`, `clean`
+  - 执行与修改环境：`init`, `doctor`, `new`, `uvm sync`, `gen`, `build`, `run`, `regress`, `rerun`, `check`, `stop`, `judge`, `report`, `todo done`, `triage plan`, `triage review`, `doc`, `cov merge/report`, `clean`, `update`, `pkg sync/update`
 
 ## 3. 五步标准分诊闭环
 

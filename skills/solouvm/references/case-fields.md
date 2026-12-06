@@ -4,9 +4,9 @@
 
 Precedence: `CLI > env vars > solouvm.local.py (LOCAL) > solouvm.conf.py (CFG) > DEFAULTS`.
 
-- Required `CFG` keys: `simulator`, `top`.
+- Required `CFG` keys: `simulators`, `top`.
 - Top-level keys (`SPEC` strictly rejects unknown keys with `CFG_UNKNOWN_KEY`):
-  `project`, `simulator`, `top`, `uvm_test`, `incdirs`, `defines`, `builds`, `regress`, `run`, `checks`, `job`, `sim`, `providers`, `provider`, `check`, `case_dirs`, `system_doc`, `triage`, `doc`, `history`, `limits`, `plugins`, `uvm`.
+  `pkgs`, `use`, `project`, `gates`, `simulators`, `default_simulator`, `top`, `uvm_test`, `incdirs`, `defines`, `builds`, `regress`, `run`, `checks`, `job`, `providers`, `provider`, `check`, `case_dirs`, `system_doc`, `triage`, `doc`, `history`, `limits`, `plugins`, `uvm`.
 - Per-build keys under `CFG["builds"][mode]`:
   `defines`, `incdirs`, `compile_opts`, `run_opts`, `coverage` (`bool`), `timeout` (default `"2h"`). *(Use `compile_opts` / `run_opts`, never `opts`.)*
 - Provider keys under `CFG["providers"][name]`:

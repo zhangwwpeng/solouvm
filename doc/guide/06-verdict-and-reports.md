@@ -42,7 +42,8 @@ solouvm 不信任仿真器退出码本身，所有通过与否均由 A 侧在汇
 solouvm report                              # 终端文本汇总
 solouvm report --format junit -o junit.xml  # CI 友好的 JUnit XML
 solouvm report --format html -o report.html # 离线 HTML 报告
-solouvm report --compare <prev_run_id>      # 对比上一轮的新增失败 / 修复通过
+solouvm report --compare <prev_run_id> [--compare-mode status|judged] # 对比上一轮的新增失败 / 修复通过
+solouvm report --gate <name> [--baseline <run_id>]                    # 评估 CFG["gates"] 中定义的 CI 门禁
 ```
 
 HTML 报告按失败签名 ID 汇总本轮未通过的 job。无签名的 job 按类别和状态分组。同一签名 ID 下出现不同文本时，分组会标记差异，各成员详情保留其签名文本。

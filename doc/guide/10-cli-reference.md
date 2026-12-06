@@ -1,6 +1,6 @@
 # 10 命令行参考
 
-完整设计契约参见 [doc/cli.md](../cli.md)。以下所有子命令共 47 个，已全部接入 `solouvm.cli`。
+完整设计契约参见 [doc/cli.md](../cli.md)。以下所有子命令共 48 个，已全部接入 `solouvm.cli`。
 
 ## 1. 退出码约定
 
@@ -16,7 +16,7 @@
 | 参数 | 说明 |
 |------|------|
 | `-c, --config PATH` | 指定配置文件或项目目录（默认从当前目录向上查找） |
-| `-v / -vv` | 提高详略度（`-v` 实时打印日志行，`-vv` 跟踪外部命令与 `.solouvm/solouvm.log`） |
+| `-v / -vv` | 提高详略度（`-v` 实时打印日志行，`-vv` 跟踪外部命令；重复的只读轮询命令只在首次打印，完整记录写入 `.solouvm/solouvm.log`） |
 | `-q, --quiet` | 仅打印错误与最终摘要 |
 | `--json` | 输出 schema-1 标准 JSON 外壳（长耗时运行会先逐行输出 `event` JSONL） |
 | `--limit N` | 截断行/条目数（默认 `50`；`0` 表示不截断） |
@@ -25,26 +25,26 @@
 | `--no-hooks` | 跳过 A 侧钩子 |
 | `--version` | 打印 `solouvm 0.1.0` 并退出 |
 
-## 3. 全量命令清单（47 个）
+## 3. 全量命令清单（48 个）
 
 | 分类 | 命令 | 主要用途 |
 |------|------|----------|
-| **准备与检查** | `init [--simulator S] [--bare] [--agents claude]` | 初始化起步项目与示例 UVM 环境 |
-| | `config [KEY]` | 打印合并后的最终配置及值来源文件 |
-| | `files` | 按组打印收集后的文件清单（标出 `[OUTSIDE ROOT]`） |
+| **准备与检查** | `init [DIR] [--simulator S] [--bare] [--agents ...]` | 初始化起步项目与示例 UVM 环境（支持 `-s/--seed`） |
+| | `config [KEY] [--placeholders]` | 打印合并后的最终配置及值来源文件，或列出占位符 |
+| | `files` | 按包与组打印收集后的文件清单（标出 `outside-root`） |
 | | `validate` | 仅校验配置、文件清单、case 与记录语法 |
-| | `schema [NAME]` | 输出 `facts`、`output`、`packet`、`plan` 或 `results` 的 JSON Schema |
-| | `list` | 预览选中扩展后的 job 计划表（不生成文件） |
+| | `schema [NAME]` | 输出 `case`/`config`/`facts`/`output`/`packet`/`plan`/`records`/`results` 的 JSON Schema |
+| | `list` / `plan` | `list` 列出 case 目录与来源元数据；`plan` 预览展开后的 job 计划表（case × seed） |
 | | `init --from-existing --dotf PATH --top M --uvm-test N` | 为现有工程生成四个接入文件。详见 [接入指南](02b-existing-project.md) |
 | | `doctor [--probe-compile] [--probe-timeout SEC]` | 检查控制机、执行机及队列，按需提交编译探针 |
 | **UVM 脚手架** | `new agent\|env\|test\|seq\|vseq NAME` | 生成 Style 1 UVM 组件骨架 |
 | | `uvm sync [--dry-run]` / `uvm diff` | 同步 `tbspec.py` 变更，保留用户代码区 |
 | | `lint-style` | 检查 UVM 目录布局、`user begin/end` 与 `*_files.svh` |
-| **生成与执行** | `gen` / `build` / `run` / `regress` / `rerun` | 生成产物、编译、定向/全量回归与失败重跑 |
+| **生成与执行** | `gen` / `build` / `run` / `regress` / `rerun` | 生成产物、编译、定向/全量回归与失败重跑（支持 `-i/--case`、`-s/--seed`、`--shard-seed`） |
 | | `check` | 使用 `slang` 静态检查 RTL 和测试平台 |
 | **监控与报告** | `status` / `stop` / `log [JOB_ID]` | 查看运行进度、终止远端/B 侧作业、流式读取日志 |
 | | `explain <JOB_ID>` / `wave <JOB_ID>` | 输出 8 节排错全览 / 文本波形信号检索 |
-| | `judge` / `report` / `history [CASE]` | 独立重写判定结果 / 渲染 text/json/junit/html / 查询历史 |
+| | `judge` / `report` / `history [CASE \| -i CASE]` | 独立重写判定结果 / 渲染报告（含 `--compare-mode`、`--gate`、`--baseline`） / 查询历史 |
 | **记录与分诊** | `notes` / `bug add\|update` / `note add` / `todo add\|done` | 查询及 AST 安全写回 case 记录 |
 | | `triage plan\|packet\|write\|review\|status` | 分诊规划、7 节上下文包、写结论、主代理审查与状态 |
 | | `doc` / `progress` | 导出 Markdown 用例手册 / 输出全局进度与矛盾提示 |

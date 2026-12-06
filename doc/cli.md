@@ -110,7 +110,9 @@ solouvm [全局参数] <命令> [命令参数]
 | `--wave` | 所有 job 打开波形 |
 | `--retry N` | 覆盖 `regress.retry` |
 | `--max-fail N` | 失败数达到 N 后停止派发（X-12） |
+| `--budget DUR` | 总回归时间预算（如 `"30m"`、`"2h"`），超时后中止派发并标记未完成 |
 | `--dry-run` | 只打印将要 push 的文件与在 B 上执行的命令（Z-03） |
+| `--rebuild` | 忽略已有的编译成功标记，强制重新编译 |
 
 ## 2. 准备与查看
 
@@ -120,9 +122,11 @@ solouvm [全局参数] <命令> [命令参数]
 
 | 参数 | 说明 |
 |------|------|
+| `DIR` | 目标项目目录（可选，默认当前目录） |
 | `--simulator NAME` | 示例配置使用的后端，默认 `fake` |
 | `--agents FRAMEWORK` | 同时生成子 agent 定义模板，支持逗号分隔多值，可选 `claude`、`codex`、`cursor`、`gemini`、`generic`（`claude` 生成 `.claude/agents/solouvm-triage.md`，其余生成 `doc/ai/<framework>/solouvm-triage.md`）（AI-12） |
 | `--bare` | 只生成配置文件，不生成示例环境 |
+| `--from-existing` | 接入已有 RTL/UVM 工程（详见 [02b-existing-project.md](guide/02b-existing-project.md)）；配套接受 `--dotf`、`--top-dotf`、`--dotf-mode f\|F`、`--top`、`--uvm-test`、`--compile-opts`、`--sim-opts`、`-s/--seed` |
 
 ### `solouvm config`（M2）
 
@@ -207,7 +211,7 @@ smoke__1     smoke  -          1  default  -            ready
 - fast compile：slang 是否可用及版本；
 - LSF：`bsub` / `bjobs` / `bkill` 是否可用，队列是否存在。
 
-省略 `--sim` 时检查全部实例，非默认实例的失败作为提示。指定 `--sim NAME` 时只检查该实例。必需项失败时退出码为 2。检查期间不克隆包。
+省略 `--sim` 时检查全部实例，非默认实例的失败作为提示。指定 `--sim NAME` 时只检查该实例。必需项失败时退出码为 2。检查期间不克隆包。支持 `--probe-compile`（在 B 上试编最小 SV 模块）与 `--probe-timeout SEC`（探针超时秒数，默认 `60`）。
 
 ## 3. UVM 环境
 
@@ -369,7 +373,8 @@ solouvm wave burst__4417 --signals tb_top.dut.araddr,tb_top.dut.arvalid --from 1
 |------|------|
 | `--signals LIST` | 逗号分隔的层次路径，支持 `*` 通配 |
 | `--from T` / `--to T` | 时间窗口 |
-| `--changes` | 只输出值变化的时刻（默认） |
+| `--changes` / `--all` | `--changes` 只输出值变化的时刻（默认）；`--all` 输出全部采样点 |
+| `--run RUN_ID` / `--try N` | 指定运行与尝试编号（默认 `latest` / 最后一次） |
 | `--limit N` | 最多输出多少行，默认 200 |
 
 在 B 上调用后端定义的导出工具（如 Verdi 的 `fsdbreport`）。不确定：具体用哪个工具、命令怎么写，待调研（AI-13）。没有波形时提示用 `rerun --wave` 生成。
@@ -402,6 +407,8 @@ solouvm wave burst__4417 --signals tb_top.dut.araddr,tb_top.dut.arvalid --from 1
 | `--format text\|json\|junit\|html` | 可重复；默认 `text` |
 | `--compare RUN_ID` | 与另一轮对比：新增失败、新修复、仍失败（K-06）；默认按包含已接受分诊结论的最终 `status` 比较 |
 | `--compare-mode status\|judged` | 指定 `--compare` 使用最终状态 `status`（默认）还是机械判定 `judged_status` |
+| `--gate NAME` | 评估 `CFG["gates"][NAME]` 定义的 CI 门禁；门禁状态为 `fail` 时退出码 1，`pass`/`warn` 时退出码 0 |
+| `--baseline RUN_ID` | 为 `--gate` 指定基线 run ID（优先级高于环境变量 `SOLOUVM_BASELINE_RUN` 与 `gates.<name>.baseline`；自动 `clean` 仅保留配置中固定的基线） |
 | `-o PATH` | 输出位置 |
 
 ### `solouvm history`（M2）
@@ -435,7 +442,7 @@ burst    todo  -       wp          -  补 narrow transfer 场景（due 2026-11-2
 | `--next-id CASE` | 打印该 case 下一个可用的 bug 编号（M-05a） |
 | `--json` | 以 JSON 输出 |
 
-另外接受选择参数中的 `--case`、`--tag`。
+另外接受选择参数中的 `--case`（短写 `-i`）、`--tag`、`--exclude-tag`。
 
 ### `solouvm bug add CASE`
 
@@ -451,7 +458,7 @@ EOF
 | 参数 | 说明 |
 |------|------|
 | `--title` | 必填 |
-| `--seed` / `--run` / `--job` | 复现信息；给 `--job` 时自动取其种子与失败签名 |
+| `--seed`（短写 `-s`） / `--run` / `--job` | 复现信息；给 `--job` 时自动取其种子与失败签名 |
 | `--owner` / `--link` | |
 | `--body TEXT` | 正文；`--body -` 从标准输入读（AI-19） |
 | `--author NAME` | 写入者标识，例如子 agent 的编号；不写时为角色名 |
@@ -492,6 +499,7 @@ TASK                    KIND  CASES     REASON
 |------|------|
 | `--run RUN_ID` | 默认 `latest` |
 | `--pass-policy none\|changed\|all` | 覆盖配置 |
+| `--group-by signature\|case\|job` | 覆盖分组方式 |
 
 重复执行时不重复创建已存在的任务。
 
@@ -501,6 +509,7 @@ TASK                    KIND  CASES     REASON
 
 | 参数 | 说明 |
 |------|------|
+| `--run RUN_ID` | 默认 `latest` |
 | `--limit N` | 覆盖 `triage.packet_limit` |
 
 ### `solouvm triage write TASK`
@@ -523,6 +532,7 @@ solouvm --role triage triage write 20261103-101500-a1b2/1 \
 | `--evidence` | 至少一条；格式 `log:行号`、`文件:行号`、`wave:时间 信号` |
 | `--bug` | 关联的 bug，可重复 |
 | `--doc FILE` | 调试文档；`--doc -` 从标准输入读（AI-19）。校验必需章节后写到 `docs/debug/<run_id>/<序号>.md` |
+| `--run RUN_ID` | 默认 `latest` |
 | `--author NAME` | 写入者标识，不写时为角色名 |
 
 约束：结论必须与任务类型相容——pass 任务只能是 `real_pass` / `false_pass`；失败任务不能是 `real_pass`（AI-08）。同一任务重复写入时，覆盖未审查的上一次结论。任务涉及多个 case 时，Triage 记录写到每个 case（AI-07）。
@@ -544,6 +554,8 @@ EOF
 |------|------|
 | `--accept` | 接受结论，按 ai-workflow.md §7 更新最终状态 |
 | `--reject REASON` | 驳回，理由必填；子 agent 登记的 bug 自动改为 `invalid` |
+| `--run RUN_ID` | 默认 `latest` |
+| `--author NAME` | 审查者标识，默认 `main` |
 
 ### `solouvm triage status`
 
@@ -571,8 +583,8 @@ EOF
 
 | 用法 | 说明 |
 |------|------|
-| `solouvm cov merge [--run RUN_ID]` | 在 B 上合并该轮通过 job 的覆盖率库（V-03） |
-| `solouvm cov report [--run RUN_ID]` | 在 B 上生成报告，A 只取回汇总数字并按 `METRIC / COVERAGE` 对齐展示（V-04） |
+| `solouvm cov merge [--run RUN_ID] [-o DIR]` | 在 B 上合并该轮通过 job 的覆盖率库（V-03） |
+| `solouvm cov report [--run RUN_ID] [--merged-dir DIR]` | 在 B 上生成报告，A 只取回汇总数字并按 `METRIC / COVERAGE` 对齐展示（V-04） |
 
 ### `solouvm bisect CASE`（待定）
 

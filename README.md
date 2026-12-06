@@ -199,7 +199,7 @@ solouvm judge
 | `run` / `regress` | 生成、编译，跑选中的 / 全部 job，然后判定 |
 | `judge` | 读取事实文件与日志，判定、汇总、出报告；可反复执行 |
 | `rerun` | 重跑上一轮失败的 job |
-| `list` | 列出将要执行的 job，不生成、不执行 |
+| `list` / `plan` | 列出 case 目录与来源元数据 / 预览展开后的 job（case × seed），不生成、不执行 |
 | `check` | 用 slang 静态检查 RTL 和测试平台 |
 | `notes` | 跨所有 case 查询记录，默认列出全部未解决的 bug 与 todo |
 | `doc` | 把每个 case 的说明与记录导出为 markdown，附总索引 |
@@ -217,7 +217,7 @@ solouvm judge
 | `pkg list / sync / update` | 查看、拉取或更新 `pkgs` 声明并通过 `use` 选择的包 |
 | `completion <bash\|zsh>` | 输出 Bash/Zsh 命令行补全脚本（随 `install.sh` 自动安装） |
 
-以上是主要命令，完整 47 个子命令参数与使用方式见 [doc/guide/10-cli-reference.md](doc/guide/10-cli-reference.md) 与 [doc/cli.md](doc/cli.md)。
+以上是主要命令，完整 48 个子命令参数与使用方式见 [doc/guide/10-cli-reference.md](doc/guide/10-cli-reference.md) 与 [doc/cli.md](doc/cli.md)。
 
 退出码：0 全部通过；1 有测试失败；2 配置、环境或编译错误；130 被中断。
 
