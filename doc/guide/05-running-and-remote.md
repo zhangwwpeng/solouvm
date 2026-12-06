@@ -9,7 +9,7 @@
 - `--shard I/N`：按 `1 <= I <= N` 将排好序的 job 切分给多个机器/CI 节点并行执行（支持 `--order name|duration`）
 - `--allow-empty`：选出 0 个 job 时不报 `SELECT_EMPTY`（默认退出码 2，防止 CI 因拼错 tag 误报绿灯）
 
-> 说明：`solouvm run` 必须显式指定 `--case`、`--tag` 或 `--stage`；全量回归请用 `solouvm regress`。此外 `T-15`（随机种子历史去重）与 `L-07`（`--only`）属于 **待定** 功能。
+> 说明：`solouvm run` 必须显式指定 `--case`、`--tag` 或 `--stage`；全量回归请用 `solouvm regress`。此外 `T-15`（case 之间的依赖）属于 **待定** 功能；shell 补全（`L-07`）已实现，见 `solouvm completion`。
 
 ## 2. 执行控制与快速止损
 
