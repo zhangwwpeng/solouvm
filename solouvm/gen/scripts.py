@@ -639,6 +639,236 @@ fi
 exit "$rc"
 """
 
+LIB_READY_SH = r"""
+root=$1
+outputs_count=$2
+shift 2
+outputs=()
+while [ "$outputs_count" -gt 0 ]; do
+    outputs+=("$1")
+    shift
+    outputs_count=$((outputs_count - 1))
+done
+
+lib_ready() {
+    local directory=$1 output
+    [ -f "$directory/.ok" ] && [ -r "$directory/.b-root" ] &&
+        [ "$(cat "$directory/.b-root")" = "$root" ] || return 1
+    for output in ${outputs[@]+"${outputs[@]}"}; do
+        [ -e "$directory/$output" ] || return 1
+    done
+}
+
+requires_libraries() {
+    local directory
+    for directory in "$@"; do
+        lib_ready "$directory" || return 1
+    done
+}
+
+library_signatures() {
+    local directory
+    for directory in "$@"; do
+        printf '%s\t' "$directory"
+        if [ -r "$directory/job.facts" ]; then
+            cksum < "$directory/job.facts" || return 1
+        else
+            printf '%s\n' '-'
+        fi
+    done
+}
+
+main_ready() {
+    local directory=$1 signatures
+    shift
+    [ -f "$directory/.ok" ] && [ -r "$directory/.b-root" ] &&
+        [ "$(cat "$directory/.b-root")" = "$root" ] &&
+        [ -f "$directory/.libs-ready" ] || return 1
+    requires_libraries "$@" || return 1
+    signatures=$(library_signatures "$@") || return 1
+    [ "$(cat "$directory/.libs-ready")" = "$signatures" ]
+}
+"""
+
+LIB_JOB_SH = (
+    "#!/usr/bin/env bash\nset -eu\nmode=$1\nshift\n"
+    + LIB_READY_SH
+    + r"""
+mode_directory=$1
+shift
+case "$mode" in
+    ready) lib_ready "$mode_directory"; exit ;;
+    main-ready) main_ready "$mode_directory" "$@"; exit ;;
+    work)
+        cd .work
+        "$@"
+        for output in ${outputs[@]+"${outputs[@]}"}; do
+            if [ ! -e "../$output" ]; then
+                printf 'Library compiler did not produce %s\n' "$output" >&2
+                exit 1
+            fi
+        done
+        exit 0 ;;
+esac
+
+if [ "$mode" = ready-marker ]; then
+    requires_libraries "$@"
+    exit 0
+fi
+
+limit=$1
+shift
+dependencies=()
+while [ "$1" != -- ]; do
+    dependencies+=("$1")
+    shift
+done
+shift
+
+infra() {
+    printf 'SOLOUVM-LIB-INFRA: %s (%s)\n' "$*" "$mode_directory" >&2
+    exit 2
+}
+
+[ "$(pwd -P)" = "$root" ] || infra "unexpected B project root"
+host=$(hostname)
+deadline=$((SECONDS + limit))
+guard=
+users=()
+lock_build() {
+    local candidate="$1.guard.lock" owner_host owner_pid
+    while ! mkdir "$candidate" 2>/dev/null; do
+        if [ -r "$candidate/owner" ]; then
+            read -r owner_host owner_pid < "$candidate/owner" || true
+            if [ "${owner_host:-}" = "$host" ] && [[ ${owner_pid:-} =~ ^[0-9]+$ ]] &&
+                ! kill -0 "$owner_pid" 2>/dev/null &&
+                mv "$candidate" "$candidate.stale.$$" 2>/dev/null; then
+                rm -rf "$candidate.stale.$$"
+                continue
+            fi
+        elif [ ! -d "$candidate" ]; then
+            infra "cannot create build guard $candidate"
+        fi
+        [ "$SECONDS" -lt "$deadline" ] || infra "build guard timed out: $candidate"
+        sleep 0.1
+    done
+    guard=$candidate
+    printf '%s %s\n' "$host" "$$" > "$guard/owner"
+}
+
+unlock_build() {
+    if [ -n "$guard" ]; then
+        rm -f "$guard/owner"
+        rmdir "$guard"
+        guard=
+    fi
+}
+
+cleanup() {
+    local user
+    for user in ${users[@]+"${users[@]}"}; do
+        rm -f "$user"
+    done
+    unlock_build
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+for dependency in ${dependencies[@]+"${dependencies[@]}"}; do
+    lock_build "$dependency"
+    lib_ready "$dependency" || infra "dependency missing: $dependency"
+    mkdir -p "$dependency/.users"
+    user="$dependency/.users/$host.$$"
+    printf '%s %s\n' "$host" "$$" > "$user"
+    users+=("$user")
+    unlock_build
+done
+
+if [ "$mode" = consume ]; then
+    "$@"
+    exit
+fi
+lock_build "$mode_directory"
+if [ -e "$mode_directory/.b-root" ] &&
+    [ "$(cat "$mode_directory/.b-root")" != "$root" ]; then
+    infra "build directory belongs to another B root"
+fi
+requires_libraries ${dependencies[@]+"${dependencies[@]}"} || infra "dependency missing"
+
+if [ "$mode" = library ]; then
+    signatures=$(library_signatures ${dependencies[@]+"${dependencies[@]}"} )
+    if lib_ready "$mode_directory" && [ -r "$mode_directory/.work/.lib-refs" ] &&
+        [ "$(cat "$mode_directory/.work/.lib-refs")" = "$signatures" ]; then
+        exit 0
+    fi
+    [ -r "$mode_directory/filelist.f" ] || infra "missing filelist.f"
+    while compgen -G "$mode_directory/.users/*" >/dev/null; do
+        [ "$SECONDS" -lt "$deadline" ] || infra "library still in use"
+        sleep 0.1
+    done
+    rm -rf "$mode_directory/.work" "$mode_directory/.ok" "$mode_directory/job.facts"
+    mkdir "$mode_directory/.work" || infra "cannot create library work directory"
+    printf '%s\n' "$signatures" > "$mode_directory/.work/.lib-refs"
+elif main_ready "$mode_directory" ${dependencies[@]+"${dependencies[@]}"}; then
+    exit 0
+else
+    rm -f "$mode_directory/.ok"
+    temporary="$mode_directory/.libs-ready.$$"
+    library_signatures ${dependencies[@]+"${dependencies[@]}"} > "$temporary"
+    mv -f "$temporary" "$mode_directory/.libs-ready"
+fi
+"$@"
+"""
+)
+
+FAKE_LIB_SH = r"""#!/usr/bin/env bash
+set -eu
+kind=$1
+shift
+if [ "$kind" = library ]; then
+    lib=$1
+    filelist=$2
+    shift 2
+    test -r "$filelist"
+fi
+while [ "$1" != -- ]; do
+    ref=$1
+    shift
+    directory=${ref%/.work/library.out}
+    if ! [ -r "$ref" ] || ! grep -Fxq "key=${directory##*/}" "$ref"; then
+        echo "FAKE-ERROR: invalid library reference $ref" >&2
+        exit 1
+    fi
+    printf 'consumed library %s\n' "$ref"
+done
+shift
+if [ "$kind" = main ]; then
+    exec "$@"
+fi
+printf 'library %s started\n' "$lib"
+if [ "${SOLOUVM_FAKE_LIB_FAIL:-}" = "$lib" ]; then
+    echo "FAKE-ERROR: injected library failure for $lib" >&2
+    exit 1
+fi
+if [ -n "${SOLOUVM_FAKE_LIB_BARRIER:-}" ]; then
+    barrier=$SOLOUVM_FAKE_LIB_BARRIER
+    mkdir -p "$barrier"
+    touch "$barrier/$lib"
+    deadline=$((SECONDS + ${SOLOUVM_FAKE_LIB_BARRIER_TIMEOUT:-5}))
+    while [ "$(find "$barrier" -type f | wc -l)" -lt "${SOLOUVM_FAKE_LIB_PARTIES:-2}" ]; do
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "FAKE-ERROR: library handshake timed out for $lib" >&2
+            exit 1
+        fi
+        sleep 0.05
+    done
+fi
+if [ "${SOLOUVM_FAKE_LIB_NO_OUTPUT:-}" != "$lib" ]; then
+    directory=$(cd .. && pwd -P)
+    printf 'library=%s\nkey=%s\n' "$lib" "${directory##*/}" > library.out
+fi
+"""
+
 LAUNCH_SH = r"""#!/usr/bin/env bash
 # generated by solouvm __SOLOUVM_VERSION__ -- do not edit
 set -u

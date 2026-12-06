@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 import shlex
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields, replace
 
 from solouvm.errors import ConfigError
@@ -32,6 +32,12 @@ class Backend:
     builtin: str | None = None
     setup: str = ""
     ntb_opts: str = ""
+    lib_build: str = ""
+    lib_ref: str = ""
+    build_with_libs: str = ""
+    lib_outputs: tuple[str, ...] = ()
+    lib_setup_files: Callable[[str | None, dict[str, str]], dict[str, str]] | None = None
+    lib_unverified: bool = False
 
     @property
     def family(self) -> str:
@@ -66,7 +72,17 @@ _DEFAULTS: dict[str, object] = {
 
 def override_keys() -> frozenset[str]:
     """Field names that ``sim`` overrides may set (everything except ``name``)."""
-    return frozenset(f.name for f in fields(Backend)) - {"name", "builtin", "setup"}
+    return frozenset(f.name for f in fields(Backend)) - {
+        "name",
+        "builtin",
+        "setup",
+        "lib_build",
+        "lib_ref",
+        "build_with_libs",
+        "lib_outputs",
+        "lib_setup_files",
+        "lib_unverified",
+    }
 
 
 def _check_regex(key: str, pattern: str) -> None:

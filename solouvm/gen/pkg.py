@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from solouvm.collect.files import GROUPS, FileEntry, FileList
@@ -21,6 +21,11 @@ _PKG_ROOT_OPTION = re.compile(r"(?<![${])\{pkg_root\}(?!})")
 class PkgFileList(FileList):
     resolution: PkgResolution | None = None
     local: bool = False
+    root: Path | None = field(default=None, kw_only=True, repr=False, compare=False)
+
+    def compile_unit(self, name: str | None) -> PkgFileList:
+        assert self.resolution is not None and self.root is not None
+        return _project_files(self.resolution.compile_unit(name), self.root, local=self.local)
 
 
 def input_path(item: PkgInput, root: Path, *, local: bool = False) -> str:
@@ -45,10 +50,14 @@ def package_files(
     else:
         resolution = resolve_pkgs(config)
     assert resolution is not None
+    return _project_files(resolution, config.root, local=local)
+
+
+def _project_files(resolution: PkgResolution, root: Path, *, local: bool) -> PkgFileList:
     groups: dict[str, list[str]] = {group: [] for group in GROUPS}
     entries = []
     for item in resolution.entries:
-        path = input_path(item, config.root, local=local)
+        path = input_path(item, root, local=local)
         groups[item.group].append(path)
         entries.append(
             FileEntry(
@@ -62,9 +71,9 @@ def package_files(
             if directive.pkg is None:
                 continue
             path = directive.path
-            value = input_path(path, config.root, local=local) if path else directive.value
+            value = input_path(path, root, local=local) if path else directive.value
             if kind == "libs" and path:
-                value = f"-v {value}"
+                value = f"{directive.value.split(maxsplit=1)[0]} {value}"
             groups_for_directive = GROUPS if directive.group == "-" else (directive.group,)
             for group in groups_for_directive:
                 values[group].append(value)
@@ -77,6 +86,7 @@ def package_files(
         directives["libs"],
         resolution=resolution,
         local=local,
+        root=root,
     )
 
 

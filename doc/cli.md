@@ -272,6 +272,8 @@ gen → push → 在 B 上编译。默认编译所选 case 用到的全部 build
 
 编译键相同且已编译成功时直接复用并提示 `[build/<mode>] cached (<key>)`（D-06）。交互终端默认在下方状态栏上方实时滚动输出 `build.log`（单模式原样输出，多模式带 `[build/<mode>]` 前缀）；非终端模式下加 `-v` 亦可实时流式输出，`--json` 输出 `build_cached`/`build_start`/`build_done` 事件。编译失败时打印编译日志中第一个错误的位置与上下文，退出码 2（D-03）。
 
+启用包级库后，库和主构建共享 `-j` 并发额度。`build --dry-run --json` 给出各 mode 的 `lib_builds` 和推送文件，`--rebuild` 重建该 mode 的全部库及主构建。库失败时错误包含库名、构建键和该库的 `build.log` 路径。fake 可本地执行，VCS/xrun 的分库模板待实机验证。
+
 ### `solouvm run` / `solouvm regress`
 
 gen → push → build → run → judge → report。两者流程相同，区别只在默认选择：
@@ -327,6 +329,8 @@ fast compile：slang 检查。详见 [fast-compile.md](fast-compile.md)。
 |------|------|
 | `--run RUN_ID` | 查看指定运行，省略时列出运行并可用 `--sim` 筛选 |
 | `--watch` | 持续刷新，直到该轮结束 |
+
+库模式的 `status --run RUN_ID --json` 返回 `build_ready` 与 `libraries_missing`，按 build mode 报告当前缓存就绪状态和缺失的库。
 
 ### `solouvm log JOB_ID`
 
@@ -605,6 +609,8 @@ EOF
 | `--locks` | 清除残留的编译锁（D23） |
 | `--passed-jobs` | 仅清理 `history.keep` 保留轮次中已完成且通过的非波形尝试，删除 `sim.log` 和已知仿真中间文件（`transcript`、`ucli.key`、`xrun.history`） |
 | `--local-only` | 只清理 A |
+
+共享编译库由普通 `clean` 按保留和活动轮次的引用回收，持锁或使用中的目录会保留。`clean --run` 保留共享库，库模式下同时清理该轮独占的主构建目录。`clean --all` 清理库缓存前会检查活动运行。
 
 `clean --passed-jobs` 保留判定结果、运行事实、失败尝试日志、波形和覆盖率。已删除的原始日志将无法查看或用于重新判定。
 

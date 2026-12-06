@@ -50,6 +50,13 @@
   - `todo add CASE --title T [--owner O] [--due YYYY-MM-DD] [--author A]`, `todo done CASE#ID`
   - `doc [-o DIR] [--lang zh|en] [--with-results|--no-results]`, `progress`
 
+## Package Compilation Libraries
+
+- Select a named package with `use("vip", lib=True)` to build it independently. Omit `lib` to inherit `LIB` from `filelist.py` or `lib` from the `.f` package declaration. `lib=False` disables the library for that selection.
+- Put library-to-library dependencies in `DEPENDS`. Consumers can use dependency include directories. Put shared macro definitions in project or build-mode `defines`.
+- Use `solouvm build --dry-run --json` to see per-mode `lib_builds` and generated input paths. Use `solouvm status --run ID --json` to check readiness. On failure, follow the named library's `build.log`.
+- The fake backend supports end-to-end execution. VCS and xrun library command templates await validation on the actual tools.
+
 ## JSON Error Codes (`error.code`)
 
 - Exit `2`: `CFG_NOT_FOUND`, `CFG_UNKNOWN_KEY`, `CFG_INVALID`, `CFG_LOAD_FAILED`, `FILES_MISSING`, `CASE_INVALID`, `CASE_PLANNED`, `RECORD_INVALID`, `RECORD_CONFLICT`, `RECORD_WRITE_FAILED`, `SELECT_EMPTY`, `LIMIT_EXCEEDED`, `ROLE_DENIED`, `BUILD_FAILED`, `PROVIDER_FAILED`, `GIT_DIRTY`, `RUN_ACTIVE`, `RUN_NOT_FOUND`, `JOB_NOT_FOUND`, `TASK_NOT_FOUND`, `TRIAGE_INVALID`, `UVMGEN_EXISTS`, `CHECK_UNAVAILABLE`, `CHECK_SETUP_FAILED`, `HOOK_FAILED`, `ARG_CONFLICT`, `BASELINE_INVALID`, `BASELINE_NOT_FOUND`, `BASELINE_CORRUPT`, `BASELINE_SAME_RUN`, `BASELINE_PROJECT_MISMATCH`, `BASELINE_SIM_MISMATCH`, `BASELINE_MISSING`.

@@ -338,7 +338,28 @@ def _resolve_build_statuses(
         build_rel = build_path(mode, plan.simulator, key)
         build_key_label = build_rel.removeprefix(".solouvm/build/")
         ok_path = _transport_path(config, provider, f"{build_rel}/.ok")
-        if provider.transport.exists(ok_path):
+        if mode in plan.lib_builds:
+            from solouvm.gen.libraries import library_dirs
+            from solouvm.pipeline import _mode_library_readiness
+
+            missing, ready = _mode_library_readiness(config, provider, plan, mode)
+            if missing:
+                directories = library_dirs(plan, mode)
+                failing = next(
+                    (
+                        name
+                        for name in missing
+                        if provider.transport.exists(
+                            _transport_path(config, provider, f"{directories[name]}/job.facts")
+                        )
+                    ),
+                    missing[0],
+                )
+                build_rel = directories[failing]
+                build_key_label = build_rel.removeprefix(".solouvm/build/")
+        else:
+            ready = provider.transport.exists(ok_path)
+        if ready:
             statuses[mode] = _BuildStatus(
                 ok=True,
                 facts=None,

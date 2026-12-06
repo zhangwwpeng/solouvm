@@ -21,4 +21,14 @@ XRUN = Backend(
     license_regex=("Failed to obtain license",),
     time_regex=r"Simulation complete via \$finish.* at time (\d+)",
     version="xrun -version",
+    lib_build=(
+        "xrun -64bit -sv -uvm -compile -xmlibdirpath ./xcelium.d"
+        " -makelib ./compiled -f {filelist} -endlib {lib_refs}"
+    ),
+    lib_ref="-reflib {lib_dir}/.work/compiled",
+    build_with_libs=(
+        "xrun -uvm -xmlibdirpath {build_dir} -f {filelist} -top {top} -elaborate {lib_refs}"
+    ),
+    lib_outputs=(".work/compiled",),
+    lib_unverified=True,
 )

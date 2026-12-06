@@ -11,6 +11,8 @@ from pathlib import Path, PureWindowsPath
 from solouvm.errors import ConfigError
 
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
+_LIB_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_RESERVED_LIBS = {"work", "std", "ieee"}
 _MIRROR_HINT = "mount the shared filesystem or configure a local mirror path in solouvm.local.py"
 _INLINE_KEYS = frozenset({"files", "incdirs", "defines", "options"})
 
@@ -18,7 +20,7 @@ _INLINE_KEYS = frozenset({"files", "incdirs", "defines", "options"})
 @dataclass(frozen=True)
 class PackageUse:
     name: str
-    lib: bool | str = False
+    lib: bool | None = None
     priority: int | None = None
     opts: tuple[str, ...] = ()
 
@@ -26,13 +28,17 @@ class PackageUse:
 def use(
     name: str,
     *,
-    lib: bool | str = False,
+    lib: bool | None = None,
     priority: int | None = None,
     opts: list[str] | None = None,
 ) -> PackageUse:
     """Select a declared package, optionally overriding its priority."""
     values = () if opts is None else tuple(opts) if isinstance(opts, (list, tuple)) else opts
     return PackageUse(name, lib, priority, values)
+
+
+def valid_lib_name(name: str) -> bool:
+    return bool(_LIB_NAME.fullmatch(name)) and name.casefold() not in _RESERVED_LIBS
 
 
 @dataclass(frozen=True)
@@ -238,8 +244,8 @@ def validate_uses(raw: object, pkgs: dict[str, Pkg], field: str) -> tuple[Packag
             raise ConfigError(f"{key}: unknown pkg {name!r}")
         if name in selected:
             raise ConfigError(f"{key}: duplicate use of pkg {name!r}")
-        if item.lib is not False:
-            raise ConfigError(f"{key} ({name}).lib: precompiled libraries are not enabled in v1")
+        if item.lib is not None and type(item.lib) is not bool:
+            raise ConfigError(f"{key} ({name}).lib: expected a boolean or None")
         if item.priority is not None and type(item.priority) is not int:
             raise ConfigError(f"{key} ({name}).priority: expected an integer")
         if not isinstance(item.opts, tuple) or not all(isinstance(opt, str) for opt in item.opts):

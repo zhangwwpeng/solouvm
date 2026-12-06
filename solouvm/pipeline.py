@@ -30,6 +30,13 @@ from solouvm.gen import (
     write_generated_project_files,
 )
 from solouvm.gen.filelist import FILELIST_ARTIFACTS
+from solouvm.gen.libraries import (
+    library_artifacts,
+    library_dirs,
+    library_readiness,
+    recorded_library_artifacts,
+    recorded_library_backend,
+)
 from solouvm.gen.makefile import backend_for_version_probe, generation_absolute_root
 from solouvm.gen.pkg import PkgFileList, check_external_packages, package_files
 from solouvm.history import (
@@ -56,7 +63,7 @@ from solouvm.plan import check_plan_packages, enforce_job_limit, read_plan, writ
 from solouvm.providers import get_provider
 from solouvm.providers.sync_rsync import RsyncSync
 from solouvm.providers.transport_local import LocalTransport
-from solouvm.report.json import PASS_STATUSES, read_results_json
+from solouvm.report.json import PASS_STATUSES, atomic_write_text, read_results_json
 from solouvm.report.text import render_text
 from solouvm.units import parse_duration
 
@@ -168,7 +175,16 @@ def _tool_abi(provider: Provider, files: FileList) -> str | None:
     return abi
 
 
-def _build_ready(config: Config, provider: Provider, rel_dir: str) -> bool:
+def _build_ready(
+    config: Config,
+    provider: Provider,
+    rel_dir: str,
+    *,
+    plan: Plan | None = None,
+    mode: str = "",
+) -> bool:
+    if plan is not None and mode in plan.lib_builds:
+        return _mode_library_readiness(config, provider, plan, mode)[1]
     transport = provider.transport
     if not transport.exists(f"{rel_dir}/.ok"):
         return False
@@ -177,6 +193,21 @@ def _build_ready(config: Config, provider: Provider, rel_dir: str) -> bool:
     stamp = f"{rel_dir}/.b-root"
     return transport.exists(stamp) and (
         list(transport.read_lines(stamp)) == [(1, _b_root(config, provider))]
+    )
+
+
+def _mode_library_readiness(
+    config: Config,
+    provider: Provider,
+    plan: Plan,
+    mode: str,
+) -> tuple[list[str], bool]:
+    return library_readiness(
+        provider.transport,
+        backend=recorded_library_backend(plan, _backend_for(config)),
+        b_root=_b_root(config, provider),
+        library_paths=library_dirs(plan, mode),
+        main=build_path(mode, plan.simulator, plan.builds[mode]),
     )
 
 
@@ -247,7 +278,10 @@ def _preview_gen(
     b_root = generation_absolute_root(config, backend, plan, used_modes, provider)
     probe_backend = backend_for_version_probe(backend, b_root)
     eff_sim_version: str | None = None
-    if backend.family == "fake" and probe_backend is backend:
+    has_libraries = isinstance(files, PkgFileList) and bool(files.resolution.library_deps)
+    if has_libraries and backend.lib_unverified:
+        eff_sim_version = f"unverified:{plan.run_id}"
+    elif backend.family == "fake" and probe_backend is backend:
         eff_sim_version = "FAKE-SIM 1.0"
     elif type(provider.transport) is LocalTransport:
         eff_sim_version = detect_sim_version(probe_backend, provider, root)
@@ -275,6 +309,7 @@ def _preview_gen(
             b_root = _b_root(config, provider)
         build_keys = _pkg_build_keys(config, provider, plan, build_keys, b_root)
     plan.builds = build_keys
+    _set_plan_libraries(plan, bk.lib_keys, b_root, rebuild=rebuild)
 
     manifest = [
         ".solouvm/Makefile",
@@ -290,6 +325,11 @@ def _preview_gen(
             for name in FILELIST_ARTIFACTS
         )
     manifest.extend(package_sync_files(root, config))
+    if plan.lib_builds:
+        assert isinstance(files, PkgFileList) and b_root is not None
+        manifest.extend(library_artifacts(config, plan, files, backend, b_root, render=False))
+        if backend.family == "vcs":
+            manifest.append(".solouvm/gen/bin/vcs_wave.tcl")
     return sorted(set(manifest))
 
 
@@ -392,8 +432,7 @@ def _stage_bin_scripts(root: Path, version: str = _SOLOUVM_VERSION) -> None:
     )
     for rel, content in scripts:
         target = root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+        atomic_write_text(target, content)
         target.chmod(0o755)
 
 
@@ -411,6 +450,28 @@ def _apply_rebuild_salt(
             digest = hashlib.sha1(f"{out[mode]}:{run_id}:rebuild".encode()).hexdigest()[:12]
             out[mode] = digest
     return out
+
+
+def _set_plan_libraries(
+    plan: Plan,
+    keys: dict[str, dict[str, str]],
+    b_root: str | None,
+    *,
+    rebuild: bool,
+) -> None:
+    plan.lib_builds = {}
+    if not keys:
+        return
+    assert b_root is not None
+    for mode, by_name in keys.items():
+        effective = (
+            _apply_rebuild_salt(by_name, run_id=plan.run_id, modes=tuple(by_name))
+            if rebuild
+            else by_name
+        )
+        plan.lib_builds[mode] = {
+            name: root_build_key(key, b_root) for name, key in effective.items()
+        }
 
 
 def gen(
@@ -469,6 +530,7 @@ def gen(
         b_root = generation_absolute_root(config, backend, plan, used_modes, eff_provider)
         probe_backend = backend_for_version_probe(backend, b_root)
         eff_sim_version = sim_version
+        has_libraries = isinstance(files, PkgFileList) and bool(files.resolution.library_deps)
         if (
             eff_sim_version is None
             and probe_backend is backend
@@ -477,10 +539,13 @@ def gen(
             and not eff_provider.setup
         ):
             eff_sim_version = "FAKE-SIM 1.0"
-        elif eff_sim_version is None:
+        elif eff_sim_version is None and not (has_libraries and backend.lib_unverified):
             eff_sim_version = detect_sim_version(probe_backend, eff_provider, root)
         key_sim_version = eff_sim_version
-        if key_sim_version is None and type(eff_provider.transport) is not LocalTransport:
+        if key_sim_version is None and (
+            (has_libraries and backend.lib_unverified)
+            or type(eff_provider.transport) is not LocalTransport
+        ):
             key_sim_version = f"unverified:{plan.run_id}"
 
         packages = package_snapshot(config)
@@ -505,6 +570,7 @@ def gen(
                 b_root = _b_root(config, eff_provider)
             build_keys = _pkg_build_keys(config, eff_provider, plan, build_keys, b_root)
         plan.builds = build_keys
+        _set_plan_libraries(plan, bk.lib_keys, b_root, rebuild=rebuild)
 
         for mode, reasons in bk.non_reusable.items():
             if reasons:
@@ -553,6 +619,7 @@ def gen(
         return {
             "run_id": plan.run_id,
             "builds": dict(plan.builds),
+            **({"lib_builds": plan.lib_builds} if plan.lib_builds else {}),
             "manifest": manifest,
             "non_reusable": bk.non_reusable,
         }
@@ -638,12 +705,13 @@ def _check_build_outputs(
     modes: Sequence[str],
 ) -> None:
     root = Path(config.root)
+    _check_library_outputs(config, plan, provider, backend, modes)
     for mode in modes:
         key = plan.builds.get(mode)
         if not key:
             continue
         rel_dir = build_path(mode, plan.simulator, key)
-        if _build_ready(config, provider, rel_dir):
+        if _build_ready(config, provider, rel_dir, plan=plan, mode=mode):
             continue
         log_rel = f"{rel_dir}/build.log"
         log_text = _read_remote_or_local(provider, log_rel)
@@ -657,6 +725,42 @@ def _check_build_outputs(
             file=root / log_rel,
             line=err_line,
             hint=f"inspect build log: {log_rel}",
+        )
+
+
+def _check_library_outputs(
+    config: Config,
+    plan: Plan,
+    provider: Provider,
+    backend: Backend,
+    modes: Sequence[str],
+) -> None:
+    for mode in modes:
+        if mode not in plan.lib_builds:
+            continue
+        missing, _ = _mode_library_readiness(config, provider, plan, mode)
+        if not missing:
+            continue
+        directories = library_dirs(plan, mode)
+        recent_facts = {}
+        for name in missing:
+            facts = _read_remote_or_local(provider, f"{directories[name]}/job.facts")
+            if f"\nrun_id={plan.run_id}\n" in f"\n{facts}\n":
+                recent_facts[name] = facts
+        name = next(iter(recent_facts), missing[0])
+        directory = directories[name]
+        log_rel = f"{directory}/build.log"
+        text = _read_remote_or_local(provider, log_rel)
+        line, detail = _first_build_error(text, backend)
+        facts = recent_facts.get(name, "")
+        infrastructure = not facts or "SOLOUVM-LIB-INFRA:" in text or "\nrc=127\n" in f"\n{facts}\n"
+        error = InfraError if infrastructure else BuildError
+        label = f"library {name!r} failed for mode {mode!r} (key {plan.lib_builds[mode][name]})"
+        raise error(
+            f"{label}: {detail}" if detail else label,
+            file=Path(config.root) / log_rel,
+            line=line,
+            hint=f"inspect library build log: {log_rel}",
         )
 
 
@@ -725,6 +829,9 @@ def _gen_manifest(root: Path, plan: Plan, config: Config | None = None) -> list[
                 manifest.append(rel)
     if config is not None:
         manifest.extend(package_sync_files(root, config))
+        manifest.extend(recorded_library_artifacts(plan, _backend_for(config)))
+        if plan.lib_builds and plan.sim_builtin == "vcs":
+            manifest.append(".solouvm/gen/bin/vcs_wave.tcl")
     return sorted(set(manifest))
 
 
@@ -827,7 +934,7 @@ class _BuildMonitor:
         self._is_local = isinstance(provider.transport, LocalTransport)
 
         ordered_modes = list(dict.fromkeys(m for m in modes if plan.builds.get(m)))
-        self._use_prefix = prefix_always or len(ordered_modes) > 1
+        self._use_prefix = prefix_always or len(ordered_modes) > 1 or bool(plan.lib_builds)
         self.pre_cached: list[tuple[str, str]] = []
         self.active_modes: list[tuple[str, str]] = []
         self._started: set[str] = set()
@@ -836,22 +943,35 @@ class _BuildMonitor:
         self._stale_stats: dict[str, tuple[int, int] | None] = {}
         self._stale_cleared: set[str] = set()
         self._cached_announced = False
+        self._directories: dict[str, str] = {}
 
         for mode in ordered_modes:
             key = plan.builds[mode]
             rel_dir = build_path(mode, self._plan.simulator, key)
-            if _build_ready(config, provider, rel_dir):
-                self.pre_cached.append((mode, key))
+            if mode in plan.lib_builds:
+                missing, ready = _mode_library_readiness(config, provider, plan, mode)
+                for name, path in library_dirs(plan, mode).items():
+                    self._add(
+                        f"lib/{mode}/{name}", plan.lib_builds[mode][name], path, name not in missing
+                    )
             else:
-                self.active_modes.append((mode, key))
-                if self._is_local:
-                    log_path = self._tailer.local_path(f"{rel_dir}/build.log")
-                    try:
-                        st = log_path.stat()
-                    except OSError:
-                        self._stale_stats[mode] = None
-                    else:
-                        self._stale_stats[mode] = (st.st_mtime_ns, st.st_size)
+                ready = _build_ready(config, provider, rel_dir)
+            self._add(mode, key, rel_dir, ready)
+
+    def _add(self, label: str, key: str, directory: str, ready: bool) -> None:
+        self._directories[label] = directory
+        if ready:
+            self.pre_cached.append((label, key))
+            return
+        self.active_modes.append((label, key))
+        if self._is_local:
+            log_path = self._tailer.local_path(f"{directory}/build.log")
+            try:
+                stat = log_path.stat()
+            except OSError:
+                self._stale_stats[label] = None
+            else:
+                self._stale_stats[label] = (stat.st_mtime_ns, stat.st_size)
 
     @property
     def all_done(self) -> bool:
@@ -919,7 +1039,7 @@ class _BuildMonitor:
         for mode, key in self.active_modes:
             if mode in self._done:
                 continue
-            rel_dir = build_path(mode, self._plan.simulator, key)
+            rel_dir = self._directories[mode]
             facts = self._read_build_facts(f"{rel_dir}/job.facts")
             if facts is None:
                 continue
@@ -1312,6 +1432,7 @@ def build(
             "run_id": plan.run_id,
             "dry_run": True,
             "builds": dict(plan.builds),
+            **({"lib_builds": plan.lib_builds} if plan.lib_builds else {}),
             "files": manifest,
             "commands": [shlex.join(make_cmd)],
         }
@@ -1454,6 +1575,7 @@ def build(
     return {
         "run_id": plan.run_id,
         "builds": dict(plan.builds),
+        **({"lib_builds": plan.lib_builds} if plan.lib_builds else {}),
         "modes": selected_modes,
         "ok": True,
     }
@@ -1723,6 +1845,19 @@ def _launch_make(
     budget_desc = f"{eff_budget_label:g}s" if eff_budget_label is not None else "time"
 
     run_mk_rel = f".solouvm/runs/{plan.run_id}/run.mk"
+    requested_jobs = {
+        target.removeprefix("run/") for target in targets if target.startswith("run/")
+    }
+    library_modes = (
+        sorted({job.build for job in plan.jobs if job.job_id in requested_jobs})
+        if requested_jobs
+        else list(plan.lib_builds)
+    )
+    repair_libraries = any(
+        not _mode_library_readiness(config, provider, plan, mode)[1]
+        for mode in library_modes
+        if mode in plan.lib_builds
+    )
     n_jobs = provider.launcher.jobs(jobs)
     assigns: dict[str, str] = {
         "TRY": str(try_num),
@@ -1764,7 +1899,9 @@ def _launch_make(
     poll_interval = 0.15 if isinstance(provider.transport, LocalTransport) else 1.0
 
     build_monitor: _BuildMonitor | None = None
-    if any(t == "regress" or t == "build" or t.startswith("build/") for t in targets):
+    if repair_libraries or any(
+        t == "regress" or t == "build" or t.startswith("build/") for t in targets
+    ):
         mon_modes = sorted({j.build for j in plan.jobs} or set(plan.builds))
         build_monitor = _BuildMonitor(
             config=config,
@@ -1997,6 +2134,10 @@ def _launch_make(
                         f"launch.sh exited unexpectedly with code {rc}",
                         code="PROVIDER_FAILED",
                         hint=_launcher_failure_hint(run_path),
+                    )
+                if rc and plan.lib_builds:
+                    _check_library_outputs(
+                        config, plan, provider, _backend_for(config), library_modes
                     )
         except KeyboardInterrupt:
             _stop_b_processes(config=config, provider=provider, run_id=plan.run_id)
@@ -2317,6 +2458,7 @@ def run_regression(
             "run_id": plan.run_id,
             "dry_run": True,
             "builds": dict(plan.builds),
+            **({"lib_builds": plan.lib_builds} if plan.lib_builds else {}),
             "files": manifest,
             "commands": [shlex.join(make_cmd)],
         }
@@ -2450,8 +2592,16 @@ def run_regression(
                     key = plan.builds.get(mode)
                     ok_modes[mode] = bool(
                         key
-                        and _build_ready(config, provider, build_path(mode, plan.simulator, key))
+                        and _build_ready(
+                            config,
+                            provider,
+                            build_path(mode, plan.simulator, key),
+                            plan=plan,
+                            mode=mode,
+                        )
                     )
+                if not build_stopped and plan.lib_builds and not any(ok_modes.values()):
+                    _check_library_outputs(config, plan, provider, _backend_for(config), mon_modes)
                 hooks.run_hook(
                     phase="post",
                     stage="build",
@@ -3008,7 +3158,15 @@ def status_run(
         active_build = any(
             provider.transport.exists(f"{build_path(mode, plan.simulator, key)}.lock")
             for mode, key in plan.builds.items()
+        ) or any(
+            provider.transport.exists(f"{directory}{suffix}")
+            for mode in plan.lib_builds
+            for directory in library_dirs(plan, mode).values()
+            for suffix in (".lock", ".guard.lock")
         )
+        lib_status = {
+            mode: _mode_library_readiness(config, provider, plan, mode) for mode in plan.lib_builds
+        }
         running_flag = (  # type: ignore[arg-type]
             controller_is_active(run_dir(root, actual_run_id))
             or active_build
@@ -3019,6 +3177,16 @@ def status_run(
             "run_id": actual_run_id,
             **run_identity(root, plan),
             "active": running_flag,
+            **(
+                {
+                    "build_ready": {mode: ready for mode, (_, ready) in lib_status.items()},
+                    "libraries_missing": {
+                        mode: missing for mode, (missing, _) in lib_status.items()
+                    },
+                }
+                if lib_status
+                else {}
+            ),
             "summary": summary,
             "jobs": [
                 {
@@ -3373,6 +3541,44 @@ def clean_project(
     if all_files:
         has_local = (root / ".solouvm").exists()
         has_remote = is_remote and provider.transport.exists(".solouvm")
+        library_root = ".solouvm/build/libs"
+        has_remote_libraries = has_remote and provider.transport.exists(library_root)
+        if (root / library_root).exists() or has_remote_libraries:
+            active = (
+                [
+                    entry.name
+                    for entry in runs_dir(root).iterdir()
+                    if entry.is_dir() and not entry.is_symlink() and run_is_active(entry)
+                ]
+                if runs_dir(root).is_dir()
+                else []
+            )
+            libraries_in_use = any(
+                next((root / library_root).glob(pattern), None) is not None
+                for pattern in ("*/*/*/*/.users/*", "*/*/*/*.lock")
+            )
+            if not active and not libraries_in_use and has_remote_libraries:
+                rc = provider.transport.exec(
+                    [
+                        "sh",
+                        "-c",
+                        'for path in "$1"/*/*/*/*/.users/* "$1"/*/*/*/*.lock; do '
+                        '[ ! -e "$path" ] && [ ! -L "$path" ] || exit 3; done; exit 0',
+                        "solouvm",
+                        library_root,
+                    ],
+                    cwd=".",
+                    check=False,
+                )
+                if rc not in (0, 3):
+                    raise InfraError("could not check for active library caches on B")
+                libraries_in_use = rc == 3
+            if (
+                active
+                or libraries_in_use
+                or (is_remote and _active_runs(config, provider, use_plan_provider=True))
+            ):
+                raise RunActiveError("cannot clean library caches while a run is active")
         if has_local or has_remote:
             _rm_path(provider, root, ".solouvm", local_only=local_only)
             removed.append(".solouvm")
@@ -3399,6 +3605,33 @@ def clean_project(
             and status_run(config=config, provider=provider, run_id=actual)["active"]
         ):
             raise RunActiveError(f"cannot clean active run {actual!r}", hint="stop the run first")
+        plan_path = run_path / "plan.json"
+        if plan_path.is_file():
+            plan = read_plan(plan_path)
+            if plan.lib_builds:
+                candidates = {
+                    build_path(mode, plan.simulator, key) for mode, key in plan.builds.items()
+                }
+                for other in runs_dir(root).glob("*/plan.json"):
+                    if other == plan_path or other.parent.is_symlink():
+                        continue
+                    try:
+                        previous = read_plan(other)
+                    except ConfigError:
+                        candidates.clear()
+                        break
+                    candidates.difference_update(
+                        build_path(mode, previous.simulator, key)
+                        for mode, key in previous.builds.items()
+                    )
+                for directory in sorted(candidates):
+                    if not any(
+                        (root / f"{directory}{suffix}").exists()
+                        or (is_remote and provider.transport.exists(f"{directory}{suffix}"))
+                        for suffix in (".lock", ".guard.lock")
+                    ):
+                        _rm_path(provider, root, directory, local_only=local_only)
+                        removed.append(directory)
         rel = f".solouvm/runs/{actual}"
         _rm_path(provider, root, rel, local_only=local_only)
         removed.append(rel)
@@ -3422,7 +3655,10 @@ def clean_project(
         return bool(status_run(config=config, provider=run_provider, run_id=run)["active"])
 
     def remote_build_active(label: str) -> bool:
-        return is_remote and provider.transport.exists(f".solouvm/build/{label}.lock")
+        return is_remote and any(
+            provider.transport.exists(f".solouvm/build/{label}{suffix}")
+            for suffix in (".lock", ".guard.lock")
+        )
 
     pruned = prune_history(
         root,
@@ -3439,6 +3675,24 @@ def clean_project(
         ]
         for rel in remote_rels:
             if rel.startswith(".solouvm/build/") and (provider.transport.exists(f"{rel}.lock")):
+                continue
+            if rel.startswith(".solouvm/build/libs/") and len(rel.split("/")) == 7:
+                rc, _ = provider.transport.exec_output(
+                    [
+                        "sh",
+                        "-c",
+                        'guard="$1.guard.lock"; mkdir "$guard" || exit 1; '
+                        'trap \'rmdir "$guard"\' EXIT; test ! -e "$1.lock" || exit 1; '
+                        'for user in "$1/.users/"*; do test ! -e "$user" || exit 1; done; '
+                        'rm -rf -- "$1"',
+                        "solouvm",
+                        rel,
+                    ],
+                    cwd=".",
+                    check=False,
+                )
+                if rc:
+                    ui.warning(f"could not prune library cache on {provider.name}: {rel}")
                 continue
             if rel.startswith(".solouvm/runs/") and _launch_pid_alive(
                 provider, rel.rsplit("/", 1)[-1]

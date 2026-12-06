@@ -795,6 +795,7 @@ class Plan:
     simulator: str | None = None
     sim_builtin: str | None = None
     packages: list[str] | None = None
+    lib_builds: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
     def legacy(self) -> bool:

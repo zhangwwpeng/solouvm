@@ -10,7 +10,7 @@ import platform
 import re
 import tempfile
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -71,6 +71,7 @@ class BuildKeyResult:
 
     keys: dict[str, str]
     non_reusable: dict[str, list[str]]
+    lib_keys: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 class _HashCache:
@@ -280,6 +281,154 @@ def _resolve_include(
     return None
 
 
+def _library_unit_key(
+    config: Config,
+    files: PkgFileList,
+    mode: str,
+    cache: _HashCache,
+    metadata: object,
+    run_id: str,
+) -> tuple[str, list[str]]:
+    resolution = files.resolution
+    assert resolution is not None
+    root = config.root.resolve()
+    build = config.builds[mode]
+    hasher = hashlib.sha1()
+    project_incdirs = [*config.incdirs, *build.incdirs]
+    defines = [*config.defines, *build.defines]
+    _feed(
+        hasher,
+        "unified-lib-v1",
+        metadata,
+        mode,
+        build.coverage,
+        defines,
+        project_incdirs,
+        build.compile_opts,
+        package_options(files),
+    )
+    for source in resolution.sources:
+        _feed(hasher, "package", source.pkg.name, str(source.pkg.b_path or ""))
+    reasons: list[str] = []
+    incdirs: list[Path] = []
+    for raw in project_incdirs:
+        incdir = (root / raw).resolve()
+        if "$" in raw or "~" in raw or not incdir.is_relative_to(root) or not incdir.is_dir():
+            reasons.append(f"unverified project include directory {raw}")
+        incdirs.append(incdir)
+    for item in resolution.directives["incdirs"]:
+        assert item.path is not None
+        _feed(hasher, "incdir", item.pkg, item.path.pkg_path, str(item.path.pkg.b_path or ""))
+        incdirs.append(item.path.path)
+    for item in resolution.directives["defines"]:
+        _feed(hasher, "define", item.value)
+    include_roots = {root, *(source.pkg.root for source in resolution.sources)}
+    include_roots.update(
+        item.path.pkg.root for item in resolution.directives["incdirs"] if item.path is not None
+    )
+    inputs = []
+    group_rank = {group: index for index, group in enumerate(GROUPS)}
+    for source in resolution.sources:
+        entries = sorted(
+            (item for item in resolution.entries if item.pkg == source.pkg),
+            key=lambda item: group_rank[item.group],
+        )
+        for item in entries:
+            _feed(
+                hasher,
+                "source",
+                item.pkg.name,
+                item.group,
+                item.pkg_path,
+                cache.file_sha1(item.path),
+            )
+            inputs.append(item.path)
+        for item in resolution.directives["libs"]:
+            if item.pkg != source.pkg.name:
+                continue
+            _feed(hasher, "source directive", item.pkg, item.group, item.value)
+            if item.path is None:
+                continue
+            if item.value.startswith("-y "):
+                for relative, path in _iter_dir_files(item.path.path):
+                    _feed(hasher, "library directory entry", relative, cache.file_sha1(path))
+                    if path.suffix.lower() in {".v", ".sv", ".vh", ".svh"}:
+                        inputs.append(path)
+            else:
+                _feed(hasher, "library source", cache.file_sha1(item.path.path))
+                inputs.append(item.path.path)
+
+    seen = set(inputs)
+    for path in inputs:
+        text = strip_sv_comments(path.read_text(encoding="utf-8", errors="replace"))
+        includes = list(_SV_INCLUDE_RE.finditer(text))
+        if len(re.findall(r"`\s*include\b", text)) > len(includes):
+            reasons.append(f"nonliteral include in {path.name}")
+        for match in includes:
+            name = match.group(1).strip()
+            if "$" in name:
+                reasons.append(f"include path uses B-side env var: {name}")
+                continue
+            header = _resolve_include(name, path, incdirs, path.parent)
+            if header is None:
+                continue
+            try:
+                header = header.resolve()
+                if not any(header.is_relative_to(allowed) for allowed in include_roots):
+                    reasons.append(f"included file is outside project and package roots: {name}")
+                digest = cache.file_sha1(header)
+            except OSError as exc:
+                reasons.append(f"unreadable included file on A ({name}: {exc})")
+                continue
+            _feed(hasher, "resolved include", name, cache._cache_key(header), digest)
+            if header not in seen:
+                seen.add(header)
+                inputs.append(header)
+    if reasons:
+        _feed(hasher, "non_reusable_run_id", run_id)
+    return hasher.hexdigest()[:BUILDKEY_LEN], _dedupe_preserve(reasons)
+
+
+def _compute_library_keys(
+    config: Config,
+    files: PkgFileList,
+    backend: Backend,
+    modes: list[str],
+    cache: _HashCache,
+    metadata: object,
+    run_id: str,
+) -> BuildKeyResult:
+    assert files.resolution is not None
+    graph = files.resolution.library_deps
+    units = {name: files.compile_unit(name) for name in (*graph, None)}
+    result = BuildKeyResult({}, {})
+    for mode in modes:
+        keys: dict[str, str] = {}
+        for name, deps in graph.items():
+            keys[name], reasons = _library_unit_key(
+                config,
+                units[name],
+                mode,
+                cache,
+                (metadata, name, backend.lib_build, [(dep, keys[dep]) for dep in deps]),
+                run_id,
+            )
+            result.non_reusable.setdefault(mode, []).extend(
+                f"library {name}: {item}" for item in reasons
+            )
+        result.lib_keys[mode] = keys
+        result.keys[mode], reasons = _library_unit_key(
+            config,
+            units[None],
+            mode,
+            cache,
+            (metadata, config.top, backend.simv, backend.build_with_libs, list(keys.items())),
+            run_id,
+        )
+        result.non_reusable[mode].extend(reasons)
+    return result
+
+
 def compute_build_keys(
     *,
     config: Config,
@@ -316,6 +465,29 @@ def compute_build_keys(
         pkg_files = package_files(config, files)
         assert isinstance(pkg_files, PkgFileList) and pkg_files.resolution is not None
         resolution = pkg_files.resolution
+        if resolution.library_deps:
+            metadata = (
+                backend.family,
+                backend.name,
+                backend.setup,
+                backend.ntb_opts,
+                backend.lib_ref,
+                backend.lib_outputs,
+                backend.cov_build,
+                eff_provider_setup,
+                sim_version,
+                tool_abi or f"{platform.system()} {platform.machine()}",
+                solouvm_version,
+            )
+            try:
+                result = _compute_library_keys(
+                    config, pkg_files, backend, mode_list, cache, metadata, run_id
+                )
+            except OSError as exc:
+                raise ConfigError(f"cannot fingerprint library input: {exc}") from exc
+            if save_cache:
+                cache.save()
+            return result
         pkg_order = {source.pkg.name: index for index, source in enumerate(resolution.sources)}
         inputs = sorted(
             resolution.entries,

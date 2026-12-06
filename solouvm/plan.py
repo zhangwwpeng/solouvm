@@ -8,6 +8,7 @@ import json
 import math
 import os
 import random
+import re
 import tempfile
 from collections.abc import Callable, Sequence
 from datetime import datetime
@@ -501,6 +502,7 @@ def _plan_to_dict(plan: Plan) -> dict[str, object]:
             else {}
         ),
         **({"packages": plan.packages} if plan.packages is not None and not plan.legacy else {}),
+        **({"lib_builds": plan.lib_builds} if plan.lib_builds and not plan.legacy else {}),
         "selection": _ordered_selection(plan.selection),
         "builds": {k: plan.builds[k] for k in sorted(plan.builds)},
         "jobs": [_job_to_dict(job) for job in plan.jobs],
@@ -785,6 +787,32 @@ def read_plan(path: Path) -> Plan:
     for mode, key in builds.items():
         _validate_safe_segment(mode, "build mode", path)
         _validate_safe_segment(key, "build key", path)
+    lib_builds = data.get("lib_builds", {})
+    if not isinstance(lib_builds, dict) or (
+        lib_builds and (simulator is None or set(lib_builds) != set(builds))
+    ):
+        raise ConfigError(
+            "invalid plan lib_builds: expected a library map for every build mode", file=path
+        )
+    from solouvm.config.pkg import valid_lib_name
+
+    library_names: set[str] | None = None
+    for libraries in lib_builds.values():
+        if (
+            not isinstance(libraries, dict)
+            or not libraries
+            or any(not isinstance(name, str) or not valid_lib_name(name) for name in libraries)
+            or len({name.casefold() for name in libraries}) != len(libraries)
+            or (packages is not None and not set(libraries).issubset(packages))
+            or (library_names is not None and set(libraries) != library_names)
+        ):
+            raise ConfigError(
+                "invalid plan lib_builds: invalid or inconsistent library names", file=path
+            )
+        library_names = set(libraries)
+        for key in libraries.values():
+            if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+                raise ConfigError("invalid plan lib_builds: invalid library key", file=path)
     raw_jobs = data.get("jobs")
     if not isinstance(raw_jobs, list):
         raise ConfigError(
@@ -804,6 +832,7 @@ def read_plan(path: Path) -> Plan:
         simulator=simulator,
         sim_builtin=builtin,
         packages=packages,
+        lib_builds=lib_builds,
     )
 
 

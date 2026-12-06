@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,12 +19,14 @@ from solouvm.buildkey import compute_build_keys
 from solouvm.check.slang import generate_check_dotf
 from solouvm.cli import main
 from solouvm.config import load_config
-from solouvm.errors import ConfigError
+from solouvm.errors import ConfigError, RunActiveError
 from solouvm.gen.pkg import check_external_packages, package_files, package_options
 from solouvm.model import Plan
-from solouvm.paths import build_path, root_build_key
-from solouvm.pipeline import _b_root, _build_ready, gen
+from solouvm.paths import build_path, lib_build_path, root_build_key
+from solouvm.pipeline import _b_root, _build_ready, build, clean_project, gen, status_run
+from solouvm.plan import read_plan
 from solouvm.providers import get_provider
+from solouvm.providers.transport_local import LocalTransport
 
 
 def _write(path: Path, text: str = "// fixture\n") -> None:
@@ -281,8 +284,7 @@ def test_local_pkg_merge_normalizes_source_aliases(tmp_path: Path) -> None:
     [
         ('[use("one"), use("one")]', "duplicate use"),
         ('[use("missing")]', "unknown pkg"),
-        ('[use("one", lib=True)]', "libraries are not enabled"),
-        ('[use("one", lib="shared")]', "libraries are not enabled"),
+        ('[use("one", lib="shared")]', "expected a boolean or None"),
     ],
 )
 def test_config_rejects_invalid_use(tmp_path: Path, selections: str, message: str) -> None:
@@ -823,13 +825,521 @@ def test_pkg_doctor_reports_b_path_and_strict_a_errors(
     assert "solouvm.local.py" in config["hint"]
 
 
-def test_pkg_cli_rejects_library_request(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def _library_project(root: Path, *, dependent: bool = False) -> None:
+    _project(
+        root,
+        '"pkgs": {"alpha": {"path": "alpha"}, "beta": {"path": "beta"}, '
+        '"testbench": {"path": "testbench"}}, '
+        '"use": [use("alpha", lib=True), use("beta"), use("testbench")]',
+    )
+    _pkg(root, "alpha", metadata='INCDIRS = ["inc"]\nDEFINES = ["PRIVATE_ALPHA"]\n')
+    _write(root / "alpha/inc/alpha.svh", "`define ALPHA_HEADER 1\n")
+    _pkg(root, "beta", metadata="LIB = True\n" + ('DEPENDS = ["alpha"]\n' if dependent else ""))
+    if dependent:
+        _write(root / "beta/src.sv", '`include "alpha.svh"\n')
+    _pkg(root, "testbench", files='{"top": ["src.sv"]}')
+
+
+def _library_dir(root: Path, plan: dict, library: str) -> Path:
+    return root / lib_build_path(library, "default", "fake", plan["lib_builds"]["default"][library])
+
+
+@pytest.mark.parametrize("model", ["legacy", "unified", "libraries"])
+def test_builtin_include_keeps_build_keys_stable(tmp_path, capsys, model) -> None:
+    if model == "libraries":
+        _library_project(tmp_path)
+        _write(tmp_path / "alpha/src.sv", '`include "uvm_macros.svh"\n')
+        source = tmp_path / "testbench/src.sv"
+    elif model == "unified":
+        _project(tmp_path, '"pkgs": {"tb": {"path": "tb"}}, "use": [use("tb")]')
+        _pkg(tmp_path, "tb", files='{"top": ["src.sv"]}')
+        source = tmp_path / "tb/src.sv"
+    else:
+        _project(tmp_path, "")
+        _write(tmp_path / "filelist.py", 'FILES = {"top": ["src.sv"]}\n')
+        source = tmp_path / "src.sv"
+    _write(source, '`include "uvm_macros.svh"\n')
+
+    first = _run(tmp_path, capsys, "gen")
+    second = _run(tmp_path, capsys, "gen")
+    assert not list(tmp_path.rglob("uvm_macros.svh"))
+    assert first["run_id"] != second["run_id"]
+    assert first["builds"] == second["builds"]
+    assert not any(first["non_reusable"].values())
+    assert not any(second["non_reusable"].values())
+    if model == "libraries":
+        assert first["lib_builds"] == second["lib_builds"]
+
+
+@pytest.mark.parametrize(
+    ("include", "reason"),
+    [
+        ('"$B_HEADERS/defs.svh"', "B-side env var"),
+        ("`HEADER", "nonliteral include"),
+        ('"../../outside.svh"', "outside project and package roots"),
+    ],
+)
+def test_uncertain_library_include_salts_build_keys(tmp_path, capsys, include, reason) -> None:
+    root = tmp_path / "project"
+    _library_project(root)
+    _write(tmp_path / "outside.svh")
+    _write(root / "alpha/src.sv", f"`include {include}\n")
+    first = _run(root, capsys, "gen")
+    second = _run(root, capsys, "gen")
+    assert any(
+        message.startswith("library alpha:") and reason in message
+        for message in first["non_reusable"]["default"]
+    )
+    assert _library_dir(root, first, "alpha") != _library_dir(root, second, "alpha")
+    assert _library_dir(root, first, "beta") == _library_dir(root, second, "beta")
+    assert first["builds"] != second["builds"]
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_library_compile_unit_projects_filelist_fields(tmp_path, local) -> None:
+    root = tmp_path / "project"
+    external = tmp_path / "external"
+    _project(
+        root,
+        f'"pkgs": {{"alpha": {{"path": {str(external / "alpha")!r}, "b_path": "/farm/alpha"}}, '
+        '"beta": {"path": "beta"}, "tb": {"path": "tb"}}, '
+        '"use": [use("alpha", lib=True), use("beta", lib=True), use("tb")]',
+    )
+    _pkg(
+        external,
+        "alpha",
+        metadata='INCDIRS = ["inc"]\nDEFINES = ["PRIVATE_ALPHA"]\n',
+        files='["src.sv", "-v alpha.v"]',
+    )
+    _write(external / "alpha/inc/alpha.svh")
+    _write(external / "alpha/alpha.v")
+    _pkg(root, "beta", metadata='DEPENDS = ["alpha"]\nDEFINES = ["PRIVATE_BETA"]\n')
+    _pkg(root, "tb", metadata='DEFINES = ["MAIN"]\n', files='{"top": ["src.sv", "-v tb.v"]}')
+    _write(root / "tb/tb.v")
+    config = load_config(root)
+    files = package_files(config, local=local)
+    prefix = external.resolve() / "alpha" if local else Path("/farm/alpha")
+    for name, groups, define, libs in (
+        (
+            "alpha",
+            {"rtl": [f"{prefix}/src.sv"]},
+            "PRIVATE_ALPHA",
+            {"rtl": [f"-v {prefix}/alpha.v"]},
+        ),
+        ("beta", {"rtl": ["beta/src.sv"]}, "PRIVATE_BETA", {}),
+        (None, {"top": ["tb/src.sv"]}, "MAIN", {"top": ["-v tb/tb.v"]}),
+    ):
+        unit = files.compile_unit(name)
+        assert unit.local == local
+        assert package_files(config, unit, local=local) is unit
+        assert unit.groups == {"rtl": [], "tb": [], "top": [], **groups}
+        assert [entry.path for entry in unit.entries] == unit.files == next(iter(groups.values()))
+        assert unit.incdirs == {group: [f"{prefix}/inc"] for group in ("rtl", "tb", "top")}
+        assert unit.defines == {group: [define] for group in ("rtl", "tb", "top")}
+        assert unit.libs == {"rtl": [], "tb": [], "top": [], **libs}
+
+
+@pytest.mark.parametrize("unified", [False, True])
+def test_no_library_generation_has_only_standard_artifacts(tmp_path, capsys, unified) -> None:
+    if unified:
+        _project(tmp_path, '"pkgs": {"tb": {"path": "tb"}}, "use": [use("tb")]')
+        _pkg(tmp_path, "tb", files='{"top": ["src.sv"]}')
+    else:
+        _project(tmp_path, "")
+        _write(tmp_path / "filelist.py", 'FILES = {"top": ["src.sv"]}\n')
+        _write(tmp_path / "src.sv")
+    generated = _run(tmp_path, capsys, "gen")
+    run_dir = tmp_path / ".solouvm/runs" / generated["run_id"]
+    gen_dir = tmp_path / ".solouvm/gen"
+    assert {path.name for path in gen_dir.iterdir()} == {
+        "bin",
+        "filelist.f",
+        "filelist.rtl.f",
+        "filelist.tb.f",
+        "filelist.top.f",
+        "filelist.f.README",
+    }
+    assert {path.name for path in (gen_dir / "bin").iterdir()} == {
+        "fake_sim.sh",
+        "launch.sh",
+        "run_job.sh",
+    }
+    manifest = set(generated["manifest"])
+    assert {rel for rel in manifest if rel.startswith(".solouvm/gen/")} == {
+        path.relative_to(tmp_path).as_posix() for path in gen_dir.rglob("*") if path.is_file()
+    }
+    assert not any(rel.startswith(".solouvm/build/libs/") for rel in manifest)
+    assert not (tmp_path / ".solouvm/build/libs").exists()
+    assert "lib_builds" not in generated
+    assert "lib_builds" not in json.loads((run_dir / "plan.json").read_text())
+    makefile = (run_dir / "run.mk").read_text()
+    for marker in (
+        "lib_job.sh",
+        "fake_lib.sh",
+        "force-lib-check",
+        ".libs-ready",
+        ".solouvm/build/libs",
+    ):
+        assert marker not in makefile
+    status = _run(tmp_path, capsys, "status", "--run", generated["run_id"])
+    assert status.keys().isdisjoint({"build_ready", "libraries_missing", "lib_builds"})
+
+
+@pytest.mark.parametrize("activity", [".lock", ".guard.lock", "/.users/host.123"])
+def test_remote_library_cache_activity(tmp_path, capsys, activity) -> None:
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = tmp_path / "project"
+    remote_root = tmp_path / "remote"
+    _library_project(root)
+    generated = _run(root, capsys, "gen")
+    run_id = generated["run_id"]
+    config = load_config(root)
+    provider = replace(get_provider(config), transport=RemoteTransport(remote_root))
+    remote_library = _library_dir(root, generated, "alpha").relative_to(root)
+    resource = remote_root / f"{remote_library.as_posix()}{activity}"
+    resource.mkdir(parents=True)
+    if activity != "/.users/host.123":
+        assert status_run(config=config, provider=provider, run_id=run_id)["active"]
+        resource.rmdir()
+        assert not status_run(config=config, provider=provider, run_id=run_id)["active"]
+        resource.mkdir()
+    with pytest.raises(RunActiveError):
+        clean_project(config=config, provider=provider, all_files=True)
+    assert resource.is_dir() and (root / ".solouvm").is_dir()
+    clean_project(config=config, provider=provider, all_files=True, local_only=True)
+    assert resource.is_dir() and not (root / ".solouvm").exists()
+    resource.rmdir()
+    cleaned = clean_project(config=config, provider=provider, all_files=True)
+    assert cleaned["removed"] == [".solouvm"]
+    assert not (remote_root / ".solouvm").exists()
+
+
+@pytest.mark.parametrize("healthy_cache", [False, True])
+def test_regress_library_failure_respects_mode_readiness(
+    tmp_path, capsys, monkeypatch, healthy_cache
 ) -> None:
-    _project(tmp_path, '"pkgs": {"rtl": {"path": "rtl"}}, "use": [use("rtl", lib=True)]')
-    _pkg(tmp_path, "rtl")
-    error = _run(tmp_path, capsys, "gen", code=2)
-    assert error["code"] == "CFG_INVALID" and "libraries are not enabled" in error["message"]
+    _library_project(tmp_path)
+    config = tmp_path / "solouvm.conf.py"
+    config.write_text(config.read_text() + 'CFG["builds"] = {"healthy": {}, "broken": {}}\n')
+    _write(
+        tmp_path / "case.py",
+        "from solouvm import Case\n"
+        'CASES = [Case(name="good", build="healthy"), Case(name="bad", build="broken")]\n',
+    )
+    if healthy_cache:
+        _run(tmp_path, capsys, "build", "--build", "healthy", "-j2")
+    monkeypatch.setenv("SOLOUVM_FAKE_LIB_FAIL", "alpha")
+
+    result = _run(tmp_path, capsys, "regress", "-j2", code=2)
+    if healthy_cache:
+        jobs = {job["case"]: job for job in result["jobs"]}
+        assert jobs["good"]["status"] == "pass"
+        assert jobs["bad"]["status"] == "error"
+        assert "alpha" in jobs["bad"]["reason"]
+    else:
+        assert result["code"] == "BUILD_FAILED"
+        assert "alpha" in result["message"] and result["file"].endswith("build.log")
+
+
+def test_library_build_parallel_repair_and_failure(tmp_path, capsys, monkeypatch) -> None:
+    _library_project(tmp_path)
+    barrier = tmp_path / "barrier"
+    monkeypatch.setenv("SOLOUVM_FAKE_LIB_BARRIER", str(barrier))
+    preview = _run(tmp_path, capsys, "build", "--dry-run", "-j2")
+    assert any(path.endswith("/lib_job.sh") for path in preview["files"])
+    first = _run(tmp_path, capsys, "build", "-j2")
+    assert {path.name for path in barrier.iterdir()} == {"alpha", "beta"}
+    assert first["lib_builds"] == preview["lib_builds"]
+    monkeypatch.delenv("SOLOUVM_FAKE_LIB_BARRIER")
+    alpha = _library_dir(tmp_path, first, "alpha")
+    beta = _library_dir(tmp_path, first, "beta")
+    main_dir = tmp_path / build_path("default", "fake", first["builds"]["default"])
+    run = tmp_path / ".solouvm/runs" / first["run_id"]
+    plan = read_plan(run / "plan.json")
+    assert plan.lib_builds == first["lib_builds"]
+    assert "+define+PRIVATE_ALPHA" in (alpha / "filelist.f").read_text()
+    assert "alpha/src.sv" not in (beta / "filelist.f").read_text()
+    assert "alpha/src.sv" not in (main_dir / "filelist.f").read_text()
+    assert "alpha/inc" in (main_dir / "filelist.f").read_text()
+    assert "PRIVATE_ALPHA" not in (main_dir / "filelist.f").read_text()
+    assert "consumed library" in (main_dir / "build.log").read_text()
+    makefile = (run / "run.mk").read_text()
+    assert "$(L_default_alpha)/.ok: force-lib-check" in makefile
+    assert "$(L_default_beta)/.ok: force-lib-check" in makefile
+    assert "$(L_default_alpha)/.ok $(L_default_beta)/.ok $(B_default)/.libs-ready" in makefile
+    previous_main = (main_dir / "job.facts").read_bytes()
+    previous_beta = (beta / "job.facts").read_bytes()
+    (alpha / ".work/library.out").unlink()
+    monkeypatch.setenv("SOLOUVM_FAKE_LIB_FAIL", "alpha")
+    failure = _run(tmp_path, capsys, "build", code=2)
+    assert failure["code"] == "BUILD_FAILED"
+    assert "alpha" in failure["message"] and failure["file"].endswith("build.log")
+    assert (main_dir / "job.facts").read_bytes() == previous_main
+    status = _run(tmp_path, capsys, "status", "--run", first["run_id"])
+    assert status["build_ready"] == {"default": False}
+    assert status["libraries_missing"] == {"default": ["alpha"]}
+    monkeypatch.delenv("SOLOUVM_FAKE_LIB_FAIL")
+    config = load_config(tmp_path)
+    build(config=config, plan=plan, provider=get_provider(config), _skip_gen=True)
+    capsys.readouterr()
+    assert (alpha / ".work/library.out").is_file()
+    (alpha / ".ok").unlink()
+    _run(tmp_path, capsys, "build", "-j2")
+    assert (alpha / ".ok").is_file()
+    assert (beta / "job.facts").read_bytes() == previous_beta
+    _write(tmp_path / "alpha/src.sv", "// independent library change\n")
+    changed = _run(tmp_path, capsys, "build", "-j2")
+    assert _library_dir(tmp_path, changed, "alpha") != alpha
+    assert _library_dir(tmp_path, changed, "beta") == beta
+    assert changed["builds"] != first["builds"]
+    assert (beta / "job.facts").read_bytes() == previous_beta
+
+
+def test_library_compile_keys_and_visibility(tmp_path, capsys) -> None:
+    _library_project(tmp_path, dependent=True)
+    initial = _run(tmp_path, capsys, "build", "-j2")
+    beta = _library_dir(tmp_path, initial, "beta")
+    alpha = _library_dir(tmp_path, initial, "alpha")
+    beta_filelist = (beta / "filelist.f").read_text()
+    assert "alpha/inc" in beta_filelist and "PRIVATE_ALPHA" not in beta_filelist
+    assert "consumed library" in (beta / "build.log").read_text()
+    run_mk = tmp_path / ".solouvm/runs" / initial["run_id"] / "run.mk"
+    assert "$(L_default_beta)/.ok: $(L_default_alpha)/.ok force-lib-check" in run_mk.read_text()
+    _write(tmp_path / "alpha/inc/alpha.svh", "`define ALPHA_HEADER 2\n")
+    header_change = _run(tmp_path, capsys, "build")
+    assert _library_dir(tmp_path, header_change, "alpha") == alpha
+    assert _library_dir(tmp_path, header_change, "beta") != beta
+    _write(tmp_path / "testbench/src.sv", "// changed main\n")
+    main_change = _run(tmp_path, capsys, "build")
+    assert main_change["lib_builds"] == header_change["lib_builds"]
+    assert main_change["builds"] != header_change["builds"]
+    _write(tmp_path / "alpha/src.sv", "// changed library\n")
+    source_change = _run(tmp_path, capsys, "build")
+    assert _library_dir(tmp_path, source_change, "alpha") != alpha
+    assert _library_dir(tmp_path, source_change, "beta") != _library_dir(
+        tmp_path, header_change, "beta"
+    )
+    rebuilt = _run(tmp_path, capsys, "build", "--rebuild")
+    assert rebuilt["builds"] != source_change["builds"]
+    assert all(
+        _library_dir(tmp_path, rebuilt, name) != _library_dir(tmp_path, source_change, name)
+        for name in ("alpha", "beta")
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "metadata", "files", "simulator", "message"),
+    [
+        ("work", "", '["src.sv"]', "fake", "reserved"),
+        ("line-name", "", '["src.sv"]', "fake", "invalid"),
+        ("alpha", "", '{"top": ["src.sv"]}', "fake", "top"),
+        ("alpha", "", "[]", "fake", "empty library"),
+        ("alpha", 'DEPENDS = ["testbench"]\n', '["src.sv"]', "fake", "non-library"),
+        ("alpha", "", '["src.sv"]', "verilator", "no library support"),
+    ],
+)
+def test_library_config_rejects_invalid_units(
+    tmp_path, capsys, name, metadata, files, simulator, message
+):
+    _project(
+        tmp_path,
+        f'"pkgs": {{{name!r}: {{"path": "libsrc"}}, "testbench": {{"path": "testbench"}}}}, '
+        f'"use": [use({name!r}, lib=True), use("testbench")]',
+    )
+    stop = tmp_path / "solouvm.conf.py"
+    stop.write_text(stop.read_text().replace('"fake"', f'"{simulator}"'))
+    _pkg(tmp_path, "libsrc", metadata=metadata, files=files)
+    _pkg(tmp_path, "testbench")
+    result = _run(tmp_path, capsys, "gen", code=2)
+    assert result["code"] == "CFG_INVALID"
+    assert name in result["message"] and message in result["message"]
+
+
+def test_library_opt_out_and_dotf_only_library(tmp_path, capsys) -> None:
+    _project(
+        tmp_path,
+        '"pkgs": {"dotf": {"dotf": "legacy/sources.f", "lib": True}, '
+        '"declared": {"path": "src"}}, "use": [use("dotf"), use("declared", lib=False)]',
+    )
+    _pkg(tmp_path, "src", metadata="LIB = True\n", files='{"top": ["src.sv"]}')
+    _write(tmp_path / "legacy/sources.f", "-y cells\n")
+    _write(tmp_path / "legacy/cells/gate.v")
+    generated = _run(tmp_path, capsys, "gen")
+    assert set(generated["lib_builds"]["default"]) == {"dotf"}
+    assert "-y" in (_library_dir(tmp_path, generated, "dotf") / "filelist.f").read_text()
+
+
+def test_library_legacy_and_duplicate_names(tmp_path, capsys) -> None:
+    from solouvm.collect.files import load_filelist
+
+    _project(tmp_path, "")
+    _pkg(tmp_path, ".", metadata="LIB = True\n")
+    with pytest.raises(ConfigError, match="named package") as error:
+        load_filelist(tmp_path)
+    assert error.value.code == "CFG_INVALID"
+    assert "implicit project" in _run(tmp_path, capsys, "gen", code=2)["message"]
+    _project(
+        tmp_path,
+        '"pkgs": {"Name": {"path": "first"}, "name": {"path": "second"}}, '
+        '"use": [use("Name", lib=True), use("name", lib=True)]',
+    )
+    _pkg(tmp_path, "first")
+    _pkg(tmp_path, "second")
+    assert "duplicate library" in _run(tmp_path, capsys, "gen", code=2)["message"]
+
+
+@pytest.mark.parametrize("backend", ["vcs", "xrun"])
+def test_library_vendor_templates_only(tmp_path, capsys, monkeypatch, backend) -> None:
+    _library_project(tmp_path, dependent=True)
+    config = tmp_path / "solouvm.conf.py"
+    config.write_text(config.read_text().replace('"fake"', f'"{backend}"'))
+
+    def unexpected_probe(*args):
+        pytest.fail("template-only library generation must not probe the version")
+
+    monkeypatch.setattr("solouvm.pipeline.detect_sim_version", unexpected_probe)
+    generated = _run(tmp_path, capsys, "gen")
+    unverified = _run(tmp_path, capsys, "gen")
+    assert generated["builds"] != unverified["builds"]
+    assert generated["lib_builds"] != unverified["lib_builds"]
+
+    project_config = load_config(tmp_path)
+    provider = get_provider(project_config)
+    explicit = []
+    for run_id in ("vendor-one", "vendor-two"):
+        plan = Plan(
+            run_id, datetime.now(timezone.utc), None, provider.name, {}, {"default": ""}, []
+        )
+        explicit.append(
+            gen(config=project_config, plan=plan, provider=provider, sim_version="test")
+        )
+        env_path = tmp_path / ".solouvm/runs" / run_id / "env.json"
+        assert json.loads(env_path.read_text())["simulator"]["version"] == "test"
+    assert explicit[0]["builds"] == explicit[1]["builds"]
+    assert explicit[0]["lib_builds"] == explicit[1]["lib_builds"]
+    run = tmp_path / ".solouvm/runs" / generated["run_id"]
+    makefile = (run / "run.mk").read_text()
+    assert "待实机验证" in makefile
+    assert not any(path.endswith("fake_lib.sh") for path in generated["manifest"])
+    if backend == "vcs":
+        assert "vlogan" in makefile and "-work alpha" in makefile
+        assert (
+            len([path for path in generated["manifest"] if path.endswith("synopsys_sim.setup")])
+            == 3
+        )
+    else:
+        assert "-makelib" in makefile and "-reflib" in makefile
+
+
+def test_library_history_pruning_and_plan_validation(tmp_path, capsys) -> None:
+    from solouvm.history import prune_history
+
+    _library_project(tmp_path)
+    first = _run(tmp_path, capsys, "regress", "-j2")
+    run_id = first["run_id"]
+    plan_path = tmp_path / ".solouvm/runs" / run_id / "plan.json"
+    plan_data = json.loads(plan_path.read_text())
+    plan = read_plan(plan_path)
+    old = {"lib_builds": plan.lib_builds}
+    initial_alpha = _library_dir(tmp_path, old, "alpha")
+    beta = _library_dir(tmp_path, old, "beta")
+    invalid_path = tmp_path / "bad-plan.json"
+    plan_data["lib_builds"]["default"]["alpha"] = "../escape"
+    _write(invalid_path, json.dumps(plan_data))
+    with pytest.raises(ConfigError, match="invalid library key"):
+        read_plan(invalid_path)
+    _run(tmp_path, capsys, "clean", "--run", run_id)
+    assert (initial_alpha / ".ok").exists() and (beta / ".ok").exists()
+    _write(tmp_path / "alpha/src.sv", "// changed after cleaning the run")
+    second = _run(tmp_path, capsys, "build")
+    guard = initial_alpha.with_name(initial_alpha.name + ".guard.lock")
+    guard.mkdir()
+    assert prune_history(tmp_path, keep=1)["removed_builds"] == []
+    guard.rmdir()
+    users = initial_alpha / ".users"
+    users.mkdir(exist_ok=True)
+    lease = users / "consumer"
+    lease.touch()
+    assert prune_history(tmp_path, keep=1)["removed_builds"] == []
+    lease.unlink()
+    assert (
+        initial_alpha.relative_to(tmp_path / ".solouvm/build").as_posix()
+        in (prune_history(tmp_path, keep=1)["removed_builds"])
+    )
+    assert (beta / ".ok").exists()
+    assert (_library_dir(tmp_path, second, "alpha") / ".ok").exists()
+    _run(tmp_path, capsys, "clean", "--all")
+    assert not (tmp_path / ".solouvm").exists()
+
+
+def test_library_same_key_builds_share_publication(tmp_path) -> None:
+    _library_project(tmp_path)
+    repo = Path(__file__).resolve().parents[1]
+    command = [sys.executable, "-m", "solouvm", "-c", str(tmp_path), "--json", "build", "-j2"]
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(repo),
+        "SOLOUVM_FAKE_LIB_BARRIER": str(tmp_path / "barrier"),
+    }
+    processes = [
+        subprocess.Popen(
+            command,
+            cwd=tmp_path,
+            env={**env, "SOLOUVM_RUN_ID": run_id},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for run_id in ("parallel-one", "parallel-two")
+    ]
+    try:
+        events = []
+        for process in processes:
+            stdout, stderr = process.communicate(timeout=20)
+            assert process.returncode == 0, (stdout, stderr)
+            events.extend(
+                json.loads(line)
+                for line in stdout.splitlines()
+                if line.startswith("{") and line.endswith("}")
+            )
+        started_libraries = [
+            event["mode"]
+            for event in events
+            if event.get("event") == "build_start" and event["mode"].startswith("lib/")
+        ]
+        assert sorted(started_libraries) == ["lib/default/alpha", "lib/default/beta"]
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "error"),
+    [
+        ("SOLOUVM_FAKE_LIB_NO_OUTPUT", "alpha", "BUILD_FAILED"),
+        ("SOLOUVM_TIMEOUT_IMPL", "unknown-test-value", "PROVIDER_FAILED"),
+    ],
+)
+def test_library_failure_codes_for_missing_output_and_environment(
+    tmp_path,
+    capsys,
+    monkeypatch,
+    variable,
+    value,
+    error,
+) -> None:
+    _library_project(tmp_path, dependent=True)
+    generated = _run(tmp_path, capsys, "gen")
+    monkeypatch.setenv(variable, value)
+    failure = _run(tmp_path, capsys, "build", code=2)
+    assert failure["code"] == error
+    assert "alpha" in failure["message"] and failure["file"].endswith("build.log")
+    main_dir = tmp_path / build_path("default", "fake", generated["builds"]["default"])
+    assert not (main_dir / "job.facts").exists()
 
 
 @pytest.mark.parametrize("origin", ["global", "mode", "pkg"])

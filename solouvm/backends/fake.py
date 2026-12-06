@@ -23,6 +23,10 @@ FAKE = Backend(
     license_regex=("Failed to obtain license",),
     time_regex=r"sim time: (\d+)ns",
     version=_FAKE_SIM + " +SOLOUVM_FAKE_MODE=version",
+    lib_build="bash {root}/.solouvm/gen/bin/fake_lib.sh library {lib} {filelist} {lib_refs} --",
+    lib_ref="{lib_dir}/.work/library.out",
+    build_with_libs="bash {root}/.solouvm/gen/bin/fake_lib.sh main {lib_refs} -- " + _FAKE_SIM,
+    lib_outputs=(".work/library.out",),
 )
 
 

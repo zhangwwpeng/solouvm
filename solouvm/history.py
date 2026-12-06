@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from solouvm.backends import SIMULATOR_NAME, combine_setup
 from solouvm.errors import ConfigError, InfraError, RunActiveError
 from solouvm.packages import package_snapshot
-from solouvm.paths import build_path
+from solouvm.paths import build_path, lib_build_path
 from solouvm.plan import read_plan
 from solouvm.units import parse_sim_time_ns
 
@@ -530,9 +530,15 @@ def run_is_active(rdir: Path) -> bool:
     builds = raw_plan.get("builds") if raw_plan else None
     if not isinstance(builds, dict):
         return False
+    root = rdir.parent.parent.parent
+    if raw_plan.get("lib_builds"):
+        with contextlib.suppress(ConfigError):
+            plan = read_plan(rdir / "plan.json")
+            if any(_build_is_active(path) for path in _plan_library_paths(root, plan)):
+                return True
     simulator = _recorded_simulator(rdir)
     return any(
-        _build_is_active(rdir.parent.parent.parent / build_path(mode, simulator, key))
+        _build_is_active(root / build_path(mode, simulator, key))
         for mode, key in builds.items()
         if isinstance(mode, str)
         and isinstance(key, str)
@@ -898,7 +904,9 @@ def _build_is_active(build_dir: Path) -> bool:
     from solouvm.judge.facts import FactsError, parse_facts
 
     lock_dir = build_dir.with_name(f"{build_dir.name}.lock")
-    if lock_dir.exists():
+    if lock_dir.exists() or build_dir.with_name(f"{build_dir.name}.guard.lock").exists():
+        return True
+    if _library_in_use(build_dir):
         return True
     facts_path = build_dir / "job.facts"
     if not facts_path.is_file():
@@ -909,6 +917,10 @@ def _build_is_active(build_dir: Path) -> bool:
         return False
     else:
         return raw.state == "running"
+
+
+def _library_in_use(directory: Path) -> bool:
+    return next((directory / ".users").glob("*"), None) is not None
 
 
 def passed_job_artifacts(root: Path, *, keep: int) -> dict[str, list[str]]:
@@ -979,6 +991,29 @@ def protect_configured_baselines(config: Config) -> Iterator[None]:
         _PROTECTED_BASELINES.reset(token)
 
 
+def _plan_library_paths(root: Path, plan: Plan) -> set[Path]:
+    return {
+        root / lib_build_path(name, mode, plan.simulator, key)
+        for mode, libraries in plan.lib_builds.items()
+        for name, key in libraries.items()
+    }
+
+
+def _published_library_refs(root: Path, build_root: Path, removed: set[Path]) -> set[Path]:
+    paths: set[Path] = set()
+    for pattern in ("*/*/.libs-ready", "*/*/*/.libs-ready"):
+        for marker in build_root.glob(pattern):
+            if marker.parent in removed or not (marker.parent / ".ok").is_file():
+                continue
+            with contextlib.suppress(OSError, UnicodeError):
+                paths.update(
+                    root / line.split("\t", maxsplit=1)[0]
+                    for line in marker.read_text(encoding="utf-8").splitlines()
+                    if line.startswith(".solouvm/build/libs/")
+                )
+    return paths
+
+
 def prune_history(
     root: Path,
     *,
@@ -1002,7 +1037,7 @@ def prune_history(
         return run_is_active(path) or bool(remote_run_active and remote_run_active(path.name))
 
     def build_active(path: Path) -> bool:
-        label = f"{path.parent.name}/{path.name}"
+        label = path.relative_to(root / ".solouvm" / "build").as_posix()
         return _build_is_active(path) or bool(remote_build_active and remote_build_active(label))
 
     kept_set: set[str] = set()
@@ -1014,6 +1049,8 @@ def prune_history(
     removed_runs = [rdir.name for rdir, *_ in sorted_runs if rdir.name not in kept_set]
 
     referenced_builds: set[Path] = set()
+    referenced_libraries: set[Path] = set()
+    invalid_library_plan = False
     base_runs = runs_dir(root)
     for rid in kept_runs:
         plan_path = base_runs / rid / "plan.json"
@@ -1023,6 +1060,7 @@ def prune_history(
             plan = read_plan(plan_path)
         except ConfigError:
             plan_raw = _read_json_dict(plan_path)
+            invalid_library_plan |= bool(plan_raw and plan_raw.get("lib_builds"))
             if isinstance(plan_raw, dict) and isinstance(plan_raw.get("builds"), dict):
                 for mode, key in plan_raw["builds"].items():
                     if isinstance(mode, str) and isinstance(key, str):
@@ -1032,10 +1070,12 @@ def prune_history(
             continue
         for mode, key in plan.builds.items():
             referenced_builds.add(root / build_path(mode, plan.simulator, key))
+        referenced_libraries.update(_plan_library_paths(root, plan))
 
     build_root = root / ".solouvm" / "build"
     removed_builds: list[str] = []
     build_dirs_to_remove: list[Path] = []
+    library_root = build_root / "libs"
     if build_root.is_dir():
         for mode_dir in sorted(build_root.iterdir()):
             if not mode_dir.is_dir() or mode_dir.name.startswith("."):
@@ -1066,10 +1106,37 @@ def prune_history(
                     continue
                 if key_dir in referenced_builds:
                     continue
+                if mode_dir == library_root and not any(
+                    (key_dir / name).is_file() for name in (".ok", "job.facts", "build.log")
+                ):
+                    continue
                 if build_active(key_dir):
                     continue
                 removed_builds.append(key_dir.relative_to(build_root).as_posix())
                 build_dirs_to_remove.append(key_dir)
+
+    library_dirs_to_remove = (
+        [
+            path
+            for path in sorted(library_root.glob("*/*/*/*"))
+            if path.is_dir()
+            and not any(parent.is_symlink() for parent in (path, *list(path.parents)[:4]))
+            and not path.name.endswith(".lock")
+            and (path / "filelist.f").is_file()
+            and path not in referenced_libraries
+            and not build_active(path)
+        ]
+        if not invalid_library_plan
+        else []
+    )
+    if library_dirs_to_remove:
+        published_refs = _published_library_refs(root, build_root, set(build_dirs_to_remove))
+        library_dirs_to_remove = [
+            directory for directory in library_dirs_to_remove if directory not in published_refs
+        ]
+    removed_builds.extend(
+        path.relative_to(build_root).as_posix() for path in library_dirs_to_remove
+    )
 
     if delete and not dry_run:
         for rid in list(removed_runs):
@@ -1077,6 +1144,10 @@ def prune_history(
             if active(target):
                 removed_runs.remove(rid)
                 kept_runs.append(rid)
+                with contextlib.suppress(ConfigError):
+                    referenced_libraries.update(
+                        _plan_library_paths(root, read_plan(target / "plan.json"))
+                    )
                 continue
             if target.exists():
                 shutil.rmtree(target)
@@ -1099,6 +1170,33 @@ def prune_history(
                 removed_builds.remove(bdir.relative_to(build_root).as_posix())
             elif bdir.exists():
                 shutil.rmtree(bdir)
+
+        if library_dirs_to_remove:
+            referenced_libraries.update(_published_library_refs(root, build_root, set()))
+        for directory in library_dirs_to_remove:
+            label = directory.relative_to(build_root).as_posix()
+            if directory in referenced_libraries or build_active(directory):
+                removed_builds.remove(label)
+                continue
+            guard = directory.with_name(f"{directory.name}.guard.lock")
+            try:
+                guard.mkdir()
+            except OSError:
+                removed_builds.remove(label)
+                continue
+            try:
+                if _library_in_use(directory):
+                    removed_builds.remove(label)
+                elif directory.exists():
+                    shutil.rmtree(directory)
+            except OSError as exc:
+                from solouvm import ui
+
+                removed_builds.remove(label)
+                ui.warning(f"could not prune library cache {label}: {exc}")
+            finally:
+                with contextlib.suppress(OSError):
+                    guard.rmdir()
 
         if removed_runs and (root / _STATS_CACHE_REL).is_file():
             with _stats_lock(root):

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from solouvm.backends import fake_sim_source
 from solouvm.gen.filelist import write_filelists
+from solouvm.gen.libraries import FAKE_LIB, LIB_JOB, library_artifacts
 from solouvm.gen.makefile import (
     PLACEHOLDERS,
     expand_template,
@@ -14,10 +15,11 @@ from solouvm.gen.makefile import (
     render_root_makefile,
     render_run_mk,
 )
-from solouvm.gen.pkg import package_files
+from solouvm.gen.pkg import PkgFileList, package_files
 from solouvm.gen.scripts import LAUNCH_SH, RUN_JOB_SH, render_launch, render_run_job
 from solouvm.gen.shell import make_escape, relpath, sh_quote
 from solouvm.packages import package_sync_files
+from solouvm.report.json import atomic_write_text
 
 if TYPE_CHECKING:
     from solouvm.backends.base import Backend
@@ -44,8 +46,7 @@ __all__ = [
 
 
 def _write_text(path: Path, text: str, *, mode: int | None = None) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    atomic_write_text(path, text)
     if mode is not None:
         path.chmod(mode)
 
@@ -100,6 +101,15 @@ def write_generated_project_files(
         for mode, key in sorted(keys.items())
     }
     manifest.extend(write_filelists(root, plan, files, build_dirs, config=config))
+    if plan.lib_builds:
+        assert isinstance(files, PkgFileList) and b_root is not None
+        for rel_path, content in library_artifacts(
+            config, plan, files, backend, b_root, render=True
+        ).items():
+            _write_text(
+                root / rel_path, content, mode=0o755 if rel_path in {LIB_JOB, FAKE_LIB} else None
+            )
+            manifest.append(rel_path)
 
     run_mk_rel = f".solouvm/runs/{plan.run_id}/run.mk"
     run_mk_text = render_run_mk(

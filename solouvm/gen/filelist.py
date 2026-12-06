@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from solouvm.collect.files import GROUPS
 from solouvm.gen.pkg import PkgFileList, input_path, package_files
 from solouvm.gen.shell import check_no_newlines, relpath
+from solouvm.report.json import atomic_write_text
 
 if TYPE_CHECKING:
     from solouvm.collect.files import FileList
@@ -132,7 +133,11 @@ def _build_lines(
         def render_directive(kind, item):
             if kind == "incdirs":
                 return f"+incdir+{render_path(item.path)}"
-            return f"-v {render_path(item.path)}" if item.path else item.value
+            return (
+                f"{item.value.split(maxsplit=1)[0]} {render_path(item.path)}"
+                if item.path
+                else item.value
+            )
 
         merged.extend(
             render_directive("incdirs", item)
@@ -219,7 +224,7 @@ def _write_set(
     ]
     for filename, lines in targets:
         text = "\n".join(lines) + "\n" if lines else ""
-        (out_dir / filename).write_text(text, encoding="utf-8")
+        atomic_write_text(out_dir / filename, text)
         written.append(f"{out_rel_dir}/{filename}")
     written.append(f"{out_rel_dir}/{write_filelist_readme(out_dir).name}")
     return written
@@ -234,12 +239,14 @@ def write_filelists(
     config: Config | None = None,
 ) -> list[str]:
     """Write ``filelist.f`` and ``filelist.<group>.f`` into each build dir and ``.solouvm/gen``."""
-    _ = plan  # retained in signature per architecture/task-13 API
     root_path = Path(os.path.normpath(Path(root).absolute()))
     if config is not None and not isinstance(files, PkgFileList):
         files = package_files(config, files)
     resolved_root = root_path.resolve()
     written: list[str] = []
+    if plan is not None and plan.lib_builds:
+        assert isinstance(files, PkgFileList)
+        files = files.compile_unit(None)
 
     global_defines = list(config.defines) if config is not None else []
     global_incdirs = list(config.incdirs) if config is not None else []
@@ -283,3 +290,22 @@ def write_filelists(
         )
     )
     return sorted(written)
+
+
+def render_library_filelist(
+    root: Path,
+    directory: str,
+    files: PkgFileList,
+    config: Config,
+    mode: str,
+) -> str:
+    build = config.builds[mode]
+    lines, _ = _build_lines(
+        root=root,
+        resolved_root=root.resolve(),
+        files=files,
+        base_rel=f"{directory}/.work",
+        extra_defines=[*config.defines, *build.defines],
+        extra_incdirs=[*config.incdirs, *build.incdirs],
+    )
+    return "".join(f"{line}\n" for line in lines)

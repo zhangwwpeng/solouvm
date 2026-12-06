@@ -47,6 +47,7 @@ class PkgSource:
     depends: tuple[str, ...]
     groups: dict[str, list]
     metadata: dict[str, object]
+    lib_name: str | None = None
 
 
 @dataclass
@@ -58,6 +59,40 @@ class PkgResolution:
     directives: dict[str, list[PkgDirective]] = field(
         default_factory=lambda: {kind: [] for kind in ("incdirs", "defines", "libs", "options")}
     )
+
+    @property
+    def library_deps(self) -> dict[str, tuple[str, ...]]:
+        return {source.lib_name: source.depends for source in self.sources if source.lib_name}
+
+    def visible_libraries(self, name: str | None) -> tuple[str, ...]:
+        graph = self.library_deps
+        if name is None:
+            return tuple(graph)
+        closure: set[str] = set()
+        pending = list(graph[name])
+        while pending:
+            dep = pending.pop()
+            if dep not in closure:
+                closure.add(dep)
+                pending.extend(graph[dep])
+        return tuple(dep for dep in graph if dep in closure)
+
+    def compile_unit(self, name: str | None) -> PkgResolution:
+        sources = [source for source in self.sources if source.lib_name == name]
+        own = {source.pkg.name for source in sources}
+        include_pkgs = own | set(self.visible_libraries(name))
+        return PkgResolution(
+            sources=sources,
+            entries=[item for item in self.entries if item.pkg.name in own],
+            directives={
+                kind: [
+                    item
+                    for item in items
+                    if item.pkg in (include_pkgs if kind == "incdirs" else own)
+                ]
+                for kind, items in self.directives.items()
+            },
+        )
 
 
 class PkgInputError(ConfigError):
@@ -100,8 +135,11 @@ def _strings(source: PkgSource, name: str) -> list[str]:
 
 
 def _load_sources(config: Config) -> dict[str, PkgSource]:
+    from solouvm.config.pkg import valid_lib_name
+
     assert config.pkgs is not None
     sources = {}
+    library_names = set()
     for index, selected in enumerate(config.pkg_use):
         pkg = config.pkgs[selected.name]
         if pkg.inline:
@@ -186,7 +224,28 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
             priority, origin = declared_priority, "pkg"
         else:
             priority, origin = DEFAULT_FILELIST_PRIORITY, "default"
-        sources[pkg.name] = PkgSource(pkg, file, priority, origin, index, depends, groups, metadata)
+        enabled = selected.lib if selected.lib is not None else metadata.get("LIB", pkg.lib)
+        lib_name = pkg.name if enabled else None
+        if lib_name:
+            if pkg.name == "project" and (
+                config.implicit_project
+                or not any(key == "pkgs" or key.startswith("pkgs.") for key in config.sources)
+            ):
+                raise _source_error(pkg, file, "LIB", "the implicit project package owns the top")
+            if not valid_lib_name(lib_name):
+                raise _source_error(
+                    pkg, file, "LIB", f"invalid or reserved library name {lib_name!r}"
+                )
+            if lib_name.casefold() in library_names:
+                raise _source_error(pkg, file, "LIB", f"duplicate library name {lib_name!r}")
+            if not config.profile.backend.lib_build:
+                raise _source_error(
+                    pkg, file, "LIB", f"backend {config.active_simulator!r} has no library support"
+                )
+            library_names.add(lib_name.casefold())
+        sources[pkg.name] = PkgSource(
+            pkg, file, priority, origin, index, depends, groups, metadata, lib_name
+        )
     return sources
 
 
@@ -246,9 +305,9 @@ class _PkgCollector:
         self.identities: dict[tuple[int, int], PkgInput] = {}
         self.case_paths: dict[str, Path] = {}
         self.explicit_defines = {item.split("=", 1)[0] for item in config.defines}
-        self.defines: dict[str, dict[str, PkgDirective]] = {}
-        self.includes: set[Path] = set()
-        self.option_values: dict[str, PkgDirective] = {}
+        self.defines: dict[tuple[str | None, str], dict[str, PkgDirective]] = {}
+        self.includes: set[tuple[str | None, Path]] = set()
+        self.option_values: dict[tuple[str | None, str], PkgDirective] = {}
 
     def _relative(self, raw: str, base: Path, origin: Path, field_name: str) -> Path:
         path = Path(raw)
@@ -442,7 +501,7 @@ class _PkgCollector:
         if name in self.explicit_defines:
             return
         directive = PkgDirective(value, self.source.pkg.name, origin, group)
-        declarations = self.defines.setdefault(name, {})
+        declarations = self.defines.setdefault((self.source.lib_name, name), {})
         for previous in declarations.values():
             if previous.value != value and previous.pkg != directive.pkg:
                 raise _source_error(
@@ -461,9 +520,9 @@ class _PkgCollector:
     ) -> PkgInput | None:
         candidate = self._relative(raw, base, origin, field_name)
         item = self._input(candidate, group, origin, field_name)
-        if item is not None and item.path not in self.includes:
+        if item is not None and (self.source.lib_name, item.path) not in self.includes:
             self._check_path(item, field_name, directory=True)
-            self.includes.add(item.path)
+            self.includes.add((self.source.lib_name, item.path))
             self.result.directives["incdirs"].append(
                 PkgDirective(item.pkg_path, item.pkg.name, origin, group, item)
             )
@@ -495,7 +554,7 @@ class _PkgCollector:
                 token if value is None else f"{key} {value}", source.pkg.name, source.file, "-"
             )
             if value is not None and (key == "-timescale" or value.startswith("uvm-")):
-                previous = self.option_values.setdefault(key, directive)
+                previous = self.option_values.setdefault((source.lib_name, key), directive)
                 if previous is not directive:
                     if previous.value != directive.value:
                         raise _source_error(
@@ -592,6 +651,8 @@ class _PkgCollector:
                     index += 1
             elif token == "-y" and index < len(tokens):
                 arg = tokens[index]
+                if self.source.lib_name and not arg.startswith(("-", "+")):
+                    index += 1
             try:
                 self._walk_token(token, arg, base, origin, group, stack, line)
             except ConfigError as exc:
@@ -615,8 +676,25 @@ class _PkgCollector:
         pkg = self.source.pkg
         if token == "-y" or token.startswith("-y="):
             argument = token.partition("=")[2] or arg or ""
+            if self.source.lib_name:
+                if not argument or argument.startswith(("-", "+")):
+                    raise _source_error(pkg, origin, "FILES", "-y needs a directory")
+                item = self._input(
+                    self._relative(argument, base, origin, "FILES"), group, origin, "FILES"
+                )
+                if item is not None:
+                    self._check_path(item, "FILES", directory=True)
+                    self.result.directives["libs"].append(
+                        PkgDirective(f"-y {item.pkg_path}", pkg.name, origin, group, item)
+                    )
+                return
             item = PkgInput(
-                pkg.root / argument, argument, pkg, group, self.source.priority, origin,
+                pkg.root / argument,
+                argument,
+                pkg,
+                group,
+                self.source.priority,
+                origin,
                 "excluded:unsupported",
             )
             error = _source_error(
@@ -661,7 +739,10 @@ class _PkgCollector:
             self._literal(group, token)
         elif token.startswith(("-", "+")):
             raise _source_error(
-                pkg, origin, "FILES", f"unsupported option {token!r}",
+                pkg,
+                origin,
+                "FILES",
+                f"unsupported option {token!r}",
                 hint="move simulator flags out of the .f and into --compile-opts",
             )
         else:
@@ -703,9 +784,9 @@ class _PkgCollector:
                         raise ConfigError(
                             f"incdirs: cannot resolve {value!r}: {exc}", file=config_file
                         ) from exc
-                    if path in self.includes:
+                    if (None, path) in self.includes:
                         continue
-                    self.includes.add(path)
+                    self.includes.add((None, path))
                 self.result.directives[key].append(PkgDirective(value, None, config_file, "-"))
         return self.result
 
@@ -713,7 +794,31 @@ class _PkgCollector:
 def resolve_pkgs(config: Config) -> PkgResolution:
     """Resolve the selected package view without fetching repos or writing build state."""
     with runtime.simulator_context(config.profile):
-        return _PkgCollector(config, _ordered(_load_sources(config))).collect(config)
+        resolution = _PkgCollector(config, _ordered(_load_sources(config))).collect(config)
+    graph = resolution.library_deps
+    for source in resolution.sources:
+        if source.lib_name is None:
+            continue
+        for dep in source.depends:
+            if dep not in graph:
+                raise _source_error(
+                    source.pkg,
+                    source.file,
+                    "DEPENDS",
+                    f"library depends on non-library pkg {dep!r}",
+                )
+        inputs = [
+            *resolution.entries,
+            *(item.path for item in resolution.directives["libs"] if item.path is not None),
+        ]
+        owned = [item for item in inputs if item.pkg.name == source.pkg.name]
+        if any(item.group == "top" for item in owned):
+            raise _source_error(source.pkg, source.file, "LIB", "library contains top group inputs")
+        if not owned:
+            raise _source_error(
+                source.pkg, source.file, "LIB", "empty library: no source, -v or -y input"
+            )
+    return resolution
 
 
 def preflight_onboard_filelist(

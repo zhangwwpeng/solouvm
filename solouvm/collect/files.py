@@ -158,6 +158,12 @@ def load_filelist_meta(root: Path, *, pkg_model: bool = False) -> LoadedFilelist
 
     priority = _parse_priority(namespace.get("PRIORITY"), path)
     depends = _parse_depends(namespace.get("DEPENDS"), path)
+    if not pkg_model and namespace.get("LIB") is True:
+        raise ConfigError(
+            "pkg 'project': LIB=True requires a named package in pkgs; move this filelist there",
+            code="CFG_INVALID",
+            file=path,
+        )
     metadata = {
         key: namespace[key]
         for key in ("PRIORITY", "INCDIRS", "DEFINES", "OPTIONS", "LIB")

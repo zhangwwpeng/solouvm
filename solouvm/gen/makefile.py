@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING
 
 from solouvm.backends import TEMPLATE_PLACEHOLDER_RE, with_absolute_fields
 from solouvm.errors import ConfigError
-from solouvm.gen.pkg import external_packages, package_files, package_options
+from solouvm.gen.libraries import LIB_JOB, library_dirs
+from solouvm.gen.pkg import PkgFileList, external_packages, package_files, package_options
 from solouvm.gen.placeholders import (
     RUN_FIELDS,
     build_placeholders,
@@ -21,7 +22,7 @@ from solouvm.gen.placeholders import (
     probe_absolute_root,
     require_absolute_root,
 )
-from solouvm.gen.shell import check_no_newlines, make_escape, sh_quote
+from solouvm.gen.shell import check_no_newlines, make_escape, relpath, sh_quote
 from solouvm.units import parse_duration
 
 if TYPE_CHECKING:
@@ -124,7 +125,7 @@ def _expand_tokens(
                 expanded.append(_ShellOperator(token))
                 continue
             value = expand_template(token, values, where=where, b_root=b_root, run_dir=run_dir)
-            if token == "{ntb_opts}":
+            if token in {"{ntb_opts}", "{lib_refs}"}:
                 expanded.extend(shlex.split(value))
             elif value or not TEMPLATE_PLACEHOLDER_RE.fullmatch(token):
                 expanded.append(value)
@@ -241,6 +242,162 @@ def _lsf_quote_cmd(inner: str) -> str:
     return "'" + inner.replace("'", "'\\''") + "'"
 
 
+def _library_refs(backend: Backend, directories: dict[str, str], cwd: str) -> str:
+    return shlex.join(
+        [
+            token
+            for name, directory in directories.items()
+            for token in _expand_tokens(
+                backend.lib_ref,
+                {"lib": name, "lib_dir": relpath(directory, cwd)},
+                where=f"backend {backend.name!r} lib_ref",
+            )
+        ]
+    )
+
+
+def _library_wrapper(
+    kind: str,
+    backend: Backend,
+    b_root: str,
+    directory: str,
+    *args: str,
+) -> list[str]:
+    values = [
+        LIB_JOB,
+        kind,
+        b_root,
+        str(len(backend.lib_outputs)),
+        *backend.lib_outputs,
+        directory,
+        *args,
+    ]
+    return ["bash", *(make_escape(value, field="library build") for value in values)]
+
+
+def _render_library_rules(
+    *,
+    mode: str,
+    plan: Plan,
+    config: Config,
+    files: PkgFileList,
+    backend: Backend,
+    b_root: str,
+    provider_setup: str,
+    lsf_mode: bool,
+    variables: dict[str, str],
+) -> list[str]:
+    assert files.resolution is not None
+    directories = library_dirs(plan, mode)
+    graph = files.resolution.library_deps
+    build = config.builds[mode]
+    timeout = parse_duration(build.timeout)
+    timeout_s = _fmt_seconds(timeout)
+    lines = []
+    for name, directory in directories.items():
+        unit = files.compile_unit(name)
+        work = f"{directory}/.work"
+        visible = {dep: directories[dep] for dep in files.resolution.visible_libraries(name)}
+        ctx = build_placeholders(
+            rel_build_dir=directory, run_dir=work, config=config, backend=backend
+        )
+        ctx.update(lib=name, lib_dir=".", lib_refs=_library_refs(backend, visible, work))
+        command = _expand_tokens(
+            backend.lib_build, ctx, where="lib_build", b_root=b_root, run_dir=work
+        )
+        if build.coverage and backend.cov_build:
+            command.extend(
+                _expand_tokens(
+                    backend.cov_build,
+                    ctx,
+                    where="library coverage",
+                    b_root=b_root,
+                    run_dir=work,
+                )
+            )
+        command.extend(
+            package_options(
+                unit,
+                build_dir=config.root / work,
+                b_build_dir=posixpath.join(b_root, work),
+            )
+        )
+        command.extend(
+            expand_options(
+                build.compile_opts,
+                ctx,
+                where=f"builds.{mode}.compile_opts",
+                b_root=b_root,
+                run_dir=work,
+            )
+        )
+        command = _wrap_shell_tokens(command, field=f"library {name} command")
+        args = _library_wrapper(
+            "library",
+            backend,
+            b_root,
+            directory,
+            str(int(timeout + 1)),
+            *visible.values(),
+            "--",
+        )
+        runner = [
+            "$(RUN_JOB)",
+            "--kind",
+            "build",
+            "--lock",
+            "--dir",
+            directory,
+            "--log",
+            "build.log",
+            "--run-id",
+            "$(RUN_ID)",
+            "--job-id",
+            f"lib__{mode}__{name}__{plan.lib_builds[mode][name]}",
+            "--timeout",
+            timeout_s,
+            "--b-root",
+            make_escape(b_root, field="B project root"),
+        ]
+        if provider_setup:
+            setup = (
+                f"eval {sh_quote(provider_setup, field='setup')} || "
+                "{ echo 'SOLOUVM-LIB-INFRA: setup failed'; false; }"
+            )
+            runner.extend(["--setup", make_escape(setup, field="provider.setup")])
+        for _, path in external_packages(unit):
+            runner.extend(["--external-pkg", make_escape(path, field="b_path")])
+        worker = [
+            "bash",
+            make_escape(relpath(LIB_JOB, directory), field="library worker"),
+            "work",
+            make_escape(b_root, field="B project root"),
+            str(len(backend.lib_outputs)),
+            *backend.lib_outputs,
+            ".",
+            *(make_escape(token, field="library command") for token in command),
+        ]
+        prereqs = [f"$({variables[dep]})/.ok" for dep in graph[name]]
+        lines.append(f"$({variables[name]})/.ok: {' '.join([*prereqs, 'force-lib-check'])}")
+        recipe = " ".join([*args, *runner, "--", *worker])
+        lines.extend([f"\t$(SUBMIT) {_lsf_quote_cmd(recipe) if lsf_mode else recipe}", ""])
+
+    from solouvm.paths import build_path
+
+    marker = f"$(B_{mode})/.libs-ready"
+    marker_path = f"{build_path(mode, plan.simulator, plan.builds[mode])}/.libs-ready"
+    prereqs = " ".join(f"$({var})/.ok" for var in variables.values())
+    marker_args = _library_wrapper(
+        "ready-marker",
+        backend,
+        b_root,
+        marker_path,
+        *directories.values(),
+    )
+    lines.extend([f"{marker}: {prereqs} force-lib-check", f"\t{' '.join(marker_args)}", ""])
+    return lines
+
+
 def _job_placeholders(
     *,
     job: Job,
@@ -280,6 +437,8 @@ def _render_build_recipe(
     pkg_options: tuple[str, ...] = (),
     b_root: str | None = None,
     external_paths: tuple[str, ...] = (),
+    libraries: dict[str, str] | None = None,
+    library_prereqs: tuple[str, ...] = (),
 ) -> list[str]:
     build_cfg = config.builds[mode]
     ctx = build_placeholders(
@@ -288,8 +447,10 @@ def _render_build_recipe(
         config=config,
         backend=backend,
     )
+    if libraries:
+        ctx["lib_refs"] = _library_refs(backend, libraries, rel_build_dir)
     cmd_tokens = _expand_tokens(
-        backend.build,
+        backend.build_with_libs if libraries else backend.build,
         ctx,
         where=f"backend {backend.name!r} build",
         b_root=b_root,
@@ -344,6 +505,21 @@ def _render_build_recipe(
     if b_root is not None:
         job_args.extend(["--b-root", make_escape(b_root, field="B project root")])
         target += f" $(REBUILD_{mode})"
+    if libraries:
+        assert b_root is not None
+        target += f" {' '.join(library_prereqs)} $(B_{mode})/.libs-ready force-lib-check"
+        job_args = [
+            *_library_wrapper(
+                "main",
+                backend,
+                b_root,
+                rel_build_dir,
+                str(int(parse_duration(build_cfg.timeout) + 1)),
+                *libraries.values(),
+                "--",
+            ),
+            *job_args,
+        ]
     for path in external_paths:
         job_args.extend(["--external-pkg", make_escape(path, field="b_path")])
     escaped_cmd = [make_escape(tok, field=f"build[{mode!r}] cmd") for tok in cmd_tokens]
@@ -367,8 +543,11 @@ def compile_probe_argv(config: Config, backend: Backend, workdir: str) -> list[s
     values = build_placeholders(rel_build_dir=".", run_dir=".", config=config, backend=backend)
     values["top"] = "solouvm_probe"
     command = _expand_tokens(
-        backend.build, values, where=f"backend {backend.name!r} probe",
-        b_root=workdir, run_dir=".",
+        backend.build,
+        values,
+        where=f"backend {backend.name!r} probe",
+        b_root=workdir,
+        run_dir=".",
     )
     if not command:
         raise ConfigError(f"build command for {backend.name!r} is empty")
@@ -399,6 +578,7 @@ def _render_job_recipe(
     provider_setup: str,
     lsf_mode: bool = False,
     b_root: str | None = None,
+    libraries: dict[str, str] | None = None,
 ) -> list[str]:
     build_cfg = config.builds[job.build]
     try_dir = f"{job.dir}/try1"
@@ -542,6 +722,21 @@ def _render_job_recipe(
             ]
         )
 
+    if libraries:
+        assert b_root is not None
+        job_args = [
+            *_library_wrapper(
+                "consume",
+                backend,
+                b_root,
+                rel_build_dir,
+                str(int(job.timeout_s + 1)),
+                *libraries.values(),
+                "--",
+            ),
+            *job_args,
+        ]
+
     if lsf_mode:
         full_inner = f"{' '.join(job_args)} -- {' '.join(escaped_cmd)}"
         return [
@@ -633,6 +828,8 @@ def render_run_mk(
         "COMMA   := ,",
         "",
     ]
+    if plan.lib_builds and backend.lib_unverified:
+        lines.insert(1, f"# {backend.family} library templates — 待实机验证")
 
     build_dirs: dict[str, str] = {}
     for mode in modes:
@@ -643,6 +840,21 @@ def render_run_mk(
         lines.append("")
 
     phony_targets = ["build", *(f"build/{m}" for m in modes), "regress", "clean"]
+    library_vars: dict[str, dict[str, str]] = {}
+    if plan.lib_builds:
+        phony_targets.append("force-lib-check")
+        assigned = set()
+        for mode in modes:
+            library_vars[mode] = {}
+            for name, directory in library_dirs(plan, mode).items():
+                for value in (name, plan.lib_builds[mode][name]):
+                    _check_target_token(value, field="library")
+                variable = f"L_{mode}_{name}"
+                while variable in assigned:
+                    variable += "_"
+                assigned.add(variable)
+                library_vars[mode][name] = variable
+                lines.append(f"{variable} := {directory}")
     if b_root is not None:
         lines.extend(["define B_ROOT_ARG", make_escape(b_root, field="B project root"), "endef"])
         for mode in modes:
@@ -665,12 +877,30 @@ def render_run_mk(
     lines.append("")
 
     project_root = config.root.resolve()
+    main_files = files
+    if plan.lib_builds:
+        assert isinstance(files, PkgFileList) and b_root is not None
+        main_files = files.compile_unit(None)
+        for mode in modes:
+            lines.extend(
+                _render_library_rules(
+                    mode=mode,
+                    plan=plan,
+                    config=config,
+                    files=files,
+                    backend=backend,
+                    b_root=b_root,
+                    provider_setup=provider_setup,
+                    lsf_mode=lsf_mode,
+                    variables=library_vars[mode],
+                )
+            )
     for mode in modes:
         lines.append(f"build/{mode}: $(B_{mode})/.ok")
         lines.append("")
         rel_build_dir = build_dirs[mode]
         pkg_options = package_options(
-            files,
+            main_files,
             build_dir=project_root / rel_build_dir,
             b_build_dir=posixpath.join(b_root, rel_build_dir) if b_root is not None else None,
         )
@@ -687,6 +917,10 @@ def render_run_mk(
                 pkg_options=tuple(pkg_options),
                 b_root=b_root,
                 external_paths=external_paths,
+                libraries=library_dirs(plan, mode) if plan.lib_builds else None,
+                library_prereqs=tuple(
+                    f"$({var})/.ok" for var in library_vars.get(mode, {}).values()
+                ),
             )
         )
         lines.append("")
@@ -705,6 +939,7 @@ def render_run_mk(
                 provider_setup=provider_setup,
                 lsf_mode=lsf_mode,
                 b_root=b_root,
+                libraries=library_dirs(plan, job.build) if plan.lib_builds else None,
             )
         )
         lines.append("")
