@@ -272,7 +272,6 @@ gen → push → 在 B 上编译。默认编译所选 case 用到的全部 build
 
 编译键相同且已编译成功时直接复用并提示 `[build/<mode>] cached (<key>)`（D-06）。交互终端默认在下方状态栏上方实时滚动输出 `build.log`（单模式原样输出，多模式带 `[build/<mode>]` 前缀）；非终端模式下加 `-v` 亦可实时流式输出，`--json` 输出 `build_cached`/`build_start`/`build_done` 事件。编译失败时打印编译日志中第一个错误的位置与上下文，退出码 2（D-03）。
 
-启用包级库后，库和主构建共享 `-j` 并发额度。`build --dry-run --json` 给出各 mode 的 `lib_builds` 和推送文件，`--rebuild` 重建该 mode 的全部库及主构建。库失败时错误包含库名、构建键和该库的 `build.log` 路径。fake 可本地执行，VCS/xrun 的分库模板待实机验证。
 启用包级库后，库和主构建共享 `-j` 并发额度。`build --dry-run --json` 给出各 mode 的 `lib_builds` 和推送文件，`--rebuild` 重建该 mode 的全部库及主构建。`use("uvm-1.2", lib="uvm12")` 指定库别名，计划、构建目标和失败诊断均使用 `uvm12`。`DEPENDS` 使用包名，指向非库包时只为该库编译提供传递头文件可见性。
 
 迁移独立库时，把跨编译单元共用的宏移到项目或 build mode 的 `defines`。项目 `filelist.py` 不得直接引用 `.solouvm/**`，可通过包的 `INCDIRS` 继承公共头文件，或在工程可见路径存放头文件并配置项目或 build mode 的 `incdirs`。fake 可本地端到端执行。VCS 已验证无库基线和独立编库，修复后回归及主构建消费库待实机验证。xrun 待实机验证。
