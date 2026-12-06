@@ -2,11 +2,11 @@
 
 ## 1. 选择器、种子展开与分片（`T` 区）
 
-`list`、`gen`、`run`、`regress` 共用同一套选择参数：
+`plan`、`gen`、`build`、`run`、`regress` 共用同一套 job 选择参数（`list` 接受目录筛选参数 `-i/--case`、`--tag`、`--exclude-tag`、`--stage`、`--build`、`--owner`、`--allow-empty`）：
 
-- `--case PAT`、`--tag TAG`、`--exclude-tag TAG`、`--stage wip,ready`、`--build MODE`
-- `--seed N` 或 `--seeds SPEC`（如 `"1-10"`、`"random:5"`）
-- `--shard I/N`：按 `1 <= I <= N` 将排好序的 job 切分给多个机器/CI 节点并行执行（支持 `--order name|duration`）
+- `-i/--case PAT`、`--tag TAG`、`--exclude-tag TAG`、`--stage wip,ready`、`--build MODE`
+- `-s/--seed N` 或 `--seeds SPEC`（如 `"1-10"`、`"random:5"`）
+- `--shard I/N`：按 `1 <= I <= N` 将排好序的 job 切分给多个机器/CI 节点并行执行（支持 `--order name|duration`，配合 `--shard-seed KEY` 让各分片共享 `random:N` 种子序列）
 - `--allow-empty`：选出 0 个 job 时不报 `SELECT_EMPTY`（默认退出码 2，防止 CI 因拼错 tag 误报绿灯）
 
 > 说明：`solouvm run` 必须显式指定 `--case`、`--tag` 或 `--stage`；全量回归请用 `solouvm regress`。此外 `T-15`（case 之间的依赖）属于 **待定** 功能；shell 补全（`L-07`）已实现，见 `solouvm completion`。
