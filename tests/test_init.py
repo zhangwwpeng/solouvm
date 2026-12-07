@@ -25,8 +25,10 @@ from solouvm.gen.scripts import render_run_job
 from solouvm.init import (
     GITIGNORE_ENTRIES,
     SUPPORTED_AGENTS_FRAMEWORKS,
+    init_dvlib_project,
     init_from_existing,
     init_project,
+    validate_dvlib_name,
 )
 from solouvm.judge.facts import read_facts
 from solouvm.judge.rules import decide
@@ -547,3 +549,150 @@ def test_init_partial_conflict_writes_nothing(tmp_path: Path) -> None:
     assert _snapshot_tree(tmp_path) == before
     assert not (tmp_path / "solouvm.conf.py").exists()
     assert not (tmp_path / ".gitignore").exists()
+
+
+
+def _expected_dvlib_files(name: str) -> set[str]:
+    return {
+        ".gitignore",
+        "README.md",
+        "case.py",
+        "filelist.py",
+        "solouvm.conf.py",
+        "dv/tb.sv",
+        f"dv/env/{name}_env.sv",
+        f"dv/env/{name}_env_cfg.sv",
+        f"dv/env/{name}_env_pkg.sv",
+        f"dv/env/{name}_vseqr.sv",
+        f"dv/env/seq_lib/{name}_base_vseq.sv",
+        f"dv/env/seq_lib/{name}_smoke_vseq.sv",
+        f"dv/env/seq_lib/{name}_vseq_list.sv",
+        f"dv/tests/{name}_base_test.sv",
+        f"dv/tests/{name}_smoke_test.sv",
+        f"dv/tests/{name}_test_list.sv",
+        f"dv/tests/{name}_test_pkg.sv",
+    }
+
+
+def test_init_dvlib_manifest_and_contents(tmp_path: Path) -> None:
+    target = tmp_path / "demo_x"
+    created = init_dvlib_project(root=target)
+    assert set(created) == _expected_dvlib_files("demo_x")
+    assert set(_snapshot_tree(target)) == _expected_dvlib_files("demo_x")
+    assert not (target / "vip").exists()
+    assert not (target / "dut").exists()
+    assert not (target / "rtl").exists()
+
+    cfg = load_config(target, materialize=False).for_simulator("vcs")
+    assert cfg.default_simulator == "vcs"
+    assert cfg.top == "demo_x_tb"
+    assert cfg.checks.max_uvm_error == 0
+    assert cfg.checks.max_uvm_fatal == 0
+    assert cfg.checks.max_uvm_warning == 0
+    assert "dvlib_core" in cfg.pkgs
+    assert cfg.pkgs["dvlib_core"].git == "gitea:zhangwwpeng/dvlib-core.git"
+    assert cfg.pkgs["dvlib_core"].ref == "v0.2.1"
+    assert "project" in cfg.pkgs
+    assert [u.name for u in cfg.pkg_use] == ["dvlib_core", "project"]
+
+    fl_ns = runpy.run_path(str(target / "filelist.py"))
+    assert fl_ns["INCDIRS"] == ["dv", "dv/env", "dv/env/seq_lib", "dv/tests"]
+    assert fl_ns["FILES"] == {
+        "tb": [
+            "dv/env/demo_x_env_pkg.sv",
+            "dv/tests/demo_x_test_pkg.sv",
+        ],
+        "top": [
+            "dv/tb.sv",
+        ],
+    }
+
+    cases = collect_cases(cfg.for_simulator(cfg.default_simulator))
+    assert len(cases) == 1
+    smoke = cases[0]
+    assert smoke.name == "smoke"
+    assert smoke.uvm_test == "demo_x_smoke_test"
+    assert "smoke" in smoke.tags
+    assert smoke.checks["max_uvm_error"] == 0
+    assert smoke.checks["max_uvm_fatal"] == 0
+    assert smoke.checks["max_uvm_warning"] == 0
+    assert any(exp.sim_time_min is not None for exp in smoke.expect)
+    validate_records(smoke)
+
+    guard_checks = {
+        "dv/tb.sv": "DEMO_X_TB_SV",
+        "dv/env/demo_x_env_cfg.sv": "DEMO_X_ENV_CFG_SV",
+        "dv/env/demo_x_vseqr.sv": "DEMO_X_VSEQR_SV",
+        "dv/env/demo_x_env.sv": "DEMO_X_ENV_SV",
+        "dv/env/demo_x_env_pkg.sv": "DEMO_X_ENV_PKG_SV",
+        "dv/env/seq_lib/demo_x_base_vseq.sv": "DEMO_X_BASE_VSEQ_SV",
+        "dv/env/seq_lib/demo_x_smoke_vseq.sv": "DEMO_X_SMOKE_VSEQ_SV",
+        "dv/env/seq_lib/demo_x_vseq_list.sv": "DEMO_X_VSEQ_LIST_SV",
+        "dv/tests/demo_x_base_test.sv": "DEMO_X_BASE_TEST_SV",
+        "dv/tests/demo_x_smoke_test.sv": "DEMO_X_SMOKE_TEST_SV",
+        "dv/tests/demo_x_test_list.sv": "DEMO_X_TEST_LIST_SV",
+        "dv/tests/demo_x_test_pkg.sv": "DEMO_X_TEST_PKG_SV",
+    }
+    for rel, guard in guard_checks.items():
+        text = (target / rel).read_text(encoding="utf-8")
+        assert f"`ifndef {guard}" in text
+        assert f"`define {guard}" in text
+        assert f"`endif // {guard}" in text
+
+    env_pkg = (target / "dv/env/demo_x_env_pkg.sv").read_text(encoding="utf-8")
+    assert "import uvm_pkg::*;" in env_pkg
+    assert "import dv_lib_pkg::*;" in env_pkg
+    assert "demo_x_test_pkg" not in env_pkg
+
+    test_pkg = (target / "dv/tests/demo_x_test_pkg.sv").read_text(encoding="utf-8")
+    assert "import demo_x_env_pkg::*;" in test_pkg
+
+    tb_sv = (target / "dv/tb.sv").read_text(encoding="utf-8")
+    assert "module demo_x_tb;" in tb_sv
+    assert "clk_rst_if clk_rst_vif" in tb_sv
+    assert "clk_rst_vif.set_active();" in tb_sv
+    assert "run_test();" in tb_sv
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    ["", "Demo", "1abc", "demo-x", "_demo", "demo.x", "demo x", "UPPER"],
+)
+def test_init_dvlib_rejects_invalid_names(tmp_path: Path, bad_name: str) -> None:
+    with pytest.raises(ConfigError) as exc_info:
+        validate_dvlib_name(bad_name)
+    assert exc_info.value.code == "CFG_INVALID"
+
+    with pytest.raises(ConfigError) as exc_info2:
+        init_dvlib_project(root=tmp_path / "valid_dir", name=bad_name)
+    assert exc_info2.value.code == "CFG_INVALID"
+
+
+def test_init_dvlib_cli_flow_and_error_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert main(["--no-hooks", "--json", "init", "--template", "dvlib", "demo_x"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["data"]["template"] == "dvlib"
+    assert payload["data"]["name"] == "demo_x"
+    assert payload["data"]["simulator"] == "vcs"
+    assert set(payload["data"]["created"]) == _expected_dvlib_files("demo_x")
+
+    # Re-running refuses to overwrite
+    assert main(["--no-hooks", "--json", "init", "--template", "dvlib", "demo_x"]) == 2
+    capsys.readouterr()
+
+    # Invalid name via CLI does not create directory
+    assert main(["--no-hooks", "--json", "init", "--template", "dvlib", "Bad-Name"]) == 2
+    capsys.readouterr()
+    assert not (tmp_path / "Bad-Name").exists()
+
+    # Missing name via CLI fails
+    assert main(["--no-hooks", "--json", "init", "--template", "dvlib"]) == 2
+    capsys.readouterr()
+
+    # Incompatible with --bare
+    assert main(["--no-hooks", "--json", "init", "--template", "dvlib", "--bare", "demo_y"]) == 2
+    capsys.readouterr()
+    assert not (tmp_path / "demo_y").exists()

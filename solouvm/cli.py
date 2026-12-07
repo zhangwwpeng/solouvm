@@ -37,7 +37,12 @@ from solouvm.history import (
     run_identity,
     run_is_active,
 )
-from solouvm.init import init_from_existing, init_project
+from solouvm.init import (
+    init_dvlib_project,
+    init_from_existing,
+    init_project,
+    validate_dvlib_name,
+)
 from solouvm.judge import judge_exit_code, judge_run, write_results
 from solouvm.model import Bug, Stage
 from solouvm.notes import (
@@ -305,9 +310,13 @@ def _cmd_init(args: argparse.Namespace) -> int:
         init_root = (cfg_p.parent if cfg_p.suffix == ".py" else cfg_p).resolve()
     else:
         init_root = Path.cwd()
+    template = getattr(args, "template", None)
     if args.from_existing:
+        if template is not None:
+            raise ConfigError("--template cannot be combined with --from-existing", code="CFG_INVALID")
         if args.bare or args.agents is not None:
             raise ConfigError("--from-existing cannot be combined with --bare or --agents")
+        simulator = args.simulator or "fake"
         dotf = args.dotf or []
         top_dotf = args.top_dotf or []
         top = args.top
@@ -323,7 +332,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
             raise ConfigError("--from-existing requires --dotf or --top-dotf, --top and --uvm-test")
         seed = 1 if args.seed is None else args.seed
         created, messages = init_from_existing(
-            root=init_root, simulator=args.simulator, dotf=dotf, top_dotf=top_dotf,
+            root=init_root, simulator=simulator, dotf=dotf, top_dotf=top_dotf,
             dotf_mode=args.dotf_mode or "f", top=top, uvm_test=uvm_test,
             compile_opts=args.compile_opts or "", sim_opts=args.sim_opts or "", seed=seed,
         )
@@ -338,7 +347,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
         if ui.is_json_mode():
             output.emit_json(
                 "init",
-                {"simulator": args.simulator, "bare": False, "from_existing": True,
+                {"simulator": simulator, "bare": False, "from_existing": True,
                  "created": created, "preflight": messages},
                 next_=steps,
             )
@@ -348,7 +357,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
                     ui.warning(message)
                 else:
                     ui.info(message)
-            ui.summary(f"initialized existing {args.simulator} project ({len(created)} files)")
+            ui.summary(f"initialized existing {simulator} project ({len(created)} files)")
             output.emit_next(steps)
         return 0
     if any(
@@ -358,21 +367,64 @@ def _cmd_init(args: argparse.Namespace) -> int:
         )
     ):
         raise ConfigError("existing project options require --from-existing")
+    if template is not None:
+        if args.bare:
+            raise ConfigError("--template cannot be combined with --bare", code="CFG_INVALID")
+        if raw_dir is None and not getattr(args, "config", None):
+            raise ConfigError(f"--template {template} requires a project name", code="CFG_INVALID")
+        project_name = Path(raw_dir).name if raw_dir else init_root.name
+        validate_dvlib_name(project_name)
+        simulator = args.simulator or "vcs"
+        init_root.mkdir(parents=True, exist_ok=True)
+        created = init_dvlib_project(
+            root=init_root,
+            name=project_name,
+            simulator=simulator,
+            agents=args.agents,
+        )
+        prefix = "solouvm"
+        if init_root != Path.cwd():
+            prefix += f" -c {shlex.quote(str(init_root))}"
+        steps = [
+            f"{prefix} pkg sync",
+            f"{prefix} validate",
+            f"{prefix} run --sim {simulator} --tag smoke",
+        ]
+        if ui.is_json_mode():
+            output.emit_json(
+                "init",
+                {
+                    "template": template,
+                    "name": project_name,
+                    "simulator": simulator,
+                    "bare": False,
+                    "created": created,
+                },
+                next_=steps,
+            )
+            return 0
+        ui.summary(
+            f"initialized {template} {simulator} project {project_name!r} "
+            f"({_plural(len(created), 'file')})"
+        )
+        output.emit_next(steps)
+        return 0
+    simulator = args.simulator or "fake"
     init_root.mkdir(parents=True, exist_ok=True)
     created = init_project(
         root=init_root,
-        simulator=args.simulator,
+        simulator=simulator,
         bare=args.bare,
         agents=args.agents,
     )
     if ui.is_json_mode():
         output.emit_json(
             "init",
-            {"simulator": args.simulator, "bare": args.bare, "created": created},
+            {"simulator": simulator, "bare": args.bare, "created": created},
             next_=["solouvm validate", "solouvm list", "solouvm regress"],
         )
         return 0
-    ui.summary(f"initialized {args.simulator} project ({_plural(len(created), 'file')})")
+    ui.summary(f"initialized {simulator} project ({_plural(len(created), 'file')})")
     output.emit_next(["solouvm validate", "solouvm regress"])
     return 0
 

@@ -15,6 +15,7 @@ from solouvm.collect.pkg import preflight_onboard_filelist
 from solouvm.config.load import load_config
 from solouvm.errors import ConfigError
 from solouvm.gen.makefile import render_root_makefile
+from solouvm.init_dvlib import render_dvlib_targets, validate_dvlib_name
 from solouvm.model import validate_records
 from solouvm.seeds import parse_seeds
 from solouvm.uvmgen.pkgfiles import find_svh_inconsistencies, update_pkg_files
@@ -23,6 +24,7 @@ from solouvm.uvmgen.sample import inject_sample
 from solouvm.uvmgen.spec import Agent, Env, Field, Interface, Signal, Tbspec, load_tbspec
 
 SUPPORTED_AGENTS_FRAMEWORKS = ("claude", "codex", "cursor", "gemini", "generic")
+SUPPORTED_TEMPLATES = ("dvlib",)
 
 GITIGNORE_ENTRIES = (
     ".solouvm/",
@@ -33,7 +35,14 @@ GITIGNORE_ENTRIES = (
     "*.orphan",
 )
 
-__all__ = ["GITIGNORE_ENTRIES", "SUPPORTED_AGENTS_FRAMEWORKS", "init_project"]
+__all__ = [
+    "GITIGNORE_ENTRIES",
+    "SUPPORTED_AGENTS_FRAMEWORKS",
+    "SUPPORTED_TEMPLATES",
+    "init_dvlib_project",
+    "init_project",
+    "validate_dvlib_name",
+]
 
 
 def _sample_spec() -> Tbspec:
@@ -402,6 +411,73 @@ def _self_validate(root_path: Path, *, bare: bool, materialize: bool = True) -> 
         ) from exc
 
 
+def _self_validate_dvlib(root_path: Path) -> None:
+    try:
+        cfg = load_config(root_path / "solouvm.conf.py", materialize=False)
+        cfg = cfg.for_simulator(cfg.default_simulator)
+        cases = collect_cases(cfg)
+        for case in cases:
+            validate_records(case)
+    except Exception as exc:
+        raise ConfigError(
+            f"init generated an invalid project: {exc}",
+            code="CFG_INVALID",
+        ) from exc
+
+
+def init_dvlib_project(
+    *,
+    root: Path,
+    name: str | None = None,
+    simulator: str = "vcs",
+    agents: str | None = None,
+) -> list[str]:
+    """Initialize a ``dvlib_core``-based solouvm project under ``root``."""
+    frameworks = _parse_agents_frameworks(agents)
+    get_backend(simulator)
+
+    root_path = Path(root)
+    project_name = validate_dvlib_name(root_path.name if name is None else name)
+    targets = render_dvlib_targets(project_name, simulator=simulator)
+
+    for framework in frameworks:
+        if framework == "claude":
+            targets[Path(".claude") / "agents" / "solouvm-triage.md"] = (
+                _render_claude_triage_agent()
+            )
+        else:
+            targets[Path("doc") / "ai" / framework / "solouvm-triage.md"] = (
+                _render_generic_triage_agent(framework)
+            )
+
+    conflicts = _find_target_conflicts(root_path, targets)
+    if conflicts:
+        raise ConfigError(
+            "refusing to overwrite existing file(s): " + ", ".join(conflicts),
+            code="CFG_INVALID",
+        )
+
+    created: list[str] = []
+    for rel, content in sorted(targets.items(), key=lambda kv: kv[0].as_posix()):
+        dest = root_path / rel
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("x", encoding="utf-8") as fh:
+                fh.write(content)
+        except OSError as exc:
+            raise ConfigError(
+                f"refusing to overwrite existing file(s): {rel.as_posix()} ({exc})",
+                code="CFG_INVALID",
+            ) from exc
+        created.append(rel.as_posix())
+
+    if _update_gitignore(root_path):
+        created.append(".gitignore")
+
+    _self_validate_dvlib(root_path)
+    return sorted(set(created))
+
+
 def init_from_existing(
     *,
     root: Path,
@@ -525,8 +601,21 @@ def init_project(
     simulator: str = "fake",
     bare: bool = False,
     agents: str | None = None,
+    template: str | None = None,
+    name: str | None = None,
 ) -> list[str]:
     """Initialize a starter solouvm project under ``root`` and self-validate it."""
+    if template is not None:
+        if template not in SUPPORTED_TEMPLATES:
+            supported = ", ".join(SUPPORTED_TEMPLATES)
+            raise ConfigError(
+                f"unsupported template {template!r}; supported: {supported}",
+                code="CFG_INVALID",
+            )
+        if bare:
+            raise ConfigError("--template cannot be combined with --bare", code="CFG_INVALID")
+        return init_dvlib_project(root=root, name=name, simulator=simulator, agents=agents)
+
     frameworks = _parse_agents_frameworks(agents)
     get_backend(simulator)
 
