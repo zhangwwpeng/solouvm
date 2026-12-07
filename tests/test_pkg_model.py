@@ -1333,7 +1333,7 @@ def test_package_library_declaration_keeps_boolean_type(tmp_path, capsys, dotf) 
     assert "expected a boolean" in error["message"]
 
 
-@pytest.mark.parametrize("backend", ["vcs", "xrun"])
+@pytest.mark.parametrize("backend", ["xrun"])
 def test_library_vendor_templates_only(tmp_path, capsys, monkeypatch, backend) -> None:
     _library_project(tmp_path, dependent=True)
     config = tmp_path / "solouvm.conf.py"
@@ -1366,14 +1366,58 @@ def test_library_vendor_templates_only(tmp_path, capsys, monkeypatch, backend) -
     makefile = (run / "run.mk").read_text()
     assert "待实机验证" in makefile
     assert not any(path.endswith("fake_lib.sh") for path in generated["manifest"])
-    if backend == "vcs":
-        assert "vlogan" in makefile and "-work alpha" in makefile
-        assert (
-            len([path for path in generated["manifest"] if path.endswith("synopsys_sim.setup")])
-            == 3
+    assert "-makelib" in makefile and "-reflib" in makefile
+
+
+def test_vcs_library_uvm_mapping_and_three_step_artifacts(tmp_path, capsys, monkeypatch) -> None:
+    _library_project(tmp_path, dependent=True)
+    config = tmp_path / "solouvm.conf.py"
+    config.write_text(config.read_text().replace('"fake"', '"vcs"'))
+    monkeypatch.setattr("solouvm.pipeline.detect_sim_version", lambda *args: "VCS-TEST")
+
+    first = _run(tmp_path, capsys, "gen")
+    second = _run(tmp_path, capsys, "gen")
+    assert first["builds"] == second["builds"]
+    assert first["lib_builds"] == second["lib_builds"]
+    assert ".solouvm/gen/bin/vcs_lib.sh" in first["manifest"]
+    assert not any(path.endswith("fake_lib.sh") for path in first["manifest"])
+    assert (
+        len([path for path in first["manifest"] if path.endswith("synopsys_sim.setup")])
+        == 3
+    )
+
+    run = tmp_path / ".solouvm/runs" / first["run_id"]
+    makefile = (run / "run.mk").read_text()
+    assert "待实机验证" not in makefile
+    assert "vcs_lib.sh library -work alpha" in makefile
+    assert "vcs_lib.sh main -f filelist.f -top tb_top" in makefile
+
+    alpha_dir = tmp_path / lib_build_path("alpha", "default", "vcs", first["lib_builds"]["default"]["alpha"])
+    beta_dir = tmp_path / lib_build_path("beta", "default", "vcs", first["lib_builds"]["default"]["beta"])
+    main_dir = tmp_path / build_path("default", "vcs", first["builds"]["default"])
+
+    alpha_setup = (alpha_dir / "synopsys_sim.setup").read_text()
+    beta_setup = (beta_dir / "synopsys_sim.setup").read_text()
+    main_setup = (main_dir / "synopsys_sim.setup").read_text()
+
+    assert "uvm : " in alpha_setup and '"' not in alpha_setup
+    assert "WORK > alpha" in alpha_setup
+    assert "uvm : " in beta_setup and "alpha : " in beta_setup and '"' not in beta_setup
+    assert "uvm : " in main_setup and "alpha : " in main_setup and "beta : " in main_setup
+    assert "WORK > DEFAULT" in main_setup and "DEFAULT : ./work" in main_setup
+
+    # Disabling builtin ntb_opts must suppress the synthetic uvm mapping.
+    config.write_text(
+        config.read_text().replace(
+            '{"name": "vcs", "builtin": "vcs"}',
+            '{"name": "vcs", "builtin": "vcs", "overrides": {"ntb_opts": ""}}',
         )
-    else:
-        assert "-makelib" in makefile and "-reflib" in makefile
+    )
+    no_uvm = _run(tmp_path, capsys, "gen")
+    no_uvm_alpha = tmp_path / lib_build_path(
+        "alpha", "default", "vcs", no_uvm["lib_builds"]["default"]["alpha"]
+    )
+    assert "uvm : " not in (no_uvm_alpha / "synopsys_sim.setup").read_text()
 
 
 def test_library_history_pruning_and_plan_validation(tmp_path, capsys) -> None:

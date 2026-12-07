@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import posixpath
 from typing import TYPE_CHECKING
@@ -9,7 +10,7 @@ from typing import TYPE_CHECKING
 from solouvm.backends import BACKENDS
 from solouvm.gen.filelist import render_library_filelist
 from solouvm.gen.pkg import PkgFileList
-from solouvm.gen.scripts import FAKE_LIB_SH, LIB_JOB_SH, LIB_READY_SH
+from solouvm.gen.scripts import FAKE_LIB_SH, LIB_JOB_SH, LIB_READY_SH, VCS_LIB_SH
 from solouvm.paths import build_path, lib_build_path
 
 if TYPE_CHECKING:
@@ -20,7 +21,34 @@ if TYPE_CHECKING:
 
 LIB_JOB = ".solouvm/gen/bin/lib_job.sh"
 FAKE_LIB = ".solouvm/gen/bin/fake_lib.sh"
+VCS_LIB = ".solouvm/gen/bin/vcs_lib.sh"
 LIB_SUMMARY = ".solouvm/gen/libraries.json"
+
+
+def _vcs_uvm_entry(
+    config: Config,
+    plan: Plan,
+    backend: Backend,
+    mode: str,
+    b_root: str,
+    directories: dict[str, str],
+) -> tuple[str, str] | None:
+    if backend.family != "vcs" or not backend.ntb_opts.strip():
+        return None
+    taken = {name.lower() for name in directories}
+    uvm_name = "uvm" if "uvm" not in taken else "_solouvm_uvm"
+    payload = json.dumps(
+        [
+            backend.ntb_opts.strip(),
+            backend.setup,
+            plan.provider,
+            bool(config.builds[mode].coverage),
+        ],
+        separators=(",", ":"),
+    ).encode("utf-8")
+    uvm_key = hashlib.sha1(payload).hexdigest()[:12]
+    rel = lib_build_path(uvm_name, mode, plan.simulator or backend.name, uvm_key)
+    return uvm_name, posixpath.join(b_root, rel)
 
 
 def library_dirs(plan: Plan, mode: str) -> dict[str, str]:
@@ -47,11 +75,15 @@ def library_artifacts(
     artifacts = {LIB_JOB: LIB_JOB_SH}
     if backend.family == "fake":
         artifacts[FAKE_LIB] = FAKE_LIB_SH
+    elif backend.family == "vcs":
+        artifacts[VCS_LIB] = VCS_LIB_SH
     summary = {}
     for mode, key in plan.builds.items():
         directories = library_dirs(plan, mode)
         summary[mode] = directories
         absolute = {name: posixpath.join(b_root, path) for name, path in directories.items()}
+        uvm_entry = _vcs_uvm_entry(config, plan, backend, mode, b_root, directories)
+        uvm_prefix = {uvm_entry[0]: uvm_entry[1]} if uvm_entry is not None else {}
         for name, directory in directories.items():
             artifacts[f"{directory}/filelist.f"] = (
                 render_library_filelist(
@@ -61,12 +93,15 @@ def library_artifacts(
                 else ""
             )
             if backend.lib_setup_files:
-                visible = {dep: absolute[dep] for dep in files.resolution.visible_libraries(name)}
+                visible = {
+                    **uvm_prefix,
+                    **{dep: absolute[dep] for dep in files.resolution.visible_libraries(name)},
+                }
                 for filename, text in backend.lib_setup_files(name, visible).items():
                     artifacts[f"{directory}/{filename}"] = text
         if backend.lib_setup_files:
             main = build_path(mode, plan.simulator or backend.name, key)
-            for filename, text in backend.lib_setup_files(None, absolute).items():
+            for filename, text in backend.lib_setup_files(None, {**uvm_prefix, **absolute}).items():
                 artifacts[f"{main}/{filename}"] = text
     artifacts[LIB_SUMMARY] = json.dumps(summary, indent=2) + "\n"
     return artifacts
@@ -79,6 +114,8 @@ def recorded_library_artifacts(plan: Plan, backend: Backend) -> list[str]:
     paths = [LIB_JOB, LIB_SUMMARY]
     if backend.family == "fake":
         paths.append(FAKE_LIB)
+    elif backend.family == "vcs":
+        paths.append(VCS_LIB)
     for mode, key in plan.builds.items():
         dirs = library_dirs(plan, mode)
         for name, directory in dirs.items():
