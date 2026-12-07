@@ -8,6 +8,7 @@ import posixpath
 from typing import TYPE_CHECKING
 
 from solouvm.backends import BACKENDS
+from solouvm.backends.vcs import uses_builtin_uvm
 from solouvm.gen.filelist import render_library_filelist
 from solouvm.gen.pkg import PkgFileList
 from solouvm.gen.scripts import FAKE_LIB_SH, LIB_JOB_SH, LIB_READY_SH, VCS_LIB_SH
@@ -33,7 +34,7 @@ def _vcs_uvm_entry(
     b_root: str,
     directories: dict[str, str],
 ) -> tuple[str, str] | None:
-    if backend.family != "vcs" or not backend.ntb_opts.strip():
+    if backend.family != "vcs" or not uses_builtin_uvm(backend.ntb_opts):
         return None
     taken = {name.lower() for name in directories}
     uvm_name = "uvm" if "uvm" not in taken else "_solouvm_uvm"

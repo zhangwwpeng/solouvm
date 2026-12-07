@@ -23,6 +23,7 @@ class PackageUse:
     lib: bool | str | None = None
     priority: int | None = None
     opts: tuple[str, ...] = ()
+    depends: tuple[str, ...] = ()
 
 
 def use(
@@ -31,10 +32,12 @@ def use(
     lib: bool | str | None = None,
     priority: int | None = None,
     opts: list[str] | None = None,
+    depends: list[str] | None = None,
 ) -> PackageUse:
-    """Select a declared package, optionally setting its library or priority."""
+    """Select a declared package and configure it for the current simulator."""
     values = () if opts is None else tuple(opts) if isinstance(opts, (list, tuple)) else opts
-    return PackageUse(name, lib, priority, values)
+    dependencies = tuple(depends) if isinstance(depends, (list, tuple)) else depends
+    return PackageUse(name, lib, priority, values, () if dependencies is None else dependencies)
 
 
 def valid_lib_name(name: str) -> bool:
@@ -252,5 +255,9 @@ def validate_uses(raw: object, pkgs: dict[str, Pkg], field: str) -> tuple[Packag
             raise ConfigError(f"{key} ({name}).priority: expected an integer")
         if not isinstance(item.opts, tuple) or not all(isinstance(opt, str) for opt in item.opts):
             raise ConfigError(f"{key} ({name}).opts: expected a list of strings")
+        if not isinstance(item.depends, tuple):
+            raise ConfigError(f"{key} ({name}).depends: expected a list of pkg names")
+        for dep in item.depends:
+            _name(dep, f"{key} ({name}).depends")
         selected[name] = item
     return tuple(selected.values())

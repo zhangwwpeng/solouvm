@@ -262,6 +262,7 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
                     pkg, file, "LIB", f"backend {config.active_simulator!r} has no library support"
                 )
             library_names.add(lib_name.casefold())
+        depends = tuple(dict.fromkeys((*depends, *selected.depends)))
         sources[pkg.name] = PkgSource(
             pkg, file, priority, origin, index, depends, groups, metadata, lib_name
         )

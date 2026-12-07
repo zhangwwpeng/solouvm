@@ -212,13 +212,13 @@ CFG = {
 
 包来源可以是 Git URL 简写、`{"git": URL, "ref": REF}`、`path`（也可写 `dir`）或 `dotf`。Git 来源使用 `.solouvm/packages/<name>`，支持 `ref` 和检出内的相对 `subdir`。`solouvm pkg sync` 克隆缺失的 Git 包，`solouvm pkg update` 刷新现有检出。`path` 与 `dotf` 在 A 端展开环境变量。项目外的包须在 A 端可读，并声明字面绝对 `b_path` 供 B 使用。`kind` 可用任意非空字符串，只供展示和筛选。
 
-显式 `pkgs` 的生效包由 `use` 决定。仿真器条目中的 `use` 整份替换全局列表。`DEPENDS` 要求被依赖的包排在前面，当前可排入的包按 `priority`、`use` 索引排序。优先级依次取 `use(priority=...)`、包声明值、默认 100。目录包在 `filelist.py` 声明 `PRIORITY`、`DEPENDS`、`LIB`，还可声明 `INCDIRS`、`DEFINES`、`OPTIONS`。`dotf` 包在声明中使用 `priority`、`depends`、`lib`。`use(opts=...)` 为预留字段。
+显式 `pkgs` 的生效包由 `use` 决定。仿真器条目中的 `use` 整份替换全局列表。`DEPENDS` 要求被依赖的包排在前面，当前可排入的包按 `priority`、`use` 索引排序。优先级依次取 `use(priority=...)`、包声明值、默认 100。目录包在 `filelist.py` 声明 `PRIORITY`、`DEPENDS`、`LIB`，还可声明 `INCDIRS`、`DEFINES`、`OPTIONS`。`dotf` 包在声明中使用 `priority`、`depends`、`lib`。`use(depends=[...])` 为当前选择追加按包名指定的依赖，适用于 Git、本地目录和 `dotf` 包。依赖仍须出现在当前生效的 `use` 中。`use(opts=...)` 为预留字段。
 
 `use("vip", lib=True)` 将选中的具名包编成同名独立库。省略 `lib` 或填写 `None` 时，继承包自己的布尔 `LIB` 或 `lib` 声明，默认关闭。`use("vip", lib=False)` 为当前仿真器关闭该库。包名不符合库名规则时，可用 `use("uvm-1.2", lib="uvm12")` 指定别名。库名须匹配 `[A-Za-z_][A-Za-z0-9_]*`，`work`、`std`、`ieee` 及大小写重名不可用。`DEPENDS` 仍按包名声明，例如 `DEPENDS = ["uvm-1.2"]`。计划、构建目标、工具映射和构建日志使用库名。隐式 `project`、含 `top` 输入的包和空包启用库时会报 `CFG_INVALID`。
 
 库单元按包解析顺序读取自身及所有传递依赖的 `INCDIRS`，包括非库包及其依赖。库直接依赖另一个库时，后者须先就绪。指向非库包的依赖只为库编译提供头文件可见性，沿这条路径传递的依赖也只贡献头文件目录。主构建可见全部包的 `INCDIRS`。库键追踪本单元实际引用的递归头文件。
 
-库自身的 `DEFINES` 与 `OPTIONS` 只用于本库。将共用 `vcs` 调用的工程迁移到独立编译库时，把库和主构建都需要的宏移到项目级 `defines`，或放到各相关 `builds.<mode>.defines`。独立编译进程各自处理源码中的宏定义。
+库自身的 `DEFINES` 与分析用 `OPTIONS` 只用于本库。VCS 将库的 `OPTIONS` 中的 C/C++ 源、对象文件、归档和共享库，以及 `-CFLAGS`、`-ccflags`、`-LDFLAGS`、`-ldflags` 转给主构建的 `vcs` 链接阶段。`{pkg_root}` 路径按主构建目录重新计算。将共用 `vcs` 调用的工程迁移到独立编译库时，把库和主构建都需要的宏移到项目级 `defines`，或放到各相关 `builds.<mode>.defines`。独立编译进程各自处理源码中的宏定义。
 
 库划分适合 RTL/IP 等自包含包。仿真器把每次编译调用视为独立编译单元：UVM/VIP 等 tb 侧包若依赖“同一次编译调用里定义的类型或宏”，拆成库前必须给每个使用方补显式 `import`，或把这些文件一起放进同一库；否则主构建会报类型/宏不可见。未完成迁移时，保持这些包在主构建中。
 
@@ -272,6 +272,8 @@ CFG = {
 命令可以写成字符串（按 shell 规则拆分）或列表（原样使用）。上表中的选项是初始值；不确定：各工具版本的确切选项需逐一核对（S-10）。
 
 项目自行编译 UVM 源码时，可用 `{"name": "vcs", "builtin": "vcs", "overrides": {"ntb_opts": ""}}` 关闭内置 UVM 选项。也可将 `ntb_opts` 设为 `"-ntb_opts uvm-1.1d"`。命令模板中独立的 `{ntb_opts}` 按 shell 规则拆成参数，空字符串省略整个占位符。
+
+VCS 库模式仅在 `ntb_opts` 选择 `uvm` 或 `uvm-*` 时预编译并映射仿真器自带的 UVM 库。项目使用 `-ntb_opts use_sigprop` 等其他选项时，可以通过 `use("uvm-1.2", lib="uvm12")` 显式编译外部 UVM，并用 `use("dvlib_core", lib=True, depends=["uvm-1.2"])` 建立库依赖。
 
 路径占位符相对于该命令运行目录。编译命令在 `.solouvm/build/<mode>/<sim>/<key>/` 中运行，job 命令在本次尝试目录中运行（N-05）。
 

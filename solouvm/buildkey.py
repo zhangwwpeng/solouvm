@@ -19,6 +19,7 @@ from solouvm.collect.pkg import PkgInput
 from solouvm.errors import ConfigError
 from solouvm.gen.makefile import render_root_makefile
 from solouvm.gen.pkg import PkgFileList, package_files, package_options
+from solouvm.gen.scripts import VCS_LIB_SH
 from solouvm.packages import IGNORED_DIRS, package_snapshot
 
 if TYPE_CHECKING:
@@ -479,6 +480,8 @@ def compute_build_keys(
                 tool_abi or f"{platform.system()} {platform.machine()}",
                 solouvm_version,
             )
+            if backend.family == "vcs":
+                metadata = (*metadata, hashlib.sha1(VCS_LIB_SH.encode()).hexdigest())
             try:
                 result = _compute_library_keys(
                     config, pkg_files, backend, mode_list, cache, metadata, run_id

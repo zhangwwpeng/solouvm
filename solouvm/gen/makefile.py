@@ -10,6 +10,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from solouvm.backends import TEMPLATE_PLACEHOLDER_RE, with_absolute_fields
+from solouvm.backends.vcs import split_link_options
 from solouvm.errors import ConfigError
 from solouvm.gen.libraries import LIB_JOB, library_dirs
 from solouvm.gen.pkg import PkgFileList, external_packages, package_files, package_options
@@ -315,14 +316,12 @@ def _render_library_rules(
                     run_dir=work,
                 )
             )
-        command.extend(
-            package_options(
-                unit,
-                build_dir=config.root / work,
-                b_build_dir=posixpath.join(b_root, work),
-            )
+        options = package_options(
+            unit,
+            build_dir=config.root / work,
+            b_build_dir=posixpath.join(b_root, work),
         )
-        command.extend(
+        options.extend(
             expand_options(
                 build.compile_opts,
                 ctx,
@@ -331,6 +330,7 @@ def _render_library_rules(
                 run_dir=work,
             )
         )
+        command.extend(split_link_options(options)[0] if backend.family == "vcs" else options)
         command = _wrap_shell_tokens(command, field=f"library {name} command")
         args = _library_wrapper(
             "library",
@@ -904,6 +904,15 @@ def render_run_mk(
             build_dir=project_root / rel_build_dir,
             b_build_dir=posixpath.join(b_root, rel_build_dir) if b_root is not None else None,
         )
+        if plan.lib_builds and backend.family == "vcs":
+            assert isinstance(files, PkgFileList) and b_root is not None
+            for name in library_vars[mode]:
+                options = package_options(
+                    files.compile_unit(name),
+                    build_dir=project_root / rel_build_dir,
+                    b_build_dir=posixpath.join(b_root, rel_build_dir),
+                )
+                pkg_options.extend(split_link_options(options)[1])
         lines.extend(
             _render_build_recipe(
                 mode=mode,

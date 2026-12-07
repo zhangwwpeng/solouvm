@@ -2,7 +2,45 @@
 
 from __future__ import annotations
 
+import shlex
+from pathlib import PurePath
+
 from solouvm.backends.base import Backend
+
+_LINK_FLAGS = {"-CFLAGS", "-ccflags", "-LDFLAGS", "-ldflags"}
+_LINK_INPUT_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".c++", ".o", ".a", ".so"}
+
+
+def uses_builtin_uvm(ntb_opts: str) -> bool:
+    tokens = iter(shlex.split(ntb_opts))
+    for token in tokens:
+        flag, equal, value = token.partition("=")
+        if flag == "-ntb_opts":
+            value = value if equal else next(tokens, "")
+            if value == "uvm" or value.startswith("uvm-"):
+                return True
+    return False
+
+
+def split_link_options(options: list[str]) -> tuple[list[str], list[str]]:
+    """Split vlogan options from C compilation and linking options."""
+    analysis = []
+    link = []
+    remaining = iter(options)
+    for token in remaining:
+        flag, equal, _ = token.partition("=")
+        if flag in _LINK_FLAGS:
+            link.append(token)
+            if not equal and (value := next(remaining, None)) is not None:
+                link.append(value)
+        elif (
+            not token.startswith(("-", "+"))
+            and PurePath(token).suffix.lower() in _LINK_INPUT_SUFFIXES
+        ):
+            link.append(token)
+        else:
+            analysis.append(token)
+    return analysis, link
 
 
 def _library_mappings(own: str | None, libraries: dict[str, str]) -> dict[str, str]:

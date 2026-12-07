@@ -913,8 +913,19 @@ cleanup_uvm_lock() {
 trap cleanup_uvm_lock EXIT
 
 ensure_uvm_lib() {
-    local setup_file=$1 line uvm_lib uvm_compiled uvm_root deadline
-    [ "${#ntb_opts[@]}" -gt 0 ] || return 0
+    local setup_file=$1 line uvm_lib uvm_compiled uvm_root deadline index value
+    local builtin_uvm=false
+    for ((index = 0; index < ${#ntb_opts[@]}; index++)); do
+        case "${ntb_opts[$index]}" in
+            -ntb_opts) value=${ntb_opts[$((index + 1))]-} ;;
+            -ntb_opts=*) value=${ntb_opts[$index]#-ntb_opts=} ;;
+            *) continue ;;
+        esac
+        case "$value" in
+            uvm|uvm-*) builtin_uvm=true; break ;;
+        esac
+    done
+    "$builtin_uvm" || return 0
     [ -r "$setup_file" ] || return 0
     uvm_lib=""
     uvm_compiled=""
@@ -973,18 +984,28 @@ fi
 if [ "$kind" = main ]; then
     ensure_uvm_lib ./synopsys_sim.setup
     vlogan_extra=()
+    vcs_extra=()
     i=0
     while [ "$i" -lt "${#extra[@]}" ]; do
         tok=${extra[$i]}
         case "$tok" in
-            +define+*|+incdir+*|-timescale=*)
+            +define+*|+incdir+*|-ntb_define=*|-ntb_incdir=*|-ntb_vipext=*)
                 vlogan_extra+=("$tok") ;;
-            -cm)
+            -ntb_define|-ntb_incdir|-ntb_vipext)
+                vlogan_extra+=("$tok" "${extra[$((i + 1))]}")
+                i=$((i + 1)) ;;
+            -timescale=*)
                 vlogan_extra+=("$tok")
-                if [ $((i + 1)) -lt "${#extra[@]}" ]; then
-                    i=$((i + 1))
-                    vlogan_extra+=("${extra[$i]}")
-                fi ;;
+                vcs_extra+=("$tok") ;;
+            -cm|-timescale)
+                vlogan_extra+=("$tok" "${extra[$((i + 1))]}")
+                vcs_extra+=("$tok" "${extra[$((i + 1))]}")
+                i=$((i + 1)) ;;
+            -CFLAGS|-ccflags|-LDFLAGS|-ldflags)
+                vcs_extra+=("$tok" "${extra[$((i + 1))]}")
+                i=$((i + 1)) ;;
+            *)
+                vcs_extra+=("$tok") ;;
         esac
         i=$((i + 1))
     done
@@ -1001,7 +1022,7 @@ if [ "$kind" = main ]; then
         vcs -full64 -kdb -debug_access+all -timescale=1ns/1ps \
         ${ntb_opts[@]+"${ntb_opts[@]}"} \
         "$top" -o "$simv" \
-        ${extra[@]+"${extra[@]}"}
+        ${vcs_extra[@]+"${vcs_extra[@]}"}
 fi
 
 echo "VCS-LIB-ERROR: unknown mode $kind" >&2
