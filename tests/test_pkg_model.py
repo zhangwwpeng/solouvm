@@ -500,6 +500,7 @@ def _pkg_root_project(tmp_path: Path) -> Path:
     }}, "use": [use("local"), use("external")]""",
     )
     _write(root / "local pkg/src.sv")
+    _write(root / "local pkg/dpi/x.cc", "int dpi() { return 1; }\n")
     _write(
         root / "local pkg/filelist.py",
         """
@@ -1418,6 +1419,105 @@ def test_vcs_library_uvm_mapping_and_three_step_artifacts(tmp_path, capsys, monk
     assert "uvm : " not in (no_uvm_alpha / "synopsys_sim.setup").read_text()
 
 
+def test_vcs_builtin_uvm_key_uses_tool_context_and_macros(tmp_path, monkeypatch) -> None:
+    from solouvm.gen.scripts import VCS_LIB_SH
+
+    _library_project(tmp_path)
+    config_path = tmp_path / "solouvm.conf.py"
+    config_path.write_text(config_path.read_text().replace('"fake"', '"vcs"'))
+    config = load_config(tmp_path)
+    tool_context = {"sim_version": "VCS-1", "tool_abi": "Linux x86_64", "provider_setup": ""}
+
+    def key(project=config, **changes) -> str:
+        return compute_build_keys(
+            config=project,
+            files=package_files(project),
+            backend=project.profile.backend,
+            modes=["default"],
+            run_id="test",
+            save_cache=False,
+            **(tool_context | changes),
+        ).uvm_keys["default"]
+
+    original = key()
+    assert key(sim_version="VCS-2") != original
+    assert key(tool_abi="Linux aarch64") != original
+    assert key(provider_setup="export TOOL_HOME=/vendor/vcs") != original
+    assert key(replace(config, defines=["UVM_NO_DPI"])) != original
+    config_path.write_text(
+        config_path.read_text()
+        + 'CFG["builds"] = {"default": {"compile_opts": ["-ntb_define", "UVM_NO_DPI"]}}\n'
+    )
+    assert key(load_config(tmp_path)) != original
+    monkeypatch.setattr("solouvm.buildkey.VCS_LIB_SH", VCS_LIB_SH + "\n")
+    assert key() != original
+
+
+def test_vcs_builtin_uvm_rebuild_uses_new_mapping(tmp_path) -> None:
+    _library_project(tmp_path)
+    config_path = tmp_path / "solouvm.conf.py"
+    config_path.write_text(
+        config_path.read_text().replace('"fake"', '"vcs"') + 'CFG["defines"] = ["UVM_NO_DPI"]\n'
+    )
+    config = load_config(tmp_path)
+    provider = get_provider(config)
+    mappings = []
+    for run_id, rebuild in (("initial", False), ("again", False), ("forced", True)):
+        plan = Plan(
+            run_id, datetime.now(timezone.utc), None, provider.name, {}, {"default": ""}, []
+        )
+        gen(config=config, plan=plan, provider=provider, sim_version="VCS-TEST", rebuild=rebuild)
+        main = tmp_path / build_path("default", "vcs", plan.builds["default"])
+        mappings.append((main / "synopsys_sim.setup").read_text().splitlines()[0])
+        makefile = (tmp_path / ".solouvm/runs" / run_id / "run.mk").read_text()
+        assert "--uvm-arg +define+UVM_NO_DPI" in makefile
+    assert mappings[0] == mappings[1]
+    assert mappings[0] != mappings[2]
+
+
+def test_vcs_builtin_uvm_recovers_stale_lock_and_missing_output(tmp_path, monkeypatch) -> None:
+    from solouvm.gen.scripts import VCS_LIB_SH
+
+    uvm = tmp_path / "builtin"
+    compiled = uvm / ".work/compiled"
+    work = tmp_path / "alpha/.work"
+    work.mkdir(parents=True)
+    _write(work.parent / "synopsys_sim.setup", f"uvm : {compiled}\n")
+    stub = tmp_path / "vlogan"
+    _write(stub, '#!/bin/sh\nmkdir -p compiled\nprintf "%s\\n" "$@" > vlogan.args\n')
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    lock = uvm.with_name("builtin.lock")
+    host = subprocess.check_output(["hostname"], text=True).strip()
+    with subprocess.Popen(["true"]) as owner:
+        assert owner.wait() == 0
+    _write(lock / "owner", f"{host} {owner.pid}\n")
+    command = [
+        "bash",
+        "-c",
+        VCS_LIB_SH,
+        "vcs_lib.sh",
+        "library",
+        "-work",
+        "alpha",
+        "-f",
+        "filelist.f",
+        "--ntb",
+        "-ntb_opts",
+        "uvm-1.2",
+        "--",
+        "--uvm-arg",
+        "+define+UVM_NO_DPI",
+    ]
+    for _ in range(2):
+        subprocess.run(command, cwd=work, check=True, timeout=5)
+        assert compiled.is_dir() and (uvm / ".ok").is_file()
+        assert "+define+UVM_NO_DPI" in (compiled.parent / "vlogan.args").read_text().splitlines()
+        assert "+define+UVM_NO_DPI" not in (work / "vlogan.args").read_text()
+        assert not lock.exists()
+        compiled.rmdir()
+
+
 def test_vcs_external_uvm_dependency_and_dpi_options(tmp_path, capsys, monkeypatch) -> None:
     _project(
         tmp_path,
@@ -1466,6 +1566,92 @@ def test_vcs_external_uvm_dependency_and_dpi_options(tmp_path, capsys, monkeypat
     assert "-CFLAGS -DVCS ../../../../../uvm/dpi/uvm_dpi.cc -LDFLAGS=-lm" in main_recipe
 
 
+def test_vcs_library_dpi_source_and_recursive_header_invalidate_main(tmp_path, capsys, monkeypatch):
+    _library_project(tmp_path, dependent=True)
+    config = tmp_path / "solouvm.conf.py"
+    config.write_text(config.read_text().replace('"fake"', '"vcs"'))
+    _pkg(
+        tmp_path,
+        "alpha",
+        metadata=(
+            'INCDIRS = ["inc"]\n'
+            'OPTIONS = ["-CFLAGS", "-I{pkg_root}/dpi/inc", "{pkg_root}/dpi/x.cc"]\n'
+        ),
+    )
+    dpi = tmp_path / "alpha/dpi/x.cc"
+    header = tmp_path / "alpha/dpi/inc/detail/value.h"
+    _write(dpi, "#include <api.h>\nint dpi() { return VALUE; }\n")
+    _write(tmp_path / "alpha/dpi/inc/api.h", '#include "detail/value.h"\n')
+    _write(header, "#define VALUE 1\n")
+    monkeypatch.setattr("solouvm.pipeline.detect_sim_version", lambda *args: "VCS-TEST")
+    original = _run(tmp_path, capsys, "gen")
+    assert not original["non_reusable"]["default"]
+    assert _run(tmp_path, capsys, "gen")["builds"] == original["builds"]
+    _write(dpi, "#include <api.h>\nint dpi() { return VALUE + 1; }\n")
+    changed_source = _run(tmp_path, capsys, "gen")
+    _write(header, "#define VALUE 2\n")
+    changed_header = _run(tmp_path, capsys, "gen")
+    keys = {entry["builds"]["default"] for entry in (original, changed_source, changed_header)}
+    assert len(keys) == 3
+    assert original["lib_builds"] == changed_source["lib_builds"] == changed_header["lib_builds"]
+
+
+def test_library_public_defines_propagate_transitively(tmp_path, capsys) -> None:
+    _library_project(tmp_path, dependent=True)
+    config = tmp_path / "solouvm.conf.py"
+    with config.open("a") as handle:
+        handle.write(
+            'CFG["pkgs"]["gamma"] = {"path": "gamma", "files": ["src.sv"], '
+            '"public_defines": ["INLINE_MACRO"]}\n'
+            'CFG["pkgs"]["isolated"] = {"path": "isolated"}\n'
+            'CFG["use"] += [use("gamma", lib=True, depends=["beta"]), use("isolated", lib=True)]\n'
+        )
+    _write(tmp_path / "gamma/src.sv")
+    _pkg(tmp_path, "isolated")
+    alpha_manifest = tmp_path / "alpha/filelist.py"
+    with alpha_manifest.open("a") as handle:
+        handle.write('PUBLIC_DEFINES = ["UVM=1"]\n')
+
+    first = _run(tmp_path, capsys, "gen")
+    main = tmp_path / build_path("default", "fake", first["builds"]["default"])
+    for directory in (main, *(_library_dir(tmp_path, first, name) for name in ("beta", "gamma"))):
+        dotf = (directory / "filelist.f").read_text()
+        assert dotf.count("+define+UVM=1\n") == 1
+        assert "+define+PRIVATE_ALPHA" not in dotf
+    assert "+define+INLINE_MACRO" in (main / "filelist.f").read_text()
+    assert (
+        "+define+UVM=1"
+        not in (_library_dir(tmp_path, first, "isolated") / "filelist.f").read_text()
+    )
+    alpha_manifest.write_text(alpha_manifest.read_text().replace("UVM=1", "UVM=2"))
+    second = _run(tmp_path, capsys, "gen")
+    assert first["builds"] != second["builds"]
+    for name in ("alpha", "beta", "gamma", "isolated"):
+        assert (first["lib_builds"]["default"][name] == second["lib_builds"]["default"][name]) == (
+            name == "isolated"
+        )
+
+
+@pytest.mark.parametrize("conflict", ["library", "main", "project", "mode"])
+def test_library_public_define_conflicts_are_rejected(tmp_path, capsys, conflict) -> None:
+    _library_project(tmp_path, dependent=True)
+    _pkg(tmp_path, "alpha", metadata='INCDIRS = ["inc"]\nPUBLIC_DEFINES = ["UVM=1"]\n')
+    if conflict == "library":
+        _pkg(tmp_path, "beta", metadata='LIB = True\nDEPENDS = ["alpha"]\nDEFINES = ["UVM=2"]\n')
+    elif conflict == "main":
+        _pkg(tmp_path, "testbench", metadata='DEFINES = ["UVM=2"]\n', files='{"top": ["src.sv"]}')
+    else:
+        declaration = (
+            'CFG["defines"] = ["UVM=2"]\n'
+            if conflict == "project"
+            else 'CFG["builds"] = {"default": {"defines": ["UVM=2"]}}\n'
+        )
+        with (tmp_path / "solouvm.conf.py").open("a") as handle:
+            handle.write(declaration)
+    error = _run(tmp_path, capsys, "gen", code=2)
+    assert "PUBLIC_DEFINES: macro 'UVM' conflicts" in error["message"]
+
+
 def test_vcs_library_script_routes_main_arguments(tmp_path, monkeypatch) -> None:
     from solouvm.gen.scripts import VCS_LIB_SH
 
@@ -1501,6 +1687,62 @@ def test_vcs_library_script_routes_main_arguments(tmp_path, monkeypatch) -> None
     assert link[-5:] == [*dpi_options, "-cm", "line"]
     assert all(token not in link for token in compile_options)
     assert not (tmp_path / "not-built-in").exists()
+
+
+def test_vcs_library_script_routes_extra_filelists_and_operands(tmp_path, monkeypatch) -> None:
+    from solouvm.backends.vcs import split_link_options
+    from solouvm.gen.scripts import VCS_LIB_SH
+
+    for tool in ("vlogan", "vcs"):
+        stub = tmp_path / tool
+        _write(stub, '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\n')
+        stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    analysis_args = ["-f", "extra cfg.f", "-F=vendor.f", "-v", "library.v", "-y", "models.o"]
+    link_args = ["-CFLAGS", "-DFLAG=some option", "DPI archive.a", "-LDFLAGS=-lm"]
+    options = [*analysis_args[:2], *link_args[:2], *analysis_args[2:], *link_args[2:]]
+    assert split_link_options(options) == (analysis_args, link_args)
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            VCS_LIB_SH,
+            "vcs_lib.sh",
+            "main",
+            "-f",
+            "filelist.f",
+            "-top",
+            "tb_top",
+            "-o",
+            "simv",
+            "--ntb",
+            "--",
+            *options,
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    analysis = (tmp_path / "vlogan.args").read_text().splitlines()
+    link = (tmp_path / "vcs.args").read_text().splitlines()
+    assert analysis[-(len(analysis_args) + 2) :] == [*analysis_args, "-f", "filelist.f"]
+    assert link[-len(link_args) :] == link_args
+    assert not set(link_args).intersection(analysis)
+    assert not set(analysis_args).intersection(link)
+
+
+def test_vcs_unified_build_key_changes_with_ntb_opts(tmp_path, capsys, monkeypatch) -> None:
+    _project(tmp_path, '"pkgs": {"tb": {"path": "tb"}}, "use": [use("tb")]')
+    _pkg(tmp_path, "tb", files='{"top": ["src.sv"]}')
+    config = tmp_path / "solouvm.conf.py"
+    vcs_config = config.read_text().replace('"fake"', '"vcs"')
+    monkeypatch.setattr("solouvm.pipeline.detect_sim_version", lambda *args: "VCS-TEST")
+    keys = []
+    for ntb_opts in ("-ntb_opts uvm-1.2", "-ntb_opts uvm-1.1d", ""):
+        config.write_text(
+            vcs_config + f'CFG["simulators"][0]["overrides"] = {{"ntb_opts": {ntb_opts!r}}}\n'
+        )
+        keys.append(_run(tmp_path, capsys, "gen")["builds"]["default"])
+    assert len(set(keys)) == 3
 
 
 def test_library_history_pruning_and_plan_validation(tmp_path, capsys) -> None:

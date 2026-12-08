@@ -14,7 +14,7 @@ _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 _LIB_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _RESERVED_LIBS = {"work", "std", "ieee"}
 _MIRROR_HINT = "mount the shared filesystem or configure a local mirror path in solouvm.local.py"
-_INLINE_KEYS = frozenset({"files", "incdirs", "defines", "options"})
+_INLINE_KEYS = frozenset({"files", "incdirs", "defines", "public_defines", "options"})
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,7 @@ class Pkg:
     incdirs: tuple[str, ...] = ()
     defines: tuple[str, ...] = ()
     options: tuple[str, ...] = ()
+    public_defines: tuple[str, ...] = ()
 
 
 def _text(value: object, field: str) -> str:
@@ -113,7 +114,7 @@ def check_inline_filelist(filelist: Path, field: str, *, origin: Path | None = N
         raise ConfigError(
             f"{field}: inline manifest conflicts with existing filelist.py",
             file=origin,
-            hint="remove inline files/incdirs/defines/options or remove filelist.py",
+            hint="remove inline files/incdirs/defines/public_defines/options or remove filelist.py",
         )
 
 
@@ -152,6 +153,7 @@ def build_pkgs(
         inline_incdirs = _inline_list(raw, "incdirs", prefix)
         inline_defines = _inline_list(raw, "defines", prefix)
         inline_options = _inline_list(raw, "options", prefix)
+        inline_public_defines = _inline_list(raw, "public_defines", prefix)
         field = f"{prefix}.{source_key}"
         source = _text(expand(field, _text(raw[source_key], field)), field)
         kind = _text(raw["kind"], f"{prefix}.kind") if "kind" in raw else None
@@ -230,6 +232,7 @@ def build_pkgs(
             inline_incdirs,
             inline_defines,
             inline_options,
+            inline_public_defines,
         )
     return packages
 

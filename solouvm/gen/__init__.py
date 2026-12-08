@@ -62,6 +62,7 @@ def write_generated_project_files(
     transport_host: str | None = None,
     version: str = "0.1.0",
     b_root: str | None = None,
+    uvm_keys: dict[str, str] | None = None,
 ) -> list[str]:
     """Write all generated B-side files and return sorted root-relative push manifest paths."""
     root = Path(config.root)
@@ -104,7 +105,7 @@ def write_generated_project_files(
     if plan.lib_builds:
         assert isinstance(files, PkgFileList) and b_root is not None
         for rel_path, content in library_artifacts(
-            config, plan, files, backend, b_root, render=True
+            config, plan, files, backend, b_root, render=True, uvm_keys=uvm_keys or {}
         ).items():
             _write_text(
                 root / rel_path, content, mode=0o755 if rel_path in {LIB_JOB, FAKE_LIB} else None

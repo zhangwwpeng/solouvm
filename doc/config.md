@@ -212,17 +212,19 @@ CFG = {
 
 包来源可以是 Git URL 简写、`{"git": URL, "ref": REF}`、`path`（也可写 `dir`）或 `dotf`。Git 来源使用 `.solouvm/packages/<name>`，支持 `ref` 和检出内的相对 `subdir`。`solouvm pkg sync` 克隆缺失的 Git 包，`solouvm pkg update` 刷新现有检出。`path` 与 `dotf` 在 A 端展开环境变量。项目外的包须在 A 端可读，并声明字面绝对 `b_path` 供 B 使用。`kind` 可用任意非空字符串，只供展示和筛选。
 
-显式 `pkgs` 的生效包由 `use` 决定。仿真器条目中的 `use` 整份替换全局列表。`DEPENDS` 要求被依赖的包排在前面，当前可排入的包按 `priority`、`use` 索引排序。优先级依次取 `use(priority=...)`、包声明值、默认 100。目录包在 `filelist.py` 声明 `PRIORITY`、`DEPENDS`、`LIB`，还可声明 `INCDIRS`、`DEFINES`、`OPTIONS`。`dotf` 包在声明中使用 `priority`、`depends`、`lib`。`use(depends=[...])` 为当前选择追加按包名指定的依赖，适用于 Git、本地目录和 `dotf` 包。依赖仍须出现在当前生效的 `use` 中。`use(opts=...)` 为预留字段。
+显式 `pkgs` 的生效包由 `use` 决定。仿真器条目中的 `use` 整份替换全局列表。`DEPENDS` 要求被依赖的包排在前面，当前可排入的包按 `priority`、`use` 索引排序。优先级依次取 `use(priority=...)`、包声明值、默认 100。目录包在 `filelist.py` 声明 `PRIORITY`、`DEPENDS`、`LIB`，还可声明 `INCDIRS`、`DEFINES`、`PUBLIC_DEFINES`、`OPTIONS`。`dotf` 包在声明中使用 `priority`、`depends`、`lib`。`use(depends=[...])` 为当前选择追加按包名指定的依赖，适用于 Git、本地目录和 `dotf` 包。依赖仍须出现在当前生效的 `use` 中。`use(opts=...)` 为预留字段。
 
 `use("vip", lib=True)` 将选中的具名包编成同名独立库。省略 `lib` 或填写 `None` 时，继承包自己的布尔 `LIB` 或 `lib` 声明，默认关闭。`use("vip", lib=False)` 为当前仿真器关闭该库。包名不符合库名规则时，可用 `use("uvm-1.2", lib="uvm12")` 指定别名。库名须匹配 `[A-Za-z_][A-Za-z0-9_]*`，`work`、`std`、`ieee` 及大小写重名不可用。`DEPENDS` 仍按包名声明，例如 `DEPENDS = ["uvm-1.2"]`。计划、构建目标、工具映射和构建日志使用库名。隐式 `project`、含 `top` 输入的包和空包启用库时会报 `CFG_INVALID`。
 
-库单元按包解析顺序读取自身及所有传递依赖的 `INCDIRS`，包括非库包及其依赖。库直接依赖另一个库时，后者须先就绪。指向非库包的依赖只为库编译提供头文件可见性，沿这条路径传递的依赖也只贡献头文件目录。主构建可见全部包的 `INCDIRS`。库键追踪本单元实际引用的递归头文件。
+库单元按包解析顺序读取自身及所有传递依赖的 `INCDIRS` 和 `PUBLIC_DEFINES`，包括非库包及其依赖。库直接依赖另一个库时，后者须先就绪。主构建可见全部包的 `INCDIRS` 和 `PUBLIC_DEFINES`。库键追踪本单元实际引用的递归头文件。
 
-库自身的 `DEFINES` 与分析用 `OPTIONS` 只用于本库。VCS 将库的 `OPTIONS` 中的 C/C++ 源、对象文件、归档和共享库，以及 `-CFLAGS`、`-ccflags`、`-LDFLAGS`、`-ldflags` 转给主构建的 `vcs` 链接阶段。`{pkg_root}` 路径按主构建目录重新计算。将共用 `vcs` 调用的工程迁移到独立编译库时，把库和主构建都需要的宏移到项目级 `defines`，或放到各相关 `builds.<mode>.defines`。独立编译进程各自处理源码中的宏定义。
+库自身的 `DEFINES` 与分析用 `OPTIONS` 只用于本库。可用 `PUBLIC_DEFINES = ["UVM"]` 导出下游编译需要的宏。若同一单元内的包声明、项目 `defines` 或任一 `builds.<mode>.defines` 与导出宏同名且声明不同，配置会报 `CFG_INVALID`。独立编译进程各自处理源码中的宏定义。
+
+VCS 将库的 `OPTIONS` 中的 C/C++ 源、对象文件、归档和共享库，以及 `-CFLAGS`、`-ccflags`、`-LDFLAGS`、`-ldflags` 转给主构建的 `vcs` 链接阶段。`{pkg_root}` 路径按主构建目录重新计算。主构建的 `-f`、`-F`、`-v`、`-y`、宏和包含目录等分析选项传给 `vlogan`，`-cm`、`-timescale` 等共用选项传给两个阶段。各阶段保持其参数的顺序和操作数。
 
 库划分适合 RTL/IP 等自包含包。仿真器把每次编译调用视为独立编译单元：UVM/VIP 等 tb 侧包若依赖“同一次编译调用里定义的类型或宏”，拆成库前必须给每个使用方补显式 `import`，或把这些文件一起放进同一库；否则主构建会报类型/宏不可见。未完成迁移时，保持这些包在主构建中。
 
-对于没有也不适合放置 `filelist.py` 的目录或 Git 包（如外部共享只读源码 `${UVM_HOME}`），可在 `pkgs.<name>` 中直接声明内联清单键（均为 `list[str]`，不支持函数形式）：`files`（等价于 `FILES`）、`incdirs`（等价于 `INCDIRS`）、`defines`（等价于 `DEFINES`）、`options`（等价于 `OPTIONS`）。`path` 允许环境变量（在 A 端展开），`b_path` 仍必须是字面绝对路径。声明任一内联键时不再要求 `filelist.py`，但两者**互斥**——目录中同时存在 `filelist.py` 会报 `CFG_INVALID`；内联 `files`/`incdirs` 同样只接受包内相对路径并应用相同的 glob/`-f`/`-v` 展开与越界/重复校验。
+对于没有也不适合放置 `filelist.py` 的目录或 Git 包（如外部共享只读源码 `${UVM_HOME}`），可在 `pkgs.<name>` 中直接声明内联清单键。`files`、`incdirs`、`defines`、`public_defines`、`options` 分别对应 `filelist.py` 中的大写声明，类型均为 `list[str]`。`path` 允许在 A 端展开环境变量，`b_path` 必须是字面绝对路径。内联清单和 `filelist.py` 互斥，同时存在会报 `CFG_INVALID`。内联 `files` 和 `incdirs` 只接受包内相对路径，沿用 glob、`-f` 和 `-v` 展开及越界和重复校验。
 
 包的 `OPTIONS` 和内联 `options` 支持 `{pkg_root}`，例如 `OPTIONS = ["-CFLAGS", "-I{pkg_root}/src", "{pkg_root}/dpi/x.cc"]`。每项使用声明该项的包根，生成编译命令时以 build 目录为基准。B 端执行使用外部包的 `b_path`，能确定 B 端执行目录时生成相对路径，否则使用绝对 `b_path`。其它 `{...}`、`${pkg_root}` 和 `{{pkg_root}}` 保留原样。
 
@@ -307,7 +309,7 @@ VCS 库模式仅在 `ntb_opts` 选择 `uvm` 或 `uvm-*` 时预编译并映射仿
 
 例如 `compile_opts = ["-f", "{abs:root}/cfg/build.f"]` 使用 B 端项目根。`{abs:job_dir}` 指向本次尝试的绝对目录，例如 `…/try2`，普通 `{job_dir}` 仍为 `.`。本地 provider 和本地检查使用本机项目根，SSH 使用探测到的 B 根。无法确定 B 根、使用非路径名或超出字段作用域时会报 `CFG_INVALID`。B 根变化后须重新运行 `solouvm gen`。参数列表可用 `{{abs:root}}` 输出字面的 `{abs:root}`。包的 `OPTIONS` 和内联 `options` 仅展开 `{pkg_root}`。
 
-编译键记录原始 `compile_opts`。通过 `{root}` 等占位符引用清单外文件时，该文件内容不会仅凭参数引用被追踪。应将文件纳入受跟踪的输入，或在修改后显式重编。若升级前已用相同的原始参数编译过，而其中的裸花括号在升级后开始展开，首次使用时显式重编，以免复用旧产物。
+编译键记录原始 `compile_opts`。`OPTIONS` 和 `compile_opts` 直接引用的 `.c`、`.cc`、`.cpp`、`.cxx`、`.c++`、`.o`、`.a`、`.so` 文件按内容计入主构建键。路径按实际执行目录解析，支持项目和声明的包目录。无法在 A 端核验的链接输入会禁用主构建的跨轮次复用。C/C++ 源文件还会追踪相邻目录和 `-CFLAGS` 或 `-ccflags` 包含路径中解析到的递归头文件。其它清单外文件（例如额外 `-f` 的内容）可纳入受跟踪输入，或在修改后显式重编。
 
 #### 复用项目参数
 
@@ -342,7 +344,7 @@ CFG = {
 
 - 在 Python f-string 中，用双花括号 `{{root}}` 产出字符串字面值 `{root}`，随后交由 solouvm 按运行目录展开。
 - 路径含空格时（如上例 `build options.f`）仍作为列表中的单个 argv 元素传递，生成器会自动加 shell 引号保护，无需手动套引号。
-- Python 求值后的最终字符串直接写入 `compile_opts` 并参与编译键计算；但如前所述，参数引用的清单外文件内容不会自动计入编译键。
+- Python 求值后的最终字符串直接写入 `compile_opts`，识别到的 C/C++ 和链接输入按内容计入主构建键。
 
 不同诉求按通道分工选用：
 

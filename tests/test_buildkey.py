@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -135,6 +136,77 @@ def test_buildkey_option_placeholders_are_independent_of_root_and_run(tmp_path: 
     assert keys["{root}"][0] == keys["{root}"][1]
     assert keys["{abs:root}"][0] == keys["{abs:root}"][1]
     assert keys["{root}"][0] != keys["{abs:root}"][0]
+
+
+@pytest.mark.parametrize("suffix", [".c", ".cc", ".cpp", ".o", ".a", ".so"])
+def test_compile_option_link_inputs_change_key_with_content(tmp_path: Path, suffix: str) -> None:
+    files = _make_files(tmp_path)
+    linked = tmp_path / f"link file{suffix}"
+    linked.write_bytes(b"// initial input\n")
+    config = _make_config(
+        tmp_path,
+        builds={"default": BuildConfig(compile_opts=[f"{{abs:root}}/{linked.name}"])},
+    )
+
+    def keys(run_id: str) -> BuildKeyResult:
+        return compute_build_keys(
+            config=config, files=files, backend=get_backend("vcs"), modes=["default"], run_id=run_id
+        )
+
+    initial = keys("first")
+    assert not initial.non_reusable
+    assert initial.keys == keys("second").keys
+    linked.write_bytes(b"// changed input\n")
+    assert keys("third").keys != initial.keys
+
+
+def test_unverified_compile_option_link_inputs_disable_reuse(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    files = _make_files(root)
+    external = tmp_path / "external.a"
+    external.write_bytes(b"external")
+    (root / "alias.a").symlink_to(external)
+    config = _make_config(
+        root,
+        builds={
+            "default": BuildConfig(
+                compile_opts=[
+                    str(external),
+                    "{root}/alias.a",
+                    "{root}/missing.o",
+                    "${DPI_ROOT}/dynamic.so",
+                ]
+            )
+        },
+    )
+    results = [
+        compute_build_keys(
+            config=config, files=files, backend=get_backend("vcs"), modes=["default"], run_id=run_id
+        )
+        for run_id in ("first", "second")
+    ]
+    assert results[0].keys != results[1].keys
+    assert results[0].non_reusable == results[1].non_reusable
+    reasons = results[0].non_reusable["default"]
+    assert len(reasons) == 4
+    assert all("unverified link input" in reason for reason in reasons)
+
+
+def test_legacy_buildkey_changes_with_backend_ntb_opts(tmp_path: Path) -> None:
+    config = _make_config(tmp_path)
+    files = _make_files(tmp_path)
+    backend = get_backend("vcs")
+    keys = {
+        compute_build_key(
+            config=config,
+            files=files,
+            backend=replace(backend, ntb_opts=ntb_opts),
+            mode="default",
+            run_id="same-run",
+        )
+        for ntb_opts in ("-ntb_opts uvm-1.2", "-ntb_opts uvm-1.1d", "")
+    }
+    assert len(keys) == 3
 
 
 def test_buildkey_changes_with_metadata_and_compile_inputs(tmp_path: Path) -> None:

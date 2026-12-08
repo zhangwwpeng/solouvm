@@ -166,7 +166,7 @@ def load_filelist_meta(root: Path, *, pkg_model: bool = False) -> LoadedFilelist
         )
     metadata = {
         key: namespace[key]
-        for key in ("PRIORITY", "INCDIRS", "DEFINES", "OPTIONS", "LIB")
+        for key in ("PRIORITY", "INCDIRS", "DEFINES", "PUBLIC_DEFINES", "OPTIONS", "LIB")
         if pkg_model and key in namespace
     }
     return LoadedFilelist(

@@ -277,6 +277,8 @@ def _preview_gen(
     plan.provider = provider.name
     used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
     b_root = generation_absolute_root(config, backend, plan, used_modes, provider)
+    if b_root is None and isinstance(files, PkgFileList):
+        b_root = _b_root(config, provider)
     probe_backend = backend_for_version_probe(backend, b_root)
     eff_sim_version: str | None = None
     has_libraries = isinstance(files, PkgFileList) and bool(files.resolution.library_deps)
@@ -301,13 +303,12 @@ def _preview_gen(
         provider_setup=provider.setup,
         save_cache=False,
         tool_abi=_tool_abi(provider, files),
+        b_root=b_root,
     )
     build_keys = dict(bk.keys)
     if rebuild:
         build_keys = _apply_rebuild_salt(build_keys, run_id=plan.run_id, modes=used_modes)
-    if b_root is not None or isinstance(files, PkgFileList):
-        if b_root is None:
-            b_root = _b_root(config, provider)
+    if b_root is not None:
         build_keys = _pkg_build_keys(config, provider, plan, build_keys, b_root)
     plan.builds = build_keys
     _set_plan_libraries(plan, bk.lib_keys, b_root, rebuild=rebuild)
@@ -328,7 +329,14 @@ def _preview_gen(
     manifest.extend(package_sync_files(root, config))
     if plan.lib_builds:
         assert isinstance(files, PkgFileList) and b_root is not None
-        manifest.extend(library_artifacts(config, plan, files, backend, b_root, render=False))
+        uvm_keys = (
+            _apply_rebuild_salt(bk.uvm_keys, run_id=plan.run_id, modes=used_modes)
+            if rebuild
+            else bk.uvm_keys
+        )
+        manifest.extend(
+            library_artifacts(config, plan, files, backend, b_root, render=False, uvm_keys=uvm_keys)
+        )
         if backend.family == "vcs":
             manifest.append(".solouvm/gen/bin/vcs_wave.tcl")
     return sorted(set(manifest))
@@ -529,6 +537,8 @@ def gen(
 
         used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
         b_root = generation_absolute_root(config, backend, plan, used_modes, eff_provider)
+        if b_root is None and isinstance(files, PkgFileList):
+            b_root = _b_root(config, eff_provider)
         probe_backend = backend_for_version_probe(backend, b_root)
         eff_sim_version = sim_version
         has_libraries = isinstance(files, PkgFileList) and bool(files.resolution.library_deps)
@@ -562,13 +572,12 @@ def gen(
             provider_setup=eff_provider.setup,
             packages_snapshot=packages,
             tool_abi=_tool_abi(eff_provider, files),
+            b_root=b_root,
         )
         build_keys = dict(bk.keys)
         if rebuild:
             build_keys = _apply_rebuild_salt(build_keys, run_id=plan.run_id, modes=used_modes)
-        if b_root is not None or isinstance(files, PkgFileList):
-            if b_root is None:
-                b_root = _b_root(config, eff_provider)
+        if b_root is not None:
             build_keys = _pkg_build_keys(config, eff_provider, plan, build_keys, b_root)
         plan.builds = build_keys
         _set_plan_libraries(plan, bk.lib_keys, b_root, rebuild=rebuild)
@@ -587,6 +596,11 @@ def gen(
             provider_setup=eff_provider.setup,
             transport_host=getattr(eff_provider.transport, "host", None),
             b_root=b_root,
+            uvm_keys=(
+                _apply_rebuild_salt(bk.uvm_keys, run_id=plan.run_id, modes=used_modes)
+                if rebuild
+                else bk.uvm_keys
+            ),
         )
 
         write_plan(rpath / "plan.json", plan)

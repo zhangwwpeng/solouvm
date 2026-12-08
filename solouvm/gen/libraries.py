@@ -8,7 +8,7 @@ import posixpath
 from typing import TYPE_CHECKING
 
 from solouvm.backends import BACKENDS
-from solouvm.backends.vcs import uses_builtin_uvm
+from solouvm.backends.vcs import option_groups
 from solouvm.gen.filelist import render_library_filelist
 from solouvm.gen.pkg import PkgFileList
 from solouvm.gen.scripts import FAKE_LIB_SH, LIB_JOB_SH, LIB_READY_SH, VCS_LIB_SH
@@ -26,28 +26,36 @@ VCS_LIB = ".solouvm/gen/bin/vcs_lib.sh"
 LIB_SUMMARY = ".solouvm/gen/libraries.json"
 
 
+def vcs_uvm_args(config: Config, mode: str) -> list[str]:
+    build = config.builds[mode]
+    defines = {value.partition("=")[0]: value for value in [*config.defines, *build.defines]}
+    args = [f"+define+{value}" for value in defines.values()]
+    for group in option_groups(build.compile_opts):
+        if group[0].startswith("+define+") or group[0].partition("=")[0] == "-ntb_define":
+            args.extend(group)
+    return args
+
+
+def vcs_uvm_key(config: Config, mode: str, tool_identity: object) -> str:
+    payload = json.dumps(
+        [tool_identity, config.builds[mode].coverage, vcs_uvm_args(config, mode)],
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha1(payload).hexdigest()[:12]
+
+
 def _vcs_uvm_entry(
-    config: Config,
     plan: Plan,
     backend: Backend,
     mode: str,
     b_root: str,
     directories: dict[str, str],
+    uvm_key: str | None,
 ) -> tuple[str, str] | None:
-    if backend.family != "vcs" or not uses_builtin_uvm(backend.ntb_opts):
+    if uvm_key is None:
         return None
     taken = {name.lower() for name in directories}
     uvm_name = "uvm" if "uvm" not in taken else "_solouvm_uvm"
-    payload = json.dumps(
-        [
-            backend.ntb_opts.strip(),
-            backend.setup,
-            plan.provider,
-            bool(config.builds[mode].coverage),
-        ],
-        separators=(",", ":"),
-    ).encode("utf-8")
-    uvm_key = hashlib.sha1(payload).hexdigest()[:12]
     rel = lib_build_path(uvm_name, mode, plan.simulator or backend.name, uvm_key)
     return uvm_name, posixpath.join(b_root, rel)
 
@@ -71,6 +79,7 @@ def library_artifacts(
     b_root: str,
     *,
     render: bool,
+    uvm_keys: dict[str, str],
 ) -> dict[str, str]:
     assert files.resolution is not None
     artifacts = {LIB_JOB: LIB_JOB_SH}
@@ -83,7 +92,7 @@ def library_artifacts(
         directories = library_dirs(plan, mode)
         summary[mode] = directories
         absolute = {name: posixpath.join(b_root, path) for name, path in directories.items()}
-        uvm_entry = _vcs_uvm_entry(config, plan, backend, mode, b_root, directories)
+        uvm_entry = _vcs_uvm_entry(plan, backend, mode, b_root, directories, uvm_keys.get(mode))
         uvm_prefix = {uvm_entry[0]: uvm_entry[1]} if uvm_entry is not None else {}
         for name, directory in directories.items():
             artifacts[f"{directory}/filelist.f"] = (

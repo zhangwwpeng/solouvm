@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from solouvm.backends.vcs import (
+    LINK_VALUE_FLAGS,
+    VCS_SHARED_VALUE_FLAGS,
+    VLOGAN_OPTIONS,
+    VLOGAN_SOURCE_SUFFIXES,
+    VLOGAN_VALUE_FLAGS,
+)
 from solouvm.gen.shell import check_no_newlines
 
 __all__ = ["LAUNCH_SH", "RUN_JOB_SH", "render_launch", "render_run_job"]
@@ -690,9 +697,22 @@ main_ready() {
 }
 """
 
+REAP_STALE_LOCK_SH = r"""
+reap_stale_lock() {
+    local candidate=$1 owner_host owner_pid
+    [ -r "$candidate/owner" ] || return 1
+    read -r owner_host owner_pid < "$candidate/owner" || return 1
+    [ "$owner_host" = "$host" ] && [[ $owner_pid =~ ^[1-9][0-9]*$ ]] &&
+        ! kill -0 "$owner_pid" 2>/dev/null &&
+        mv "$candidate" "$candidate.stale.$$" 2>/dev/null || return 1
+    rm -rf "$candidate.stale.$$"
+}
+"""
+
 LIB_JOB_SH = (
     "#!/usr/bin/env bash\nset -eu\nmode=$1\nshift\n"
     + LIB_READY_SH
+    + REAP_STALE_LOCK_SH
     + r"""
 mode_directory=$1
 shift
@@ -736,16 +756,10 @@ deadline=$((SECONDS + limit))
 guard=
 users=()
 lock_build() {
-    local candidate="$1.guard.lock" owner_host owner_pid
+    local candidate="$1.guard.lock"
     while ! mkdir "$candidate" 2>/dev/null; do
-        if [ -r "$candidate/owner" ]; then
-            read -r owner_host owner_pid < "$candidate/owner" || true
-            if [ "${owner_host:-}" = "$host" ] && [[ ${owner_pid:-} =~ ^[0-9]+$ ]] &&
-                ! kill -0 "$owner_pid" 2>/dev/null &&
-                mv "$candidate" "$candidate.stale.$$" 2>/dev/null; then
-                rm -rf "$candidate.stale.$$"
-                continue
-            fi
+        if reap_stale_lock "$candidate"; then
+            continue
         elif [ ! -d "$candidate" ]; then
             infra "cannot create build guard $candidate"
         fi
@@ -869,7 +883,8 @@ if [ "${SOLOUVM_FAKE_LIB_NO_OUTPUT:-}" != "$lib" ]; then
 fi
 """
 
-VCS_LIB_SH = r"""#!/usr/bin/env bash
+VCS_LIB_SH = (
+    r"""#!/usr/bin/env bash
 set -eu
 kind=$1
 shift
@@ -880,6 +895,7 @@ top=""
 simv=""
 ntb_opts=()
 extra=()
+uvm_args=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -896,6 +912,10 @@ while [ $# -gt 0 ]; do
             if [ $# -gt 0 ] && [ "$1" = -- ]; then
                 shift
             fi
+            while [ "${1:-}" = --uvm-arg ]; do
+                uvm_args+=("$2")
+                shift 2
+            done
             extra=("$@")
             break ;;
         *)
@@ -903,17 +923,22 @@ while [ $# -gt 0 ]; do
             exit 2 ;;
     esac
 done
-
+"""
+    + REAP_STALE_LOCK_SH
+    + r"""
 uvm_lock=""
 cleanup_uvm_lock() {
     if [ -n "$uvm_lock" ]; then
+        rm -f "$uvm_lock/owner"
         rmdir "$uvm_lock" 2>/dev/null || true
+        uvm_lock=""
     fi
 }
 trap cleanup_uvm_lock EXIT
+trap 'exit 130' INT TERM
 
 ensure_uvm_lib() {
-    local setup_file=$1 line uvm_lib uvm_compiled uvm_root deadline index value
+    local setup_file=$1 line uvm_lib uvm_compiled uvm_root deadline index value host
     local builtin_uvm=false
     for ((index = 0; index < ${#ntb_opts[@]}; index++)); do
         case "${ntb_opts[$index]}" in
@@ -943,8 +968,12 @@ ensure_uvm_lib() {
         return 0
     fi
     mkdir -p "$(dirname "$uvm_root")"
+    host=$(hostname)
     deadline=$((SECONDS + 300))
     while ! mkdir "$uvm_root.lock" 2>/dev/null; do
+        if reap_stale_lock "$uvm_root.lock"; then
+            continue
+        fi
         if [ "$SECONDS" -ge "$deadline" ]; then
             echo "VCS-LIB-ERROR: timed out waiting for UVM library lock $uvm_root.lock" >&2
             exit 2
@@ -952,6 +981,7 @@ ensure_uvm_lib() {
         sleep 0.1
     done
     uvm_lock="$uvm_root.lock"
+    printf '%s %s\n' "$host" "$$" > "$uvm_lock/owner"
     if [ ! -f "$uvm_root/.ok" ] || [ ! -d "$uvm_compiled" ]; then
         rm -rf "$uvm_root/.work" "$uvm_root/.ok"
         mkdir -p "$uvm_root/.work"
@@ -962,12 +992,16 @@ ensure_uvm_lib() {
             cd "$uvm_root/.work"
             env SYNOPSYS_SIM_SETUP=../synopsys_sim.setup \
                 vlogan -full64 -sverilog -kdb -timescale=1ns/1ps \
-                "${ntb_opts[@]}" -work "$uvm_lib"
+                "${ntb_opts[@]}" -work "$uvm_lib" \
+                ${uvm_args[@]+"${uvm_args[@]}"}
         )
+        if [ ! -d "$uvm_compiled" ]; then
+            echo "VCS-LIB-ERROR: compiler did not produce $uvm_compiled" >&2
+            return 1
+        fi
         : > "$uvm_root/.ok"
     fi
-    rmdir "$uvm_lock"
-    uvm_lock=""
+    cleanup_uvm_lock
 }
 
 if [ "$kind" = library ]; then
@@ -988,24 +1022,28 @@ if [ "$kind" = main ]; then
     i=0
     while [ "$i" -lt "${#extra[@]}" ]; do
         tok=${extra[$i]}
+        group=("$tok")
         case "$tok" in
-            +define+*|+incdir+*|-ntb_define=*|-ntb_incdir=*|-ntb_vipext=*)
-                vlogan_extra+=("$tok") ;;
-            -ntb_define|-ntb_incdir|-ntb_vipext)
-                vlogan_extra+=("$tok" "${extra[$((i + 1))]}")
-                i=$((i + 1)) ;;
-            -timescale=*)
-                vlogan_extra+=("$tok")
-                vcs_extra+=("$tok") ;;
-            -cm|-timescale)
-                vlogan_extra+=("$tok" "${extra[$((i + 1))]}")
-                vcs_extra+=("$tok" "${extra[$((i + 1))]}")
-                i=$((i + 1)) ;;
-            -CFLAGS|-ccflags|-LDFLAGS|-ldflags)
-                vcs_extra+=("$tok" "${extra[$((i + 1))]}")
-                i=$((i + 1)) ;;
+            __VALUE_FLAGS__)
+                if [ "$((i + 1))" -ge "${#extra[@]}" ]; then
+                    echo "VCS-LIB-ERROR: $tok needs an argument" >&2
+                    exit 2
+                fi
+                i=$((i + 1))
+                group+=("${extra[$i]}") ;;
+        esac
+        case "$tok" in
+            __SHARED_OPTIONS__)
+                vlogan_extra+=("${group[@]}")
+                vcs_extra+=("${group[@]}") ;;
+            __ANALYSIS_OPTIONS__)
+                vlogan_extra+=("${group[@]}") ;;
+            -*|+*)
+                vcs_extra+=("${group[@]}") ;;
+            __ANALYSIS_SOURCES__)
+                vlogan_extra+=("${group[@]}") ;;
             *)
-                vcs_extra+=("$tok") ;;
+                vcs_extra+=("${group[@]}") ;;
         esac
         i=$((i + 1))
     done
@@ -1027,7 +1065,22 @@ fi
 
 echo "VCS-LIB-ERROR: unknown mode $kind" >&2
 exit 2
-"""
+""".replace(
+        "__VALUE_FLAGS__",
+        "|".join((*VLOGAN_VALUE_FLAGS, *VCS_SHARED_VALUE_FLAGS, *LINK_VALUE_FLAGS)),
+    )
+    .replace(
+        "__SHARED_OPTIONS__",
+        "|".join((*VCS_SHARED_VALUE_FLAGS, *(f"{flag}=*" for flag in VCS_SHARED_VALUE_FLAGS))),
+    )
+    .replace(
+        "__ANALYSIS_OPTIONS__",
+        "|".join(
+            (*VLOGAN_OPTIONS, *VLOGAN_VALUE_FLAGS, *(f"{flag}=*" for flag in VLOGAN_VALUE_FLAGS))
+        ),
+    )
+    .replace("__ANALYSIS_SOURCES__", "|".join(f"*{suffix}" for suffix in VLOGAN_SOURCE_SUFFIXES))
+)
 
 LAUNCH_SH = r"""#!/usr/bin/env bash
 # generated by solouvm __SOLOUVM_VERSION__ -- do not edit

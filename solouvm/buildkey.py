@@ -7,20 +7,33 @@ import hashlib
 import json
 import os
 import platform
+import posixpath
 import re
+import shlex
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from solouvm.backends.vcs import (
+    LINK_VALUE_FLAGS,
+    LINKER_FLAGS,
+    is_link_input,
+    option_groups,
+    split_link_options,
+    uses_builtin_uvm,
+)
 from solouvm.collect.files import GROUPS
 from solouvm.collect.pkg import PkgInput
 from solouvm.errors import ConfigError
+from solouvm.gen.libraries import vcs_uvm_key
 from solouvm.gen.makefile import render_root_makefile
 from solouvm.gen.pkg import PkgFileList, package_files, package_options
+from solouvm.gen.placeholders import build_placeholders, expand_options
 from solouvm.gen.scripts import VCS_LIB_SH
 from solouvm.packages import IGNORED_DIRS, package_snapshot
+from solouvm.paths import build_path
 
 if TYPE_CHECKING:
     from solouvm.backends.base import Backend
@@ -42,6 +55,10 @@ _CHUNK_SIZE = 65536
 _SHA1_HEX_LEN = 40
 _SV_TOKEN_RE = re.compile(r"\x22(?:\x5c.|[^\x22\x5c\n])*\x22|//[^\n]*|/\*[\s\S]*?\*/")
 _SV_INCLUDE_RE = re.compile(r"\x60\s*include\s*\x22([^\x22\r\n]+)\x22")
+_C_SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".c++"}
+_C_INCLUDE_RE = re.compile(r"^[ \t]*#[ \t]*include\b[ \t]*(.*)$", re.MULTILINE)
+_C_HEADER_RE = re.compile(r'(?:"([^"]+)"|<([^>]+)>)')
+_C_INCLUDE_FLAGS = ("-iquote", "-I", "-isystem")
 
 
 def strip_sv_comments(text: str, *, blank_strings: bool = False) -> str:
@@ -73,6 +90,7 @@ class BuildKeyResult:
     keys: dict[str, str]
     non_reusable: dict[str, list[str]]
     lib_keys: dict[str, dict[str, str]] = field(default_factory=dict)
+    uvm_keys: dict[str, str] = field(default_factory=dict)
 
 
 class _HashCache:
@@ -282,6 +300,159 @@ def _resolve_include(
     return None
 
 
+def _hash_link_inputs(
+    config: Config,
+    backend: Backend,
+    files: FileList,
+    mode: str,
+    cache: _HashCache,
+    hasher: hashlib._Hash,
+    reasons: list[str],
+    *,
+    b_root: str,
+    libraries: Iterable[PkgFileList] = (),
+) -> None:
+    relative_build = build_path(mode, config.active_simulator, "_option_inputs")
+    b_build = Path(b_root) / relative_build
+    option_paths = {"build_dir": config.root / relative_build, "b_build_dir": str(b_build)}
+    options = package_options(files, **option_paths)
+    for library in libraries:
+        options.extend(split_link_options(package_options(library, **option_paths))[1])
+    options.extend(
+        expand_options(
+            config.builds[mode].compile_opts,
+            build_placeholders(
+                rel_build_dir=relative_build, run_dir=relative_build, config=config, backend=backend
+            ),
+            where=f"simulator {backend.name!r}.builds.{mode}.compile_opts",
+            b_root=b_root,
+            run_dir=relative_build,
+        )
+    )
+    inputs: list[str] = []
+    include_dirs: list[tuple[str, str]] = []
+    invalid_cflags = False
+    for group in option_groups(options):
+        token = group[0]
+        flag, _, attached = token.partition("=")
+        if is_link_input(token):
+            inputs.append(token)
+        elif flag in LINK_VALUE_FLAGS:
+            try:
+                operands = shlex.split(group[1] if len(group) == 2 else attached)
+            except ValueError:
+                if flag in LINKER_FLAGS:
+                    reasons.append(f"unverified link options: {token}")
+                else:
+                    invalid_cflags = True
+                continue
+            if flag in LINKER_FLAGS:
+                inputs.extend(operand for operand in operands if is_link_input(operand))
+                continue
+            remaining = iter(operands)
+            for operand in remaining:
+                for prefix in _C_INCLUDE_FLAGS:
+                    if operand.startswith(prefix):
+                        directory = operand[len(prefix) :] or next(remaining, "")
+                        include_dirs.append((prefix, directory))
+                        break
+    if not inputs:
+        return
+
+    mounts = {Path(b_root): config.root.resolve()}
+    if config.pkgs is not None:
+        mounts.update({pkg.b_path: pkg.root for pkg in config.pkgs.values() if pkg.b_path})
+    ordered_mounts = sorted(mounts.items(), key=lambda item: -len(item[0].parts))
+
+    def on_a(raw: str) -> Path | None:
+        if not raw or any(char in raw for char in "$~{}*?"):
+            return None
+        candidate = Path(posixpath.normpath(b_build / raw))
+        for remote, local in ordered_mounts:
+            if candidate.is_relative_to(remote):
+                try:
+                    resolved = (local / candidate.relative_to(remote)).resolve()
+                except (OSError, RuntimeError):
+                    return None
+                return resolved if resolved.is_relative_to(local) else None
+        return None
+
+    pending: list[Path] = []
+    seen: set[Path] = set()
+
+    def fingerprint(path: Path) -> bool:
+        try:
+            if not path.is_file():
+                return False
+            _feed(hasher, "link input", cache._cache_key(path), cache.file_sha1(path))
+        except OSError:
+            return False
+        return True
+
+    for raw in inputs:
+        path = on_a(raw)
+        if path is None or not fingerprint(path):
+            reasons.append(f"unverified link input: {raw}")
+        elif path.suffix.lower() in _C_SOURCE_SUFFIXES and path not in seen:
+            seen.add(path)
+            pending.append(path)
+
+    if not pending:
+        return
+    if invalid_cflags:
+        reasons.append("unverified C compiler options")
+    resolved_dirs: list[tuple[str, Path]] = []
+    unverified_dirs: list[str] = []
+    for flag, directory in sorted(include_dirs, key=lambda item: _C_INCLUDE_FLAGS.index(item[0])):
+        resolved = on_a(directory)
+        if resolved is None or not resolved.is_dir():
+            unverified_dirs.append(directory)
+        else:
+            resolved_dirs.append((flag, resolved))
+    for source in pending:
+        try:
+            text = source.read_text(encoding="utf-8", errors="replace").replace("\\\n", "")
+        except OSError:
+            reasons.append(f"unreadable C/C++ source or header: {source}")
+            continue
+        for match in _C_INCLUDE_RE.finditer(strip_sv_comments(text)):
+            if unverified_dirs:
+                reasons.extend(
+                    f"unverified C include directory: {item}" for item in unverified_dirs
+                )
+                unverified_dirs.clear()
+            header = _C_HEADER_RE.fullmatch(match[1].strip())
+            if header is None:
+                reasons.append(f"nonliteral C/C++ include in {source.name}: {match[1].strip()}")
+                continue
+            quoted = header[1] is not None
+            name = header[1] or header[2]
+            bases = [source.parent] if quoted else []
+            bases.extend(path for flag, path in resolved_dirs if quoted or flag != "-iquote")
+            if Path(name).is_absolute():
+                candidate = on_a(name)
+            else:
+                candidate = next((base / name for base in bases if (base / name).is_file()), None)
+            if candidate is None or not candidate.is_file():
+                if quoted or Path(name).is_absolute():
+                    reasons.append(f"unverified C/C++ include in {source.name}: {name}")
+                continue
+            try:
+                path = candidate.resolve()
+            except (OSError, RuntimeError):
+                reasons.append(f"unverified C/C++ include in {source.name}: {name}")
+                continue
+            if path in seen:
+                continue
+            if not any(path.is_relative_to(local) for local in mounts.values()) or not fingerprint(
+                path
+            ):
+                reasons.append(f"unverified C/C++ include in {source.name}: {name}")
+                continue
+            seen.add(path)
+            pending.append(path)
+
+
 def _library_unit_key(
     config: Config,
     files: PkgFileList,
@@ -289,6 +460,8 @@ def _library_unit_key(
     cache: _HashCache,
     metadata: object,
     run_id: str,
+    *,
+    link_reasons: Iterable[str] = (),
 ) -> tuple[str, list[str]]:
     resolution = files.resolution
     assert resolution is not None
@@ -310,7 +483,7 @@ def _library_unit_key(
     )
     for source in resolution.sources:
         _feed(hasher, "package", source.pkg.name, str(source.pkg.b_path or ""))
-    reasons: list[str] = []
+    reasons = list(link_reasons)
     incdirs: list[Path] = []
     for raw in project_incdirs:
         incdir = (root / raw).resolve()
@@ -398,6 +571,7 @@ def _compute_library_keys(
     cache: _HashCache,
     metadata: object,
     run_id: str,
+    b_root: str,
 ) -> BuildKeyResult:
     assert files.resolution is not None
     graph = files.resolution.library_deps
@@ -418,13 +592,34 @@ def _compute_library_keys(
                 f"library {name}: {item}" for item in reasons
             )
         result.lib_keys[mode] = keys
+        link_hasher = hashlib.sha1()
+        link_reasons: list[str] = []
+        _hash_link_inputs(
+            config,
+            backend,
+            units[None],
+            mode,
+            cache,
+            link_hasher,
+            link_reasons,
+            b_root=b_root,
+            libraries=(units[name] for name in graph) if backend.family == "vcs" else (),
+        )
         result.keys[mode], reasons = _library_unit_key(
             config,
             units[None],
             mode,
             cache,
-            (metadata, config.top, backend.simv, backend.build_with_libs, list(keys.items())),
+            (
+                metadata,
+                config.top,
+                backend.simv,
+                backend.build_with_libs,
+                list(keys.items()),
+                link_hasher.hexdigest(),
+            ),
             run_id,
+            link_reasons=link_reasons,
         )
         result.non_reusable[mode].extend(reasons)
     return result
@@ -444,6 +639,7 @@ def compute_build_keys(
     save_cache: bool = True,
     packages_snapshot: list[dict[str, object]] | None = None,
     tool_abi: str | None = None,
+    b_root: str | None = None,
 ) -> BuildKeyResult:
     """Compute 12-char sha1 build keys for ``modes`` and cache file hashes on A."""
     mode_list = sorted(set(modes))
@@ -453,7 +649,12 @@ def compute_build_keys(
 
     root = Path(os.path.normpath(Path(config.root).absolute()))
     resolved_root = root.resolve()
+    b_root = b_root or str(resolved_root)
     cache = _HashCache(root)
+    try:
+        ntb_opts = shlex.split(backend.ntb_opts)
+    except ValueError as exc:
+        raise ConfigError(f"sim.ntb_opts: {exc}") from None
 
     if provider_setup is None:
         active_provider = provider or config.effective_provider
@@ -467,11 +668,14 @@ def compute_build_keys(
         assert isinstance(pkg_files, PkgFileList) and pkg_files.resolution is not None
         resolution = pkg_files.resolution
         if resolution.library_deps:
+            builtin_uvm = backend.family == "vcs" and uses_builtin_uvm(backend.ntb_opts)
+            if builtin_uvm and not sim_version:
+                sim_version = f"unverified:{run_id}"
             metadata = (
                 backend.family,
                 backend.name,
                 backend.setup,
-                backend.ntb_opts,
+                ntb_opts,
                 backend.lib_ref,
                 backend.lib_outputs,
                 backend.cov_build,
@@ -482,12 +686,16 @@ def compute_build_keys(
             )
             if backend.family == "vcs":
                 metadata = (*metadata, hashlib.sha1(VCS_LIB_SH.encode()).hexdigest())
+            if builtin_uvm:
+                metadata = (*metadata, provider or config.effective_provider)
             try:
                 result = _compute_library_keys(
-                    config, pkg_files, backend, mode_list, cache, metadata, run_id
+                    config, pkg_files, backend, mode_list, cache, metadata, run_id, b_root
                 )
             except OSError as exc:
                 raise ConfigError(f"cannot fingerprint library input: {exc}") from exc
+            if builtin_uvm:
+                result.uvm_keys = {mode: vcs_uvm_key(config, mode, metadata) for mode in mode_list}
             if save_cache:
                 cache.save()
             return result
@@ -544,6 +752,7 @@ def compute_build_keys(
                 backend.name,
                 backend.simv,
                 backend.build,
+                ntb_opts,
                 backend.cov_build,
                 build_cfg.coverage,
                 backend.setup,
@@ -555,6 +764,9 @@ def compute_build_keys(
                 package_options(pkg_files),
                 list(build_cfg.compile_opts),
                 "all-source",
+            )
+            _hash_link_inputs(
+                config, backend, pkg_files, mode, cache, hasher, reasons, b_root=b_root
             )
             for source in resolution.sources:
                 if source.pkg.external:
@@ -653,6 +865,7 @@ def compute_build_keys(
                 "sim_setup": backend.setup,
                 "simv": backend.simv,
                 "backend_build": backend.build,
+                "backend_ntb_opts": ntb_opts,
                 "backend_cov_build": backend.cov_build if build_cfg.coverage else "",
                 "top": config.top,
                 "global_defines": list(config.defines),
@@ -667,6 +880,7 @@ def compute_build_keys(
                 **({"packages": packages} if packages else {}),
             },
         )
+        _hash_link_inputs(config, backend, files, mode, cache, hasher, reasons, b_root=b_root)
 
         for group in all_groups:
             _feed(

@@ -10,9 +10,9 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from solouvm.backends import TEMPLATE_PLACEHOLDER_RE, with_absolute_fields
-from solouvm.backends.vcs import split_link_options
+from solouvm.backends.vcs import split_link_options, uses_builtin_uvm
 from solouvm.errors import ConfigError
-from solouvm.gen.libraries import LIB_JOB, library_dirs
+from solouvm.gen.libraries import LIB_JOB, library_dirs, vcs_uvm_args
 from solouvm.gen.pkg import PkgFileList, external_packages, package_files, package_options
 from solouvm.gen.placeholders import (
     RUN_FIELDS,
@@ -306,6 +306,9 @@ def _render_library_rules(
         command = _expand_tokens(
             backend.lib_build, ctx, where="lib_build", b_root=b_root, run_dir=work
         )
+        if backend.family == "vcs" and uses_builtin_uvm(backend.ntb_opts):
+            for argument in vcs_uvm_args(config, mode):
+                command.extend(("--uvm-arg", argument))
         if build.coverage and backend.cov_build:
             command.extend(
                 _expand_tokens(
@@ -456,6 +459,9 @@ def _render_build_recipe(
         b_root=b_root,
         run_dir=rel_build_dir,
     )
+    if libraries and backend.family == "vcs" and uses_builtin_uvm(backend.ntb_opts):
+        for argument in vcs_uvm_args(config, mode):
+            cmd_tokens.extend(("--uvm-arg", argument))
     if build_cfg.coverage and backend.cov_build:
         cmd_tokens.extend(
             _expand_tokens(

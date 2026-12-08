@@ -35,6 +35,7 @@ class PkgDirective:
     origin: Path
     group: str
     path: PkgInput | None = None
+    public: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,7 @@ class PkgResolution:
                 kind: [
                     item
                     for item in items
-                    if item.pkg in (include_pkgs if kind == "incdirs" else own)
+                    if item.pkg in (include_pkgs if kind == "incdirs" or item.public else own)
                 ]
                 for kind, items in self.directives.items()
             },
@@ -181,13 +182,14 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
                 raise error
             local_source = any(
                 config.sources.get(f"pkgs.{pkg.name}.{key}") == "local"
-                for key in ("files", "incdirs", "defines", "options")
+                for key in ("files", "incdirs", "defines", "public_defines", "options")
             )
             file = config.root / ("solouvm.local.py" if local_source else "solouvm.conf.py")
             groups = {"rtl": list(pkg.files)}
             metadata = {
                 "INCDIRS": list(pkg.incdirs),
                 "DEFINES": list(pkg.defines),
+                "PUBLIC_DEFINES": list(pkg.public_defines),
                 "OPTIONS": list(pkg.options),
             }
             declared_priority = None
@@ -514,13 +516,13 @@ class _PkgCollector:
             if self._claim(item, "FILES"):
                 self.result.entries.append(item)
 
-    def _define(self, value: str, origin: Path, group: str) -> None:
+    def _define(self, value: str, origin: Path, group: str, *, public: bool = False) -> None:
         name = value.split("=", 1)[0]
         if not name or any(char in value for char in "\r\n\0"):
             raise _source_error(self.source.pkg, origin, "DEFINES", f"invalid macro {value!r}")
-        if name in self.explicit_defines:
+        if name in self.explicit_defines and not public:
             return
-        directive = PkgDirective(value, self.source.pkg.name, origin, group)
+        directive = PkgDirective(value, self.source.pkg.name, origin, group, public=public)
         declarations = self.defines.setdefault((self.source.lib_name, name), {})
         for previous in declarations.values():
             if previous.value != value and previous.pkg != directive.pkg:
@@ -531,7 +533,7 @@ class _PkgCollector:
                     f"macro {name!r} conflicts with pkg {previous.pkg!r}: "
                     f"{previous.value!r} vs {value!r}",
                 )
-        if value not in declarations:
+        if public or value not in declarations:
             declarations[value] = directive
             self.result.directives["defines"].append(directive)
 
@@ -778,6 +780,8 @@ class _PkgCollector:
                 self._incdir(raw, pkg.root, source.file, "-", "INCDIRS")
             for value in _strings(source, "DEFINES"):
                 self._define(value, source.file, "-")
+            for value in _strings(source, "PUBLIC_DEFINES"):
+                self._define(value, source.file, "-", public=True)
             self._options()
             if pkg.dotf is not None:
                 item = self._input(pkg.dotf, "rtl", source.file, "dotf")
@@ -815,6 +819,30 @@ def resolve_pkgs(config: Config) -> PkgResolution:
     """Resolve the selected package view without fetching repos or writing build state."""
     with runtime.simulator_context(config.profile):
         resolution = _PkgCollector(config, _ordered(_load_sources(config))).collect(config)
+    if any(item.public for item in resolution.directives["defines"]):
+        units = [resolution.compile_unit(name) for name in (*resolution.library_deps, None)]
+        for unit in units:
+            declared: dict[str, list[PkgDirective]] = {}
+            for item in unit.directives["defines"]:
+                declared.setdefault(item.value.partition("=")[0], []).append(item)
+            for name, items in declared.items():
+                exported = next((item for item in items if item.public), None)
+                if exported is None:
+                    continue
+                explicit = [
+                    PkgDirective(value, None, config.root / "solouvm.conf.py", "-")
+                    for build in config.builds.values()
+                    for value in [*config.defines, *build.defines]
+                    if value.partition("=")[0] == name
+                ]
+                for item in [*items, *explicit]:
+                    if exported.value != item.value:
+                        owner = f"pkg {item.pkg!r}" if item.pkg else "project/build defines"
+                        raise ConfigError(
+                            f"pkg {exported.pkg!r} PUBLIC_DEFINES: macro {name!r} conflicts "
+                            f"with {owner}: {exported.value!r} vs {item.value!r}",
+                            file=item.origin,
+                        )
     for source in resolution.sources:
         if source.lib_name is None:
             continue
