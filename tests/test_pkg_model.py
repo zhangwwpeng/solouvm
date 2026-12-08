@@ -26,6 +26,7 @@ from solouvm.paths import build_path, lib_build_path, root_build_key
 from solouvm.pipeline import _b_root, _build_ready, build, clean_project, gen, status_run
 from solouvm.plan import read_plan
 from solouvm.providers import get_provider
+from solouvm.providers.sync_git import GitSync
 from solouvm.providers.transport_local import LocalTransport
 
 
@@ -880,13 +881,30 @@ def test_unverified_reuse_warns_and_is_recorded_in_results_and_reports(
     assert json.loads((folder / "results.json").read_text())["build_reused_unverified"] is True
     assert "WARNING: build_reused_unverified=true" in (folder / "results.txt").read_text()
     assert 'name="build_reused_unverified" value="true"' in (folder / "junit.xml").read_text()
+    assert "nonliteral include" in (folder / "junit.xml").read_text()
+    assert main(["-c", str(tmp_path), "report", "--run", hit["run_id"], "--format", "html"]) == 0
+    assert "nonliteral include" in capsys.readouterr().out
     judged = _run(tmp_path, capsys, "judge", "--run", hit["run_id"])
     assert judged["build_reused_unverified"] is True
 
     if with_libraries:
         _write(tmp_path / "testbench/src.sv", "// rebuild main while reusing alpha\n")
-        partial_hit = _run(tmp_path, capsys, "build")
-        assert partial_hit["build_reused_unverified"] is True
+    assert main(["-c", str(tmp_path), "--json", "build"]) == 0
+    decoder = json.JSONDecoder()
+    stream = capsys.readouterr().out.lstrip()
+    records = []
+    while stream:
+        record, end = decoder.raw_decode(stream)
+        records.append(record)
+        stream = stream[end:].lstrip()
+    summary = records[-1]["data"]
+    assert summary["build_reused_unverified"] is True
+    assert any("nonliteral include" in reason for reason in summary["build_reuse_warnings"])
+    assert any(
+        record.get("event") == "build_cached" and record.get("unverified")
+        and any("nonliteral include" in reason for reason in record["build_reuse_warnings"])
+        for record in records[:-1]
+    )
 
 
 def test_reuse_library_keys_track_unlisted_contents_and_commit(tmp_path, capsys) -> None:
@@ -928,24 +946,127 @@ def test_reuse_library_keys_track_unlisted_contents_and_commit(tmp_path, capsys)
     assert next_commit["builds"] != changed["builds"]
 
 
-def test_reuse_library_key_tracks_b_only_package_changes(tmp_path, capsys) -> None:
+@pytest.mark.parametrize("library", [False, True])
+def test_reuse_key_tracks_b_only_explicit_package_changes(tmp_path, capsys, library) -> None:
     root = tmp_path / "project"
     mirror = tmp_path / "mirror"
     mount = tmp_path / "mount"
     _project(
         root,
         f'"pkgs": {{"ip": {{"path": {str(mirror)!r}, "b_path": {str(mount)!r}}}}}, '
-        '"use": [use("ip", lib=True)], "builds": {"default": {"reuse": True}}',
+        f'"use": [use("ip", lib={library!r})], "builds": {{"default": {{"reuse": True}}}}',
     )
     _pkg(tmp_path, "mirror")
     _write(mount / "src.sv")
     first = _run(root, capsys, "gen")
     same = _run(root, capsys, "gen")
-    assert first["lib_builds"] == same["lib_builds"]
+    assert first["builds"] == same["builds"]
     _write(mount / "b_only.svh", "`define B_ONLY 1\n")
     changed = _run(root, capsys, "gen")
-    assert first["lib_builds"] != changed["lib_builds"]
+    if library:
+        assert first["lib_builds"] != changed["lib_builds"]
     assert first["builds"] != changed["builds"]
+
+
+def test_reuse_managed_git_library_b_tree_and_missing_probe(tmp_path, capsys) -> None:
+    root = tmp_path / "project"
+    remote = tmp_path / "remote"
+    _project(
+        root,
+        '"pkgs": {"ip": {"git": "unused/local-fixture"}}, '
+        '"use": [use("ip", lib=True)], "builds": {"default": {"reuse": True}}',
+    )
+    _pkg(root, ".solouvm/packages/ip")
+    seed = _run(root, capsys, "gen")
+    config = load_config(root)
+    provider = replace(get_provider(config), transport=LocalTransport(remote))
+    original = read_plan(root / ".solouvm/runs" / seed["run_id"] / "plan.json")
+
+    def generate(run_id, *, stage=False):
+        return gen(
+            config=config,
+            provider=provider,
+            plan=replace(original, run_id=run_id),
+            _stage_package_inputs=stage,
+        )
+
+    missing = generate("missing")
+    assert "unverified B tree for package ip" in missing["unverified"]["default"]["lib-ip"]
+    shutil.copytree(root / ".solouvm/packages/ip", remote / ".solouvm/packages/ip")
+    baseline = generate("baseline")
+    assert "unverified B tree for package ip" not in baseline["unverified"]["default"]["lib-ip"]
+    _write(remote / ".solouvm/packages/ip/stale.sv")
+    changed = generate("changed")
+    assert changed["lib_builds"] != baseline["lib_builds"]
+    assert changed["builds"] != baseline["builds"]
+    provider = replace(provider, sync=GitSync())
+    remote_source = remote / ".solouvm/packages/ip/src.sv"
+    _write(remote_source, "// stale synced input\n")
+    staged = generate("staged", stage=True)
+    assert staged["builds"] == changed["builds"]
+    assert staged["lib_builds"] == changed["lib_builds"]
+    assert remote_source.read_bytes() == (root / ".solouvm/packages/ip/src.sv").read_bytes()
+
+
+def test_reuse_library_root_incdirs_ignore_generated_and_repo_files(tmp_path, capsys) -> None:
+    _library_project(tmp_path)
+    conf = tmp_path / "solouvm.conf.py"
+    with conf.open("a") as stream:
+        stream.write(
+            'CFG["incdirs"] = ["."]\n'
+            'CFG["builds"] = {"default": {"reuse": True}}\n'
+        )
+    _pkg(tmp_path, "alpha", metadata='INCDIRS = ["."]\n')
+    initial = _run(tmp_path, capsys, "gen")
+    for path in (".git/index", "alpha/.git/index", ".solouvm/runs/other/data", "alpha/.solouvm/db"):
+        _write(tmp_path / path)
+    _write(tmp_path / "Makefile", "# generated by solouvm test\nignored := yes\n")
+    clean = _run(tmp_path, capsys, "gen")
+    assert clean["lib_builds"] == initial["lib_builds"]
+    assert clean["builds"] == initial["builds"]
+    _write(tmp_path / "project.svh", "`define REAL_INPUT 1\n")
+    assert _run(tmp_path, capsys, "gen")["lib_builds"] != initial["lib_builds"]
+
+
+@pytest.mark.parametrize("builtin", ["fake", "vcs", "questa"])
+def test_reuse_fingerprints_package_and_mode_option_inputs(tmp_path, capsys, builtin) -> None:
+    if builtin == "questa":
+        _project(tmp_path, '"pkgs": {"alpha": {"path": "alpha"}}, "use": [use("alpha")]')
+    else:
+        _library_project(tmp_path)
+    conf = tmp_path / "solouvm.conf.py"
+    conf.write_text(
+        conf.read_text().replace('"fake"', f'"{builtin}"')
+        + 'CFG["simulators"][0]["overrides"] = {"version": "echo test-version"}\n'
+    )
+    _pkg(
+        tmp_path, "alpha",
+        metadata=(
+            'OPTIONS = ["-F {pkg_root}/extra.f", "-ntb_incdir {pkg_root}/../includes", '
+            '"-y {pkg_root}/../models", "+incdir+{pkg_root}/../includes", '
+            '"{pkg_root}/../ffi.a"]\n'
+        ),
+    )
+    _write(tmp_path / "alpha/extra.f", "../outside.sv\n")
+    with conf.open("a") as stream:
+        stream.write(
+            'CFG["builds"] = {"default": {"reuse": True, "compile_opts": '
+            f'["-f", {str(tmp_path / "mode.f")!r}, "-y", "$UNRESOLVED"]}}}}\n'
+        )
+    _write(tmp_path / "mode.f", f"{tmp_path / 'mode.sv'}\n")
+    inputs = ("outside.sv", "includes/defs.svh", "models/cell.sv", "mode.sv", "ffi.a")
+    for path in inputs:
+        _write(tmp_path / path)
+    previous = _run(tmp_path, capsys, "gen")
+    reasons = previous["unverified"]["default"]["main"]
+    assert any("$UNRESOLVED" in reason for reason in reasons)
+    for path in inputs:
+        _write(tmp_path / path, "// changed option input\n")
+        current = _run(tmp_path, capsys, "gen")
+        assert current["builds"] != previous["builds"], path
+        if builtin != "questa" and (builtin != "vcs" or path != "ffi.a"):
+            assert current["lib_builds"] != previous["lib_builds"], path
+        previous = current
 
 
 @pytest.mark.parametrize("model", ["legacy", "unified", "libraries"])
@@ -1118,6 +1239,114 @@ def test_remote_library_cache_activity(tmp_path, capsys, activity) -> None:
     cleaned = clean_project(config=config, provider=provider, all_files=True)
     assert cleaned["removed"] == [".solouvm"]
     assert not (remote_root / ".solouvm").exists()
+
+
+@pytest.mark.parametrize("activity", [".guard.lock/owner", "/.users/active.123"])
+def test_main_cache_status_and_clean_protect_active_artifacts(tmp_path, capsys, activity) -> None:
+    _project(tmp_path, '"builds": {"default": {"reuse": True}}')
+    _pkg(tmp_path, ".", files='{"top": ["src.sv"]}')
+    built = _run(tmp_path, capsys, "build")
+    directory = build_path("default", "fake", built["builds"]["default"])
+    busy = tmp_path / f"{directory}{activity}"
+    _write(busy, "another-host 123\n")
+    args = ("--run", built["run_id"])
+    assert _run(tmp_path, capsys, "status", *args)["active"]
+    assert "active" in _run(tmp_path, capsys, "clean", *args, code=2)["message"]
+    assert "active" in _run(tmp_path, capsys, "clean", "--all", code=2)["message"]
+    busy.unlink()
+    busy.parent.rmdir()
+    assert directory in _run(tmp_path, capsys, "clean", *args)["removed"]
+    assert not (tmp_path / directory).exists()
+
+
+def test_clean_locks_removes_dead_and_expired_users_but_preserves_live(tmp_path, capsys) -> None:
+    _project(tmp_path, "")
+    directory = tmp_path / ".solouvm/build/default/fake/key"
+    host = subprocess.check_output(["hostname", "-s"], text=True).strip()
+    stale = directory / ".users/remote.10"
+    live = directory / ".users/local.live"
+    recent = directory / ".users/remote.11"
+    _write(stale, "remote 10 1\n")
+    _write(live, f"{host}.test.invalid {os.getpid()} 1\n")
+    _write(recent, "remote 11 4102444800\n")
+    with subprocess.Popen(["true"]) as owner:
+        assert owner.wait() == 0
+    dead = directory / ".users/local.dead"
+    _write(dead, f"{host}.test.invalid {owner.pid} 4102444800\n")
+    cleaned = _run(tmp_path, capsys, "clean", "--locks")
+    assert sorted(cleaned["removed"]) == sorted(
+        path.relative_to(tmp_path).as_posix() for path in (stale, dead)
+    )
+    assert live.is_file() and recent.is_file()
+
+
+def test_rebuild_main_recovers_full_hostname_worker_lock(tmp_path, capsys) -> None:
+    _project(tmp_path, '"builds": {"default": {"reuse": True, "timeout": "2s"}}')
+    _pkg(tmp_path, ".", files='{"top": ["src.sv"]}')
+    initial = _run(tmp_path, capsys, "build")
+    directory = tmp_path / build_path("default", "fake", initial["builds"]["default"])
+    host = subprocess.check_output(["hostname", "-s"], text=True).strip()
+    with subprocess.Popen(["true"]) as owner:
+        assert owner.wait() == 0
+    lock = directory.with_name(f"{directory.name}.lock")
+    _write(lock / "owner", f"{host}.test.invalid {owner.pid} old-run\n")
+    forced = _run(tmp_path, capsys, "build", "--rebuild")
+    assert forced["builds"] == initial["builds"]
+    assert f"run_id={forced['run_id']}" in (directory / "job.facts").read_text()
+    assert not lock.exists()
+
+
+def test_rebuild_library_preserves_cache_until_active_consumer_releases_lease(
+    tmp_path, capsys
+) -> None:
+    _library_project(tmp_path)
+    with (tmp_path / "solouvm.conf.py").open("a") as stream:
+        stream.write('CFG["builds"] = {"default": {"reuse": True, "timeout": "1s"}}\n')
+    initial = _run(tmp_path, capsys, "build")
+    directory = _library_dir(tmp_path, initial, "alpha")
+    facts = (directory / "job.facts").read_text()
+    host = subprocess.check_output(["hostname", "-s"], text=True).strip()
+    lease = directory / ".users/consumer"
+    _write(lease, f"{host} {os.getpid()}\n")
+    _run(tmp_path, capsys, "build", "--rebuild", code=2)
+    assert (directory / ".ok").is_file()
+    assert (directory / "job.facts").read_text() == facts
+    lease.unlink()
+    forced = _run(tmp_path, capsys, "build", "--rebuild")
+    assert forced["lib_builds"] == initial["lib_builds"]
+    assert f"run_id={forced['run_id']}" in (directory / "job.facts").read_text()
+    assert _run(tmp_path, capsys, "build")["builds"] == forced["builds"]
+
+
+def test_prune_remote_builtin_uvm_keeps_referenced_locked_and_leased_caches(
+    tmp_path, capsys
+) -> None:
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = tmp_path / "project"
+    remote = tmp_path / "remote"
+    _project(root, "")
+    config = load_config(root)
+    provider = replace(get_provider(config), transport=RemoteTransport(remote))
+    caches = remote / ".solouvm/build/libs/uvm/default/vcs"
+    _write(caches / "obsolete/.ok")
+    (caches / "unfinished/.work").mkdir(parents=True)
+    _write(caches / "referenced/.ok")
+    _write(caches / "leased/.users/node.123", "node 123\n")
+    _write(caches / "leased/.ok")
+    _write(caches / "locked.guard.lock/owner", "node 123\n")
+    _write(caches / "locked/.ok")
+    _write(
+        remote / ".solouvm/build/default/vcs/current/synopsys_sim.setup",
+        f"uvm : {caches / 'referenced/.work/compiled'}\n",
+    )
+    result = clean_project(config=config, provider=provider)
+    assert set(result["removed_builds"]) == {
+        "libs/uvm/default/vcs/obsolete", "libs/uvm/default/vcs/unfinished",
+    }
+    assert not (caches / "obsolete").exists() and not (caches / "unfinished").exists()
+    assert all((caches / name).exists() for name in ("leased", "locked", "referenced"))
 
 
 @pytest.mark.parametrize("healthy_cache", [False, True])

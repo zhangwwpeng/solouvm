@@ -122,7 +122,7 @@ def test_gen_creates_full_artifact_tree_and_preserves_existing_root_makefile(
 
 
 @pytest.mark.parametrize("reuse", [False, True])
-def test_build_reuses_ok_and_rebuild_forces_new_dir_and_fail_reports_line(
+def test_build_reuses_ok_and_rebuild_respects_reuse_and_reports_failure(
     tmp_path: Path, reuse: bool
 ) -> None:
     root = _setup_project(tmp_path / "proj")
@@ -161,10 +161,9 @@ def test_build_reuses_ok_and_rebuild_forces_new_dir_and_fail_reports_line(
     assert plan2.builds["default"] == key1
     assert len(marker.read_text().splitlines()) == 1
 
-    # --rebuild creates a different build directory and compiles again
     cfg3, files3, plan3, prov3 = _make_plan(root, "r-b3")
     build(config=cfg3, plan=plan3, provider=prov3, files=files3, rebuild=True)
-    assert plan3.builds["default"] != key1
+    assert (plan3.builds["default"] == key1) is reuse
     assert len(marker.read_text().splitlines()) == 2
 
     # Failing build exits cleanly as BuildError(BUILD_FAILED) with first error context
@@ -193,7 +192,7 @@ def test_build_reuses_ok_and_rebuild_forces_new_dir_and_fail_reports_line(
         ("questa", "mkdir qrun.out; printf 'compiled\\n' > qrun.out/work", "qrun.out/work"),
     ],
 )
-def test_reuse_requires_artifact_and_rebuild_always_uses_a_fresh_directory(
+def test_reuse_repairs_artifact_and_rebuild_replaces_stable_output(
     tmp_path: Path, builtin: str, create_output: str, output: str
 ) -> None:
     root = _setup_project(tmp_path / "proj")
@@ -228,11 +227,18 @@ def test_reuse_requires_artifact_and_rebuild_always_uses_a_fresh_directory(
     assert (directory / output).is_file()
     assert "run_id=repair" in (directory / "job.facts").read_text()
 
-    build(config=cfg, plan=repair, provider=provider, files=files, rebuild=True)
-    forced = dict(repair.builds)
-    build(config=cfg, plan=repair, provider=provider, files=files, rebuild=True)
-    assert forced != first.builds
-    assert repair.builds != forced
+    compiler.write_text(create_output.replace("compiled", "rebuilt") + "\n", encoding="utf-8")
+    _, _, force, _ = _make_plan(root, "force")
+    build(config=cfg, plan=force, provider=provider, files=files, rebuild=True)
+    assert force.builds == first.builds
+    rebuilt_facts = (directory / "job.facts").read_text()
+    assert "run_id=force" in rebuilt_facts
+    assert (directory / output).read_text().strip() == "rebuilt"
+    _, _, following, _ = _make_plan(root, "following")
+    build(config=cfg, plan=following, provider=provider, files=files)
+    assert following.builds == first.builds
+    assert (directory / "job.facts").read_text() == rebuilt_facts
+    assert (directory / output).read_text().strip() == "rebuilt"
 
     compiler.write_text("true\n", encoding="utf-8")
     with pytest.raises(BuildError, match="missing or invalid build output"):

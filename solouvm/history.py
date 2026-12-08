@@ -448,6 +448,8 @@ def detect_sim_version(
             return None
         if not argv:
             return None
+        if timeout is not None:
+            argv = ["bash", "-c", 'exec "$@"', "solouvm", *argv]
 
     exec_output = getattr(provider.transport, "exec_output", None)
     if not callable(exec_output):
@@ -462,7 +464,11 @@ def detect_sim_version(
             from solouvm.pipeline import _probe_stdout
 
             rc, out = _probe_stdout(provider.transport, argv, cwd=cwd, timeout=timeout)
-    except (ConfigError, InfraError, OSError, ValueError):
+    except InfraError:
+        if timeout is not None:
+            raise
+        return None
+    except (ConfigError, OSError, ValueError):
         return None
     if rc != 0 or not isinstance(out, str):
         return None
@@ -1029,6 +1035,7 @@ def prune_history(
     dry_run: bool = False,
     remote_run_active: Callable[[str], bool] | None = None,
     remote_build_active: Callable[[str], bool] | None = None,
+    remove_remote_build: Callable[[str], bool] | None = None,
 ) -> dict[str, list[str]]:
     """Identify and optionally remove old runs beyond ``keep`` and unreferenced builds (Y-06)."""
     if isinstance(keep, bool) or not isinstance(keep, int) or keep < 0:
@@ -1173,18 +1180,21 @@ def prune_history(
                         latest.unlink()
 
         for bdir in build_dirs_to_remove:
-            if build_active(bdir):
-                removed_builds.remove(bdir.relative_to(build_root).as_posix())
+            label = bdir.relative_to(build_root).as_posix()
+            if build_active(bdir) or (
+                remove_remote_build is not None and not remove_remote_build(label)
+            ):
+                removed_builds.remove(label)
             elif bdir.exists():
                 guard = bdir.with_name(f"{bdir.name}.guard.lock")
                 try:
                     guard.mkdir()
                 except FileExistsError:
-                    removed_builds.remove(bdir.relative_to(build_root).as_posix())
+                    removed_builds.remove(label)
                     continue
                 try:
                     if _library_in_use(bdir) or bdir.with_name(f"{bdir.name}.lock").exists():
-                        removed_builds.remove(bdir.relative_to(build_root).as_posix())
+                        removed_builds.remove(label)
                     elif bdir.exists():
                         shutil.rmtree(bdir)
                 finally:
@@ -1194,7 +1204,11 @@ def prune_history(
             referenced_libraries.update(_published_library_refs(root, build_root, set()))
         for directory in library_dirs_to_remove:
             label = directory.relative_to(build_root).as_posix()
-            if directory in referenced_libraries or build_active(directory):
+            if (
+                directory in referenced_libraries
+                or build_active(directory)
+                or (remove_remote_build is not None and not remove_remote_build(label))
+            ):
                 removed_builds.remove(label)
                 continue
             guard = directory.with_name(f"{directory.name}.guard.lock")
@@ -1204,7 +1218,10 @@ def prune_history(
                 removed_builds.remove(label)
                 continue
             try:
-                if _library_in_use(directory):
+                if (
+                    _library_in_use(directory)
+                    or directory.with_name(f"{directory.name}.lock").exists()
+                ):
                     removed_builds.remove(label)
                 elif directory.exists():
                     shutil.rmtree(directory)

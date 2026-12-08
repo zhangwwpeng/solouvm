@@ -128,40 +128,24 @@ def test_p0_3_clean_project_prune_uses_full_solouvm_relative_paths(tmp_path: Pat
         bdir.mkdir(parents=True, exist_ok=True)
         (bdir / ".ok").write_text("", encoding="utf-8")
 
-    removed_remote: list[str] = []
+    class RemoteTransport(LocalTransport):
+        pass
 
-    class DummyRemoteTransport:
-        kind = "ssh"
-
-        def exists(self, path: str) -> bool:
-            return not path.endswith(".lock")
-
-        def read_many(self, pattern: str) -> dict[str, str]:
-            return {}
-
-        def exec_output(
-            self,
-            argv: list[str],
-            *,
-            cwd: str = ".",
-            check: bool = True,
-            timeout: float | None = None,
-        ) -> tuple[int, str]:
-            self.rm_tree(argv[-1])
-            return 0, ""
-
-        def rm_tree(self, path: str) -> None:
-            removed_remote.append(path)
-
+    remote_root = tmp_path / "remote"
+    for run_id, key in [("R1", "k_old"), ("R2", "k_keep")]:
+        _write(remote_root / ".solouvm/runs" / run_id / "sentinel", "")
+        _write(remote_root / ".solouvm/build/default" / key / ".ok", "")
     remote_prov = Provider(
         name="remote",
-        transport=DummyRemoteTransport(),  # type: ignore[arg-type]
+        transport=RemoteTransport(remote_root),
         launcher=MakeLauncher(),
         sync=NoneSync(),
     )
     clean_project(config=cfg, provider=remote_prov)
-    assert ".solouvm/runs/R1" in removed_remote
-    assert ".solouvm/build/default/k_old" in removed_remote
+    assert not (remote_root / ".solouvm/runs/R1").exists()
+    assert not (remote_root / ".solouvm/build/default/k_old").exists()
+    assert (remote_root / ".solouvm/runs/R2/sentinel").is_file()
+    assert (remote_root / ".solouvm/build/default/k_keep/.ok").is_file()
 
 
 def test_p0_5_buildkey_tracks_sv_include_headers_outside_incdirs(tmp_path: Path) -> None:

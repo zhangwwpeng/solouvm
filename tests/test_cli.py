@@ -917,6 +917,36 @@ def test_cli_gate_baseline(
     assert "gate" not in json.loads(capsys.readouterr().out)["data"]
 
 
+def test_cli_gate_warns_and_can_reject_unverified_build_reuse(gate_project, capsys) -> None:
+    _write_gate_run(gate_project, "base", {"smoke": "pass"})
+    current = _write_gate_run(gate_project, "current", {"smoke": "pass"})
+    results = current / "results.json"
+    payload = json.loads(results.read_text())
+    reason = "unverified source search: $VIP_HOME"
+    payload.update(build_reused_unverified=True, build_reuse_warnings=[reason])
+    results.write_text(json.dumps(payload))
+    _gate_config(gate_project, {"pr": {}, "strict": {"max_unverified_build_reuse": 0}})
+    args = [
+        "--json",
+        "-c",
+        str(gate_project),
+        "report",
+        "--run",
+        "current",
+        "--baseline",
+        "base",
+        "--gate",
+    ]
+    assert main([*args, "pr"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["data"]["gate"]["status"] == "warn"
+    assert {"code": "BUILD_REUSED_UNVERIFIED", "message": reason} in report["warnings"]
+    assert main([*args, "strict"]) == 1
+    report = json.loads(capsys.readouterr().out)["data"]
+    assert report["gate"]["status"] == "fail"
+    assert report["gate"]["triggers"][0]["rule"] == "max_unverified_build_reuse"
+
+
 def test_cli_baseline_errors(gate_project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = gate_project
     current = _write_gate_run(root, "current", {"smoke": "pass"})

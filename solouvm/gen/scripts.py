@@ -417,7 +417,7 @@ if [ "$lock" -eq 1 ]; then
             owner_host=""
             owner_pid=""
             read -r owner_host owner_pid _ < "$owner_file" 2>/dev/null || true
-            if [ -n "$owner_host" ] && [ "$owner_host" = "$host" ] \
+            if [ -n "$owner_host" ] && [ "${owner_host%%.*}" = "${host%%.*}" ] \
                 && [ -n "$owner_pid" ] && [[ "$owner_pid" =~ ^[0-9]+$ ]] \
                 && ! kill -0 "$owner_pid" 2>/dev/null; then
                 stale_dir="${lock_dir}.stale.$$"
@@ -740,8 +740,8 @@ REAP_STALE_LOCK_SH = r"""
 reap_stale_lock() {
     local candidate=$1 owner_host owner_pid
     [ -r "$candidate/owner" ] || return 1
-    read -r owner_host owner_pid < "$candidate/owner" || return 1
-    [ "$owner_host" = "$host" ] && [[ $owner_pid =~ ^[1-9][0-9]*$ ]] &&
+    read -r owner_host owner_pid _ < "$candidate/owner" || return 1
+    [ "${owner_host%%.*}" = "$host" ] && [[ $owner_pid =~ ^[1-9][0-9]*$ ]] &&
         ! kill -0 "$owner_pid" 2>/dev/null &&
         mv "$candidate" "$candidate.stale.$$" 2>/dev/null || return 1
     rm -rf "$candidate.stale.$$"
@@ -752,12 +752,22 @@ LIB_JOB_SH = (
     "#!/usr/bin/env bash\nset -eu\nmode=$1\nshift\n"
     + r"""
 reuse=0
+force_rebuild=0
+rebuild_once=0
+while :; do
+    case "${1:-}" in
+        --rebuild) rebuild_once=1; shift ;;
+        --rebuild-now) force_rebuild=1; shift ;;
+        *) break ;;
+    esac
+done
 if [ "${1:-}" = --reuse ]; then
     reuse=1
     output_kind=$2
     build_output=$3
     receipt=$4
     reuse_warning=$5
+    rebuilt="${receipt%/*}/.rebuilt/${receipt##*/}"
     shift 5
 fi
 """
@@ -801,7 +811,8 @@ infra() {
 }
 
 [ "$(pwd -P)" = "$root" ] || infra "unexpected B project root"
-host=$(hostname)
+host=$(hostname -s 2>/dev/null || hostname)
+host=${host%%.*}
 deadline=$((SECONDS + limit))
 guard=
 users=()
@@ -839,10 +850,11 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 register_user() {
-    local directory=$1 user
+    local directory=$1 user expires
     mkdir -p "$directory/.users"
     user="$directory/.users/$host.$$"
-    printf '%s %s\n' "$host" "$$" > "$user"
+    expires=$(($(date +%s) + limit + 604800))
+    printf '%s %s %s\n' "$host" "$$" "$expires" > "$user"
     users+=("$user")
 }
 
@@ -850,8 +862,8 @@ wait_for_users() {
     local directory=$1 user owner_host owner_pid
     while compgen -G "$directory/.users/*" >/dev/null; do
         for user in "$directory"/.users/*; do
-            if [ -f "$user" ] && read -r owner_host owner_pid < "$user" &&
-                [ "$owner_host" = "$host" ] && [[ $owner_pid =~ ^[1-9][0-9]*$ ]] &&
+            if [ -f "$user" ] && read -r owner_host owner_pid _ < "$user" &&
+                [ "${owner_host%%.*}" = "$host" ] && [[ $owner_pid =~ ^[1-9][0-9]*$ ]] &&
                 ! kill -0 "$owner_pid" 2>/dev/null; then
                 rm -f -- "$user"
             fi
@@ -863,7 +875,7 @@ wait_for_users() {
 
 record_reuse() {
     local temporary
-    [ "$reuse" -eq 1 ] && [ -n "$reuse_warning" ] && [ ! -f "$receipt" ] || return 0
+    [ "$reuse" -eq 1 ] && [ ! -f "$receipt" ] || return 0
     if [ -r "$mode_directory/.reuse-built" ] &&
         [ "$(cat "$mode_directory/.reuse-built")" = "$receipt" ]; then
         return 0
@@ -872,7 +884,9 @@ record_reuse() {
     temporary="${receipt%/*}/.${receipt##*/}.$$"
     printf '%s\n' "$reuse_warning" > "$temporary"
     mv -f "$temporary" "$receipt"
-    printf '[warn] %s\n' "$reuse_warning" >&2
+    if [ -n "$reuse_warning" ]; then
+        printf '[warn] %s\n' "$reuse_warning" >&2
+    fi
 }
 
 for dependency in ${dependencies[@]+"${dependencies[@]}"}; do
@@ -898,7 +912,7 @@ if [ "$reuse" -eq 1 ]; then
     worker_lock="$mode_directory.lock"
     while [ -d "$worker_lock" ]; do
         if [ -r "$worker_lock/owner" ] && read -r owner_host owner_pid _ < "$worker_lock/owner" &&
-            [ "$owner_host" = "$host" ] && [[ $owner_pid =~ ^[1-9][0-9]*$ ]] &&
+            [ "${owner_host%%.*}" = "$host" ] && [[ $owner_pid =~ ^[1-9][0-9]*$ ]] &&
             ! kill -0 "$owner_pid" 2>/dev/null; then
             mv "$worker_lock" "$worker_lock.stale.$$"
             rm -rf -- "$worker_lock.stale.$$"
@@ -919,10 +933,14 @@ if [ -e "$mode_directory/.b-root" ] &&
     infra "build directory belongs to another B root"
 fi
 requires_libraries ${dependencies[@]+"${dependencies[@]}"} || infra "dependency missing"
+if [ "$rebuild_once" -eq 1 ] && [ ! -f "$rebuilt" ]; then
+    force_rebuild=1
+fi
 
 if [ "$mode" = library ]; then
     signatures=$(library_signatures ${dependencies[@]+"${dependencies[@]}"} )
-    if lib_ready "$mode_directory" && [ -r "$mode_directory/.work/.lib-refs" ] &&
+    if [ "$force_rebuild" -eq 0 ] && lib_ready "$mode_directory" &&
+        [ -r "$mode_directory/.work/.lib-refs" ] &&
         [ "$(cat "$mode_directory/.work/.lib-refs")" = "$signatures" ]; then
         record_reuse
         exit 0
@@ -933,7 +951,8 @@ if [ "$mode" = library ]; then
     rm -rf "$mode_directory/.work" "$mode_directory/job.facts"
     mkdir "$mode_directory/.work" || infra "cannot create library work directory"
     printf '%s\n' "$signatures" > "$mode_directory/.work/.lib-refs"
-elif main_ready "$mode_directory" ${dependencies[@]+"${dependencies[@]}"}; then
+elif [ "$force_rebuild" -eq 0 ] &&
+    main_ready "$mode_directory" ${dependencies[@]+"${dependencies[@]}"}; then
     record_reuse
     exit 0
 else
@@ -956,9 +975,14 @@ else
     mv -f "$temporary" "$mode_directory/.libs-ready"
 fi
 if [ "$reuse" -eq 1 ]; then
+    rm -f -- "$receipt"
     printf '%s\n' "$receipt" > "$mode_directory/.reuse-built"
 fi
 "$@"
+if [ "$rebuild_once" -eq 1 ] && [ "$force_rebuild" -eq 1 ]; then
+    mkdir -p "${rebuilt%/*}"
+    : > "$rebuilt"
+fi
 """
 )
 
@@ -1095,7 +1119,8 @@ ensure_uvm_lib() {
         return 0
     fi
     mkdir -p "$(dirname "$uvm_root")"
-    host=$(hostname)
+    host=$(hostname -s 2>/dev/null || hostname)
+    host=${host%%.*}
     deadline=$((SECONDS + 300))
     while ! mkdir "$uvm_root.lock" 2>/dev/null; do
         if reap_stale_lock "$uvm_root.lock"; then

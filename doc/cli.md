@@ -106,13 +106,13 @@ solouvm [全局参数] <命令> [命令参数]
 |------|------|
 | `-j, --jobs N` | 并行数 |
 | `--force` | 允许 job 数超过 `limits.max_jobs`（防止误起大量仿真） |
-| `--detach` | 提交后台任务后返回（Z-06）。失败数上限、自动重试和失败后自动补波形需要前台执行 |
+| `--detach` | 提交后台任务后返回（Z-06）。配置了 `pre:build` hook 的工作区，以及启用了失败数上限、自动重试或失败后自动补波形的运行，需要前台执行 |
 | `--wave` | 所有 job 打开波形 |
 | `--retry N` | 覆盖 `regress.retry` |
 | `--max-fail N` | 失败数达到 N 后停止派发（X-12） |
 | `--budget DUR` | 总回归时间预算（如 `"30m"`、`"2h"`），超时后中止派发并标记未完成 |
 | `--dry-run` | 只打印将要 push 的文件与在 B 上执行的命令（Z-03） |
-| `--rebuild` | 强制在新目录全量构建，包括已启用的包级库 |
+| `--rebuild` | 强制重编包级库和主构建。开启复用的 mode 重建稳定键目录，其余 mode 写入新目录 |
 
 ## 2. 准备与查看
 
@@ -283,13 +283,13 @@ gen → push → 在 B 上编译。默认编译所选 case 用到的全部 build
 | 参数 | 说明 |
 |------|------|
 | `--build MODE` | 只编译指定的 build mode，可重复 |
-| `--rebuild` | 忽略已有的成功标记，强制重新编译（产物写入新目录） |
+| `--rebuild` | 强制重新编译。开启复用的 mode 重建稳定键目录，其余 mode 写入新目录 |
 
 编译键相同且已编译成功时直接复用并提示 `[build/<mode>] cached (<key>)`（D-06）。交互终端默认在下方状态栏上方实时滚动输出 `build.log`（单模式原样输出，多模式带 `[build/<mode>]` 前缀）；非终端模式下加 `-v` 亦可实时流式输出，`--json` 输出 `build_cached`/`build_start`/`build_done` 事件。编译失败时打印编译日志中第一个错误的位置与上下文，退出码 2（D-03）。
 
 `builds.<mode>.reuse` 默认关闭。开启后，指纹不完整的构建命中也会复用，前台在 stderr 输出带原因的警告，后台写入该轮的 `launch.log`。`build --json` 在发生此类命中时返回 `build_reused_unverified=true`。回归的 `results.json` 和报告也会标记此字段，JSON 中的 `build_reuse_warnings` 保存原因。冷编译和完整指纹命中省略该字段。
 
-开启复用的运行对内置 Git 和 rsync 同步设 300 秒总时限。同步超时以 `PROVIDER_FAILED` 退出。模拟器版本探测失败时，指纹会记录该原因。
+开启复用的运行对内置 Git 和 rsync 的每次同步设 300 秒时限。同步超时以 `PROVIDER_FAILED` 退出。模拟器版本命令失败时，指纹会记录该原因。版本探测的传输错误或超时会终止运行。
 
 启用包级库后，库和主构建共享 `-j` 并发额度。`build --dry-run --json` 给出各 mode 的 `lib_builds` 和推送文件，`--rebuild` 重建该 mode 的全部库及主构建。`use("uvm-1.2", lib="uvm12")` 指定库别名，计划、构建目标和失败诊断均使用 `uvm12`。`DEPENDS` 使用包名，指向非库包时只为该库编译提供传递头文件可见性。
 
@@ -646,7 +646,7 @@ EOF
 | 无参数 | 删除 A 与 B 上超出保留策略的轮次，以及不再被任何保留轮次引用的编译目录 |
 | `--run RUN_ID` | 只删除指定轮次；破坏性操作不接受 `latest` |
 | `--all` | 删除整个 `.solouvm/`（A 与 B），保留用户文件 |
-| `--locks` | 清除残留的编译锁（D23） |
+| `--locks` | 清除本机进程已退出或跨机已过期的锁和 `.users` 租约。新租约在配置超时加 7 天后过期，旧记录按 7 天文件年龄判断 |
 | `--passed-jobs` | 仅清理 `history.keep` 保留轮次中已完成且通过的非波形尝试，删除 `sim.log` 和已知仿真中间文件（`transcript`、`ucli.key`、`xrun.history`） |
 | `--local-only` | 只清理 A |
 

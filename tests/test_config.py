@@ -240,6 +240,7 @@ def test_config_gates_validation(project: Path) -> None:
         "max_new_env_fail": None,
         "max_missing_baseline_jobs": None,
         "max_xfail": None,
+        "max_unverified_build_reuse": None,
     }
     conf(
         project,
@@ -257,6 +258,7 @@ def test_config_gates_validation(project: Path) -> None:
         ({"a" * 33: {}}, "gates." + "a" * 33),
         ({"pr": {"max_env_fail": -1}}, "gates.pr.max_env_fail"),
         ({"pr": {"max_xfail": True}}, "gates.pr.max_xfail"),
+        ({"pr": {"max_unverified_build_reuse": -1}}, "gates.pr.max_unverified_build_reuse"),
         ({"pr": {"unknown": 0}}, "gates.pr.unknown"),
         ({"pr": {"compare_mode": "raw"}}, "gates.pr.compare_mode"),
         ({"pr": {"on_missing_baseline": "skip"}}, "gates.pr.on_missing_baseline"),

@@ -126,7 +126,13 @@ class RsyncSync:
             raise InfraError(msg, code="PROVIDER_FAILED")
 
     def push(
-        self, transport: Transport, tree: str, files: Iterable[str], *, timeout: float | None = None
+        self,
+        transport: Transport,
+        tree: str,
+        files: Iterable[str],
+        *,
+        timeout: float | None = None,
+        sources: bool = True,
     ) -> None:
         """Push source tree (step 1) and explicit generated files (step 2) via ``rsync``."""
         tree_path = Path(tree)
@@ -142,7 +148,8 @@ class RsyncSync:
             tree_cmd.append(f"--exclude={pat}")
         tree_cmd.extend([src, dest])
         deadline = time.monotonic() + timeout if timeout is not None else None
-        self._run_rsync(tree_cmd, timeout=timeout)
+        if sources:
+            self._run_rsync(tree_cmd, timeout=timeout)
 
         if manifest:
             remaining = deadline - time.monotonic() if deadline is not None else None

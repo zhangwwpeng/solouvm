@@ -47,6 +47,8 @@ def render_junit(
         properties = ET.SubElement(suite, "properties")
     if reused_unverified:
         ET.SubElement(properties, "property", name="build_reused_unverified", value="true")
+        for warning in payload.get("build_reuse_warnings") or []:
+            ET.SubElement(properties, "property", name="build_reuse_warning", value=warning)
     if simulator_recorded:
         name = str(payload.get("simulator") or "-")
         ET.SubElement(

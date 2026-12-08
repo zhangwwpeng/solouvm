@@ -460,6 +460,8 @@ def test_print_run_summary_rich_tables_and_non_tty_fallback(monkeypatch, capsys)
         "schema": 1,
         "run_id": "r_tbl",
         "partial": False,
+        "build_reused_unverified": True,
+        "build_reuse_warnings": ["unverified source search: $VIP_HOME"],
         "summary": {
             "total": 2,
             "passed": 1,
@@ -516,6 +518,7 @@ def test_print_run_summary_rich_tables_and_non_tty_fallback(monkeypatch, capsys)
     assert "┏" not in plain
     assert "FALLBACK_TEXT" not in plain
     assert "Run r_tbl" in plain
+    assert "WARNING: unverified source search: $VIP_HOME" in plain
     assert "JOB       STATUS    TIME  CAT     DETAIL" in plain
     assert re.search(r"burst__2\s+fail\s+1\.250s\s+design\s+UVM_ERROR=1", plain)
     assert re.search(r"smoke__1\s+pass\s+1\.250s\s+-\s+weak: no UVM messages", plain)

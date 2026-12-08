@@ -284,11 +284,14 @@ def _library_wrapper(
         directory,
         *args,
     ]
-    return ["bash", *(make_escape(value, field="library build") for value in values)]
+    args = ["bash", *(make_escape(value, field="library build") for value in values)]
+    if reuse and kind in {"library", "main"}:
+        args.insert(3, "$(REBUILD_REUSE)")
+    return args
 
 
 def _reuse_args(
-    plan: Plan, mode: str, backend: Backend, unit: str, reasons: list[str]
+    plan: Plan, mode: str, backend: Backend, unit: str, reasons: list[str], *, rebuild: bool = False
 ) -> tuple[str, ...]:
     if mode not in plan.build_reuse:
         return ()
@@ -297,7 +300,8 @@ def _reuse_args(
     if reasons:
         detail = " // ".join(" ".join(reason.splitlines()) for reason in reasons)
         warning = f"build_reused_unverified=true for {mode}/{unit} ({detail})"
-    return "--reuse", *build_output(backend), receipt, warning
+    prefix = ("--rebuild",) if rebuild else ()
+    return (*prefix, "--reuse", *build_output(backend), receipt, warning)
 
 
 def _render_library_rules(
@@ -312,6 +316,7 @@ def _render_library_rules(
     lsf_mode: bool,
     variables: dict[str, str],
     unverified: dict[str, list[str]],
+    rebuild: bool,
 ) -> list[str]:
     assert files.resolution is not None
     directories = library_dirs(plan, mode)
@@ -369,7 +374,12 @@ def _render_library_rules(
             *visible.values(),
             "--",
             reuse=_reuse_args(
-                plan, mode, backend, f"lib-{name}", unverified.get(f"lib-{name}", [])
+                plan,
+                mode,
+                backend,
+                f"lib-{name}",
+                unverified.get(f"lib-{name}", []),
+                rebuild=rebuild,
             ),
         )
         runner = [
@@ -820,6 +830,7 @@ def render_run_mk(
     provider_setup: str | None = None,
     b_root: str | None = None,
     unverified: dict[str, dict[str, list[str]]] | None = None,
+    rebuild: bool = False,
 ) -> str:
     """Render the self-contained per-run ``run.mk`` deterministically (N-11)."""
     files = package_files(config, files)
@@ -944,6 +955,7 @@ def render_run_mk(
                     lsf_mode=lsf_mode,
                     variables=library_vars[mode],
                     unverified=mode_reasons.get(mode, {}),
+                    rebuild=rebuild,
                 )
             )
     for mode in modes:
@@ -982,7 +994,12 @@ def render_run_mk(
                     f"$({var})/.ok" for var in library_vars.get(mode, {}).values()
                 ),
                 reuse=_reuse_args(
-                    plan, mode, backend, "main", mode_reasons.get(mode, {}).get("main", [])
+                    plan,
+                    mode,
+                    backend,
+                    "main",
+                    mode_reasons.get(mode, {}).get("main", []),
+                    rebuild=rebuild,
                 ),
             )
         )

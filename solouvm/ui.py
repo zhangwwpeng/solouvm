@@ -1712,6 +1712,9 @@ def _print_run_summary_horizontal(con: Any, payload: dict[str, object]) -> None:
     if partial:
         title.append(" [PARTIAL]", style="bold yellow")
     con.print(title)
+    if payload.get("build_reused_unverified"):
+        for warning in payload.get("build_reuse_warnings") or ["build_reused_unverified=true"]:
+            con.print(_Text(f"WARNING: {warning}", style="bold yellow"))
     if "simulator" in payload or payload.get("legacy"):
         name = str(payload.get("simulator") or "-")
         sim_txt = f"Simulator : {name}" + (" (legacy)" if payload.get("legacy") else "")

@@ -282,7 +282,12 @@ def render_html(
         + (" &middot; <strong>PARTIAL</strong>" if partial else "")
         + "</div>",
         *(
-            ["<p><strong>WARNING: build_reused_unverified=true</strong></p>"]
+            [
+                f"<p><strong>WARNING: {_esc(warning)}</strong></p>"
+                for warning in (
+                    payload.get("build_reuse_warnings") or ["build_reused_unverified=true"]
+                )
+            ]
             if payload.get("build_reused_unverified")
             else []
         ),

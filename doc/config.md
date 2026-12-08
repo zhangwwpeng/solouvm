@@ -152,7 +152,7 @@ CFG = {
 
 用 `"builds": {"default": {"reuse": True}}` 为 `default` 模式显式启用复用。B 端检查成功标记和所需产物。命中时跳过编译，指纹变化或产物缺失时重新编译。包级库键还记录库包的 Git commit 和目录文件内容。
 
-指纹不完整时仍使用可计算部分生成跨轮次稳定的键。命中时会输出包含原因的警告，`results.json` 和报告会标记 `build_reused_unverified=true`。例如，宏展开的 include 或无法探测的工具版本可能导致部分改动无法触发重编。`--rebuild` 强制在新目录执行全量构建。
+指纹不完整时仍使用可计算部分生成跨轮次稳定的键。命中时会输出包含原因的警告，`results.json` 和报告会标记 `build_reused_unverified=true`。例如，宏展开的 include 或无法探测的工具版本可能导致部分改动无法触发重编。开启复用时，`--rebuild` 等待消费者释放缓存并在稳定键目录重编，后续普通运行可直接复用新产物。关闭复用时，`--rebuild` 使用新目录。
 
 ### 2.4 `regress`
 
@@ -454,6 +454,7 @@ push 按显式清单进行（H-08、H-09）：
 | `max_new_env_fail` | `None` | 允许的新增环境失败数量上限，`None` 不限 |
 | `max_missing_baseline_jobs` | `None` | 允许基线中存在但当前轮次缺失的 job 数量上限，`None` 不限 |
 | `max_xfail` | `None` | 允许的 `xfail` 数量上限，`None` 不限 |
+| `max_unverified_build_reuse` | `None` | 当前轮发生未验证的构建复用时计为 `1` 并发出 `BUILD_REUSED_UNVERIFIED` 警告。设为 `0` 可让门禁失败 |
 
 ## 3. 本地配置覆盖
 

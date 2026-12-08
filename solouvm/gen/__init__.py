@@ -64,6 +64,7 @@ def write_generated_project_files(
     b_root: str | None = None,
     uvm_keys: dict[str, str] | None = None,
     unverified: dict[str, dict[str, list[str]]] | None = None,
+    rebuild: bool = False,
 ) -> list[str]:
     """Write all generated B-side files and return sorted root-relative push manifest paths."""
     root = Path(config.root)
@@ -127,6 +128,7 @@ def write_generated_project_files(
         provider_setup=provider_setup,
         b_root=b_root,
         unverified=unverified,
+        rebuild=rebuild,
     )
     _write_text(root / run_mk_rel, run_mk_text)
     manifest.append(run_mk_rel)

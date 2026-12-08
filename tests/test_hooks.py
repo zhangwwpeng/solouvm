@@ -67,6 +67,42 @@ def test_find_hook_precedence_and_validation(tmp_path: Path) -> None:
         hooks.find_hook(proj, "pre", "unknown")
 
 
+def test_reuse_pre_build_hook_preserves_output_and_rejects_detach(tmp_path, capsys) -> None:
+    project = _setup_proj(tmp_path / "project")
+    with (project / "solouvm.conf.py").open("a") as stream:
+        stream.write('CFG["builds"] = {"default": {"reuse": True}}\n')
+    hook = _write(
+        project / "hooks/pre_build_hook.py",
+        """
+        def hook(ctx):
+            assert ctx.extra["reuse_hit"] is False
+            with (ctx.root / "hook-calls").open("a") as calls:
+                calls.write("called\\n")
+            output = ctx.root / "build/dw/vip"
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text("original")
+        """,
+    )
+    args = ["-c", str(project)]
+    assert main([*args, "regress", "--detach"]) == 2
+    assert "detached runs do not support a pre:build hook" in capsys.readouterr().err
+    calls = project / "hook-calls"
+    assert not calls.exists()
+    assert main([*args, "build"]) == 0
+    assert calls.read_text().splitlines() == ["called"]
+    assert main([*args, "regress"]) == 0
+    assert calls.read_text().splitlines() == ["called"]
+    output = project / "build/dw/vip"
+    output.write_text("modified outside the hook")
+    assert main([*args, "build"]) == 0
+    assert output.read_text() == "original"
+    assert calls.read_text().splitlines() == ["called"] * 2
+    hook.write_text(hook.read_text().replace('"original"', '"updated"'))
+    assert main([*args, "regress"]) == 0
+    assert output.read_text() == "updated"
+    assert calls.read_text().splitlines() == ["called"] * 3
+
+
 def test_full_five_stage_and_hook_order_with_b_hooks(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

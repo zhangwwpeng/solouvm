@@ -14,7 +14,7 @@ from solouvm.backends import get_backend
 from solouvm.cli import main
 from solouvm.config import load_config
 from solouvm.cov import _check_run_coverage
-from solouvm.errors import ConfigError
+from solouvm.errors import ConfigError, InfraError
 from solouvm.history import (
     ENV_SCHEMA,
     RUNS_REL,
@@ -295,6 +295,21 @@ def test_detect_sim_version_success_and_failure(tmp_path: Path) -> None:
     assert detect_sim_version(no_ver_backend, prov, root) is None
     fail_backend = get_backend("vcs", {"version": "false"})
     assert detect_sim_version(fail_backend, prov, root) is None
+    assert detect_sim_version(fail_backend, prov, root, timeout=2) is None
+    with pytest.raises(InfraError, match="timed out"):
+        detect_sim_version(get_backend("vcs", {"version": "sleep 10"}), prov, root, timeout=0.02)
+
+
+def test_detect_sim_version_propagates_ssh_disconnect(tmp_path, monkeypatch) -> None:
+    transport = SshTransport("fixture", "/workspace")
+    provider = Provider("remote", transport, MakeLauncher(), NoneSync())
+    monkeypatch.setattr(
+        transport,
+        "_run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 255, "", "Connection closed"),
+    )
+    with pytest.raises(InfraError, match="Connection closed"):
+        detect_sim_version(get_backend("questa"), provider, tmp_path, timeout=30)
 
 
 @pytest.mark.parametrize("mode", ["local", "ssh", "missing_root", "relative_only"])

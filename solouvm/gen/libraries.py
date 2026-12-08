@@ -45,22 +45,31 @@ def reuse_receipt_dir(plan: Plan, mode: str) -> str:
 def build_reuse_warnings(
     plan: Plan, transport: Transport, modes: Sequence[str] | None = None
 ) -> list[str]:
+    return [warning for warning in build_reuse_receipts(plan, transport, modes).values() if warning]
+
+
+def build_reuse_receipts(
+    plan: Plan, transport: Transport, modes: Sequence[str] | None = None
+) -> dict[tuple[str, str], str]:
     receipt_dirs = {
-        f"build-reuse-{plan.build_reuse[mode]}"
+        posixpath.basename(reuse_receipt_dir(plan, mode)): mode
         for mode in (modes if modes is not None else plan.build_reuse)
         if mode in plan.build_reuse
     }
     if not receipt_dirs:
-        return []
+        return {}
     receipts = transport.read_many(
         f".solouvm/runs/{plan.run_id}/build-reuse-*/*",
         **({"timeout": 30} if type(transport) is SshTransport else {}),
     )
-    return [
-        warning.strip()
+    return {
+        (
+            receipt_dirs[posixpath.basename(posixpath.dirname(path))],
+            posixpath.basename(path),
+        ): warning.strip()
         for path, warning in sorted(receipts.items())
-        if posixpath.basename(posixpath.dirname(path)) in receipt_dirs and warning.strip()
-    ]
+        if posixpath.basename(posixpath.dirname(path)) in receipt_dirs
+    }
 
 
 def vcs_uvm_args(config: Config, mode: str) -> list[str]:

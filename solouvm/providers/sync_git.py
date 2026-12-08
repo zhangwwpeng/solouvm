@@ -165,7 +165,14 @@ class GitSync:
                 code="PROVIDER_FAILED",
             )
 
-        tree_path = Path(tree_str)
+        self.push_files(transport, tree_str, files, timeout=remaining())
+
+    def push_files(
+        self, transport: Transport, tree: str, files: Iterable[str], *, timeout: float | None = None
+    ) -> None:
+        """Transfer explicit files without changing the B Git checkout."""
+        deadline = time.monotonic() + timeout if timeout is not None else None
+        tree_path = Path(tree)
         seen: set[str] = set()
         for raw_file in files:
             rel = _rel_to_tree(tree_path, raw_file)
@@ -180,7 +187,9 @@ class GitSync:
                     f"cannot read generated file {local_file}: {exc}",
                     code="PROVIDER_FAILED",
                 ) from exc
-            wait = remaining()
+            wait = deadline - time.monotonic() if deadline is not None else None
+            if wait is not None and wait <= 0:
+                raise InfraError("git sync timed out", code="PROVIDER_FAILED")
             if wait is not None and type(transport) is SshTransport:
                 transport.put(rel, data, timeout=wait, atomic=True)
             elif wait is not None and type(transport) is LocalTransport:

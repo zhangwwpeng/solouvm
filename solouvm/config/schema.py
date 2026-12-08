@@ -271,6 +271,7 @@ GATE_SPEC = {
     "compare_mode": v_choice("status", "judged"),
     "baseline": v_optional(v_str, "str"),
     "on_missing_baseline": v_choice("error", "fail", "warn"),
+    "max_unverified_build_reuse": v_optional(v_int(0), "int >= 0"),
     "max_new_design_fail": v_int(0),
     "max_unbaselined_design_fail": v_int(0),
     **dict.fromkeys(
@@ -468,6 +469,7 @@ class GateConfig:
     max_new_env_fail: int | None = None
     max_missing_baseline_jobs: int | None = None
     max_xfail: int | None = None
+    max_unverified_build_reuse: int | None = None
 
 
 @dataclass

@@ -318,6 +318,8 @@ def _snapshot_record(
     baseline_sha256: str | None,
 ) -> dict:
     policy = {key: value for key, value in asdict(config).items() if key.startswith("max_")}
+    if config.max_unverified_build_reuse is None:
+        policy.pop("max_unverified_build_reuse")
     policy["on_missing_baseline"] = config.on_missing_baseline
     record = {
         "schema_version": _SNAPSHOT_SCHEMA,
@@ -561,6 +563,22 @@ def gate_report(
         duplicates,
         warnings,
     )
+    if payload.get("build_reused_unverified"):
+        reasons = payload.get("build_reuse_warnings") or ["build_reused_unverified=true"]
+        for reason in reasons:
+            _warning(warnings, "BUILD_REUSED_UNVERIFIED", reason)
+        limit = policy.max_unverified_build_reuse
+        if limit is not None and limit < 1:
+            gate["triggers"].append(
+                {
+                    "rule": "max_unverified_build_reuse",
+                    "actual": 1,
+                    "limit": limit,
+                    "baseline": gate["baseline_run_id"],
+                    "jobs": [],
+                }
+            )
+        gate["status"] = _gate_status(gate["triggers"], warnings)
     record = _snapshot_record(gate, current, current_id, policy, results_sha256, baseline_sha256)
     gate["snapshot"], gate["revisions"] = _revise(directory, record, finalized, warnings)
     gate["status"] = _gate_status(gate["triggers"], warnings)
