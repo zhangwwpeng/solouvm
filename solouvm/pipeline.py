@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from solouvm import __version__, hooks, output, ui
 from solouvm.backends import fake_sim_source
@@ -31,6 +32,8 @@ from solouvm.gen import (
 )
 from solouvm.gen.filelist import FILELIST_ARTIFACTS
 from solouvm.gen.libraries import (
+    LIB_JOB,
+    build_reuse_warnings,
     library_artifacts,
     library_dirs,
     library_readiness,
@@ -61,8 +64,10 @@ from solouvm.packages import collect_project_files, package_snapshot, package_sy
 from solouvm.paths import build_path, root_build_key
 from solouvm.plan import check_plan_packages, enforce_job_limit, read_plan, write_plan
 from solouvm.providers import get_provider
+from solouvm.providers.sync_git import GitSync
 from solouvm.providers.sync_rsync import RsyncSync
 from solouvm.providers.transport_local import LocalTransport
+from solouvm.providers.transport_ssh import SshTransport
 from solouvm.report.json import PASS_STATUSES, atomic_write_text, read_results_json
 from solouvm.report.text import render_text
 from solouvm.testplan import write_testplan_snapshot
@@ -126,12 +131,40 @@ _B_ROOT_SCRIPT = (
     "printf '%s\\n' \"${path:-/}\""
 )
 
+_B_LIBRARY_TREE_SCRIPT = r"""
+set -e -o pipefail
+cd "$1"
+if command -v sha256sum >/dev/null 2>&1; then
+    hash=(sha256sum)
+else
+    hash=(shasum -a 256)
+fi
+{
+if [ -e .git ]; then
+    git rev-parse --verify HEAD
+fi
+find -L . \( -name .git -o -name .svn -o -name __pycache__ -o -name .solouvm \) -prune -o \
+    \( -type f -o -type l \) -print0 |
+    LC_ALL=C sort -z |
+    while IFS= read -r -d '' entry; do
+        printf '%s\0' "$entry"
+        if [ -L "$entry" ]; then
+            readlink "$entry"
+        fi
+        if [ -f "$entry" ]; then
+            "${hash[@]}" < "$entry"
+        fi
+    done
+} | "${hash[@]}"
+"""
+
 
 def _probe_stdout(
     transport: Transport,
     argv: Sequence[str],
     *,
     cwd: str | None = None,
+    timeout: float | None = None,
 ) -> tuple[int, str]:
     """Run a remote probe preferring separate-stream ``exec_capture`` over ``exec_output``."""
     kwargs: dict[str, object] = {"check": False}
@@ -139,13 +172,15 @@ def _probe_stdout(
         kwargs["cwd"] = cwd
     exec_capture = getattr(transport, "exec_capture", None)
     if callable(exec_capture):
+        if timeout is not None and type(transport) in (LocalTransport, SshTransport):
+            kwargs["timeout"] = timeout
         rc, stdout, _stderr = exec_capture(argv, **kwargs)
         return int(rc), str(stdout)
     rc, text = transport.exec_output(argv, **kwargs)
     return int(rc), str(text)
 
 
-def _b_root(config: Config, provider: Provider) -> str:
+def _b_root(config: Config, provider: Provider, *, timeout: float | None = None) -> str:
     transport = provider.transport
     if isinstance(transport, LocalTransport):
         return str(Path(transport.root or config.root).resolve())
@@ -155,9 +190,10 @@ def _b_root(config: Config, provider: Provider) -> str:
             transport,
             ["sh", "-c", _B_ROOT_SCRIPT, "solouvm", workdir],
             cwd="/",
+            timeout=timeout,
         )
     else:
-        rc, text = _probe_stdout(transport, ["pwd", "-P"])
+        rc, text = _probe_stdout(transport, ["pwd", "-P"], timeout=timeout)
     lines = [line for line in text.splitlines() if line.strip()]
     resolved = lines[-1] if lines else ""
     if rc or not resolved.startswith("/") or "\n" in resolved or "\r" in resolved:
@@ -165,15 +201,37 @@ def _b_root(config: Config, provider: Provider) -> str:
     return resolved
 
 
-def _tool_abi(provider: Provider, files: FileList) -> str | None:
-    if not isinstance(files, PkgFileList):
+def _tool_abi(provider: Provider, files: FileList, *, reuse: bool = False) -> str | None:
+    if not reuse and not isinstance(files, PkgFileList):
         return None
-    rc, text = _probe_stdout(provider.transport, ["uname", "-sm"], cwd="/")
+    rc, text = _probe_stdout(
+        provider.transport, ["uname", "-sm"], cwd="/", timeout=30 if reuse else None
+    )
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     abi = lines[-1] if lines else ""
     if rc or not abi:
         raise InfraError("could not determine the B tool ABI", code="PROVIDER_FAILED")
     return abi
+
+
+def _b_library_trees(provider: Provider, files: FileList, *, reuse: bool) -> dict[str, str]:
+    if not reuse or not isinstance(files, PkgFileList) or files.resolution is None:
+        return {}
+    trees = {}
+    for source in files.resolution.sources:
+        pkg = source.pkg
+        if source.lib_name is None or not pkg.external:
+            continue
+        rc, text = _probe_stdout(
+            provider.transport,
+            ["bash", "-c", _B_LIBRARY_TREE_SCRIPT, "solouvm", str(pkg.b_path)],
+            cwd="/",
+            timeout=60,
+        )
+        digest = text.partition(" ")[0]
+        if rc == 0 and re.fullmatch(r"[0-9a-f]{64}", digest):
+            trees[pkg.name] = digest
+    return trees
 
 
 def _build_ready(
@@ -184,7 +242,7 @@ def _build_ready(
     plan: Plan | None = None,
     mode: str = "",
 ) -> bool:
-    if plan is not None and mode in plan.lib_builds:
+    if plan is not None and (mode in plan.lib_builds or mode in plan.build_reuse):
         return _mode_library_readiness(config, provider, plan, mode)[1]
     transport = provider.transport
     if not transport.exists(f"{rel_dir}/.ok"):
@@ -205,10 +263,15 @@ def _mode_library_readiness(
 ) -> tuple[list[str], bool]:
     return library_readiness(
         provider.transport,
-        backend=recorded_library_backend(plan, _backend_for(config)),
-        b_root=_b_root(config, provider),
+        backend=(
+            _backend_for(config)
+            if mode in plan.build_reuse
+            else recorded_library_backend(plan, _backend_for(config))
+        ),
+        b_root=_b_root(config, provider, timeout=30 if mode in plan.build_reuse else None),
         library_paths=library_dirs(plan, mode),
         main=build_path(mode, plan.simulator, plan.builds[mode]),
+        reuse=mode in plan.build_reuse,
     )
 
 
@@ -276,6 +339,7 @@ def _preview_gen(
     plan.packages = list(config.packages)
     plan.provider = provider.name
     used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
+    plan.build_reuse = {mode: uuid4().hex for mode in used_modes if config.builds[mode].reuse}
     b_root = generation_absolute_root(config, backend, plan, used_modes, provider)
     if b_root is None and isinstance(files, PkgFileList):
         b_root = _b_root(config, provider)
@@ -287,7 +351,9 @@ def _preview_gen(
     elif backend.family == "fake" and probe_backend is backend:
         eff_sim_version = "FAKE-SIM 1.0"
     elif type(provider.transport) is LocalTransport:
-        eff_sim_version = detect_sim_version(probe_backend, provider, root)
+        eff_sim_version = detect_sim_version(
+            probe_backend, provider, root, **({"timeout": 30} if plan.build_reuse else {})
+        )
     else:
         eff_sim_version = f"unverified:{plan.run_id}"
 
@@ -302,8 +368,9 @@ def _preview_gen(
         provider=provider.name,
         provider_setup=provider.setup,
         save_cache=False,
-        tool_abi=_tool_abi(provider, files),
+        tool_abi=_tool_abi(provider, files, reuse=bool(plan.build_reuse)),
         b_root=b_root,
+        b_library_trees=_b_library_trees(provider, files, reuse=bool(plan.build_reuse)),
     )
     build_keys = dict(bk.keys)
     if rebuild:
@@ -311,7 +378,7 @@ def _preview_gen(
     if b_root is not None:
         build_keys = _pkg_build_keys(config, provider, plan, build_keys, b_root)
     plan.builds = build_keys
-    _set_plan_libraries(plan, bk.lib_keys, b_root, rebuild=rebuild)
+    _set_plan_libraries(plan, bk.lib_keys, b_root, rebuild_salt=plan.run_id if rebuild else None)
 
     manifest = [
         ".solouvm/Makefile",
@@ -339,6 +406,8 @@ def _preview_gen(
         )
         if backend.family == "vcs":
             manifest.append(".solouvm/gen/bin/vcs_wave.tcl")
+    elif plan.build_reuse:
+        manifest.append(LIB_JOB)
     return sorted(set(manifest))
 
 
@@ -466,7 +535,7 @@ def _set_plan_libraries(
     keys: dict[str, dict[str, str]],
     b_root: str | None,
     *,
-    rebuild: bool,
+    rebuild_salt: str | None,
 ) -> None:
     plan.lib_builds = {}
     if not keys:
@@ -474,8 +543,8 @@ def _set_plan_libraries(
     assert b_root is not None
     for mode, by_name in keys.items():
         effective = (
-            _apply_rebuild_salt(by_name, run_id=plan.run_id, modes=tuple(by_name))
-            if rebuild
+            _apply_rebuild_salt(by_name, run_id=rebuild_salt, modes=tuple(by_name))
+            if rebuild_salt is not None
             else by_name
         )
         plan.lib_builds[mode] = {
@@ -536,6 +605,7 @@ def gen(
         _stage_bin_scripts(root, solouvm_version)
 
         used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
+        plan.build_reuse = {mode: uuid4().hex for mode in used_modes if config.builds[mode].reuse}
         b_root = generation_absolute_root(config, backend, plan, used_modes, eff_provider)
         if b_root is None and isinstance(files, PkgFileList):
             b_root = _b_root(config, eff_provider)
@@ -551,7 +621,9 @@ def gen(
         ):
             eff_sim_version = "FAKE-SIM 1.0"
         elif eff_sim_version is None and not (has_libraries and backend.lib_unverified):
-            eff_sim_version = detect_sim_version(probe_backend, eff_provider, root)
+            eff_sim_version = detect_sim_version(
+                probe_backend, eff_provider, root, **({"timeout": 30} if plan.build_reuse else {})
+            )
         key_sim_version = eff_sim_version
         if key_sim_version is None and (
             (has_libraries and backend.lib_unverified)
@@ -571,19 +643,21 @@ def gen(
             provider=eff_provider.name,
             provider_setup=eff_provider.setup,
             packages_snapshot=packages,
-            tool_abi=_tool_abi(eff_provider, files),
+            tool_abi=_tool_abi(eff_provider, files, reuse=bool(plan.build_reuse)),
             b_root=b_root,
+            b_library_trees=_b_library_trees(eff_provider, files, reuse=bool(plan.build_reuse)),
         )
         build_keys = dict(bk.keys)
-        if rebuild:
-            build_keys = _apply_rebuild_salt(build_keys, run_id=plan.run_id, modes=used_modes)
+        rebuild_salt = uuid4().hex if rebuild else None
+        if rebuild_salt is not None:
+            build_keys = _apply_rebuild_salt(build_keys, run_id=rebuild_salt, modes=used_modes)
         if b_root is not None:
             build_keys = _pkg_build_keys(config, eff_provider, plan, build_keys, b_root)
         plan.builds = build_keys
-        _set_plan_libraries(plan, bk.lib_keys, b_root, rebuild=rebuild)
+        _set_plan_libraries(plan, bk.lib_keys, b_root, rebuild_salt=rebuild_salt)
 
         for mode, reasons in bk.non_reusable.items():
-            if reasons:
+            if reasons and mode not in plan.build_reuse:
                 ui.warning(f"build '{mode}' will not be cached across runs ({reasons[0]})")
 
         manifest = write_generated_project_files(
@@ -597,10 +671,11 @@ def gen(
             transport_host=getattr(eff_provider.transport, "host", None),
             b_root=b_root,
             uvm_keys=(
-                _apply_rebuild_salt(bk.uvm_keys, run_id=plan.run_id, modes=used_modes)
-                if rebuild
+                _apply_rebuild_salt(bk.uvm_keys, run_id=rebuild_salt, modes=used_modes)
+                if rebuild_salt is not None
                 else bk.uvm_keys
             ),
+            unverified=bk.unverified,
         )
 
         write_plan(rpath / "plan.json", plan)
@@ -638,6 +713,7 @@ def gen(
             **({"lib_builds": plan.lib_builds} if plan.lib_builds else {}),
             "manifest": manifest,
             "non_reusable": bk.non_reusable,
+            **({"unverified": bk.unverified} if plan.build_reuse else {}),
         }
 
     with _lock_run_generation(rpath):
@@ -807,9 +883,9 @@ def _check_sync_inputs(config: Config, provider: Provider, files: FileList) -> N
 
 
 def _push_generated(
-    config: Config, provider: Provider, manifest: Sequence[str], files: FileList
+    config: Config, provider: Provider, manifest: Sequence[str], files: FileList, *, reuse: bool
 ) -> None:
-    check_external_packages(files, provider)
+    check_external_packages(files, provider, timeout=30 if reuse else None)
     if isinstance(provider.sync, RsyncSync) and not isinstance(files, PkgFileList):
         _check_sync_inputs(config, provider, files)
         root = Path(config.root).absolute()
@@ -820,7 +896,10 @@ def _push_generated(
                 source = root / source.resolve().relative_to(root.resolve())
             source_paths.append(source.relative_to(root).as_posix())
         manifest = [*manifest, *source_paths]
-    provider.sync.push(provider.transport, str(config.root), manifest)
+    if reuse and type(provider.sync) in (GitSync, RsyncSync):
+        provider.sync.push(provider.transport, str(config.root), manifest, timeout=300)
+    else:
+        provider.sync.push(provider.transport, str(config.root), manifest)
     # Sync implementations like NoneSync skip file writes; ssh+none shares disk. Ensure ssh
     # without shared FS still gets generated artifacts when sync kind is neither git nor rsync
     # is covered by rsync/git transports; no extra copy needed for local/none.
@@ -971,7 +1050,7 @@ class _BuildMonitor:
                         f"lib/{mode}/{name}", plan.lib_builds[mode][name], path, name not in missing
                     )
             else:
-                ready = _build_ready(config, provider, rel_dir)
+                ready = _build_ready(config, provider, rel_dir, plan=plan, mode=mode)
             self._add(mode, key, rel_dir, ready)
 
     def _add(self, label: str, key: str, directory: str, ready: bool) -> None:
@@ -1274,7 +1353,7 @@ def _run_gen_and_push_stages(
             extra={"manifest": manifest},
             emit_json_events=emit_json_events,
         )
-        _push_generated(config, provider, manifest, files)
+        _push_generated(config, provider, manifest, files, reuse=bool(plan.build_reuse))
         hooks.run_hook(
             phase="post",
             stage="push",
@@ -1323,7 +1402,8 @@ def _run_build_phase(
     budget_desc = f"{budget_label:g}s" if budget_label is not None else "time"
     budget_msg = f"regression budget ({budget_desc}) exceeded; stopping run {plan.run_id}"
     monitor.announce_cached(live)
-    if not monitor.active_modes:
+    all_cached = not monitor.active_modes
+    if all_cached and not any(mode in plan.build_reuse for mode in modes):
         live.update(monitor.footer_text())
         if deadline is not None and time.monotonic() >= deadline:
             ui.warning(budget_msg)
@@ -1393,7 +1473,7 @@ def _run_build_phase(
                         f".solouvm/runs/{plan.run_id}/launch.pid",
                         local_only=False,
                     )
-    return rc, stopped_early, False
+    return rc, stopped_early, all_cached and rc == 0 and not stopped_early
 
 
 @track_run_activity
@@ -1492,7 +1572,7 @@ def build(
                     extra={"manifest": manifest},
                     emit_json_events=True,
                 )
-                _push_generated(config, provider, manifest, eff_files)
+                _push_generated(config, provider, manifest, eff_files, reuse=bool(plan.build_reuse))
                 hooks.run_hook(
                     phase="post",
                     stage="push",
@@ -1549,6 +1629,9 @@ def build(
                 prefix_always=False,
                 keep_launch_pid=False,
             )
+            reuse_warnings = build_reuse_warnings(plan, provider.transport, selected_modes)
+            for warning in reuse_warnings:
+                ui.warning(warning)
             run_path = run_dir(root, plan.run_id)
             if (
                 ui.is_json_mode()
@@ -1594,6 +1677,7 @@ def build(
         **({"lib_builds": plan.lib_builds} if plan.lib_builds else {}),
         "modes": selected_modes,
         "ok": True,
+        **({"build_reused_unverified": True} if reuse_warnings else {}),
     }
 
 
@@ -2597,6 +2681,8 @@ def run_regression(
                     budget_label=eff_budget,
                     keep_launch_pid=True,
                 )
+                for warning in build_reuse_warnings(plan, provider.transport, mon_modes):
+                    ui.warning(warning)
                 run_path = run_dir(root, plan.run_id)
                 if not build_stopped and _launcher_failed(provider.transport, run_path, build_rc):
                     raise InfraError(
@@ -3692,11 +3778,12 @@ def clean_project(
         for rel in remote_rels:
             if rel.startswith(".solouvm/build/") and (provider.transport.exists(f"{rel}.lock")):
                 continue
-            if rel.startswith(".solouvm/build/libs/") and len(rel.split("/")) == 7:
+            if rel.startswith(".solouvm/build/"):
                 rc, _ = provider.transport.exec_output(
                     [
                         "sh",
                         "-c",
+                        '[ -d "$1" ] || exit 0; '
                         'guard="$1.guard.lock"; mkdir "$guard" || exit 1; '
                         'trap \'rmdir "$guard"\' EXIT; test ! -e "$1.lock" || exit 1; '
                         'for user in "$1/.users/"*; do test ! -e "$user" || exit 1; done; '
@@ -3708,7 +3795,7 @@ def clean_project(
                     check=False,
                 )
                 if rc:
-                    ui.warning(f"could not prune library cache on {provider.name}: {rel}")
+                    ui.warning(f"could not prune build cache on {provider.name}: {rel}")
                 continue
             if rel.startswith(".solouvm/runs/") and _launch_pid_alive(
                 provider, rel.rsplit("/", 1)[-1]

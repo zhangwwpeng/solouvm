@@ -85,6 +85,7 @@ BUILD_DEFAULTS: dict[str, object] = {
     "run_opts": [],
     "coverage": False,
     "timeout": "2h",
+    "reuse": False,
 }
 
 # 结果状态（verdict.md §2），retry_on 只能取这些值
@@ -239,6 +240,7 @@ BUILD_SPEC: dict[str, object] = {
     "run_opts": v_str_list,
     "coverage": v_bool,
     "timeout": v_duration,
+    "reuse": v_bool,
 }
 
 PROVIDER_SPEC: dict[str, object] = {
@@ -361,6 +363,7 @@ class BuildConfig:
     run_opts: list[str] = field(default_factory=list)
     coverage: bool = False
     timeout: str | int = "2h"
+    reuse: bool = False
 
 
 @dataclass

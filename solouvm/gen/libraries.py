@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import posixpath
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from solouvm.backends import BACKENDS
@@ -13,6 +14,7 @@ from solouvm.gen.filelist import render_library_filelist
 from solouvm.gen.pkg import PkgFileList
 from solouvm.gen.scripts import FAKE_LIB_SH, LIB_JOB_SH, LIB_READY_SH, VCS_LIB_SH
 from solouvm.paths import build_path, lib_build_path
+from solouvm.providers.transport_ssh import SshTransport
 
 if TYPE_CHECKING:
     from solouvm.backends.base import Backend
@@ -24,6 +26,41 @@ LIB_JOB = ".solouvm/gen/bin/lib_job.sh"
 FAKE_LIB = ".solouvm/gen/bin/fake_lib.sh"
 VCS_LIB = ".solouvm/gen/bin/vcs_lib.sh"
 LIB_SUMMARY = ".solouvm/gen/libraries.json"
+
+
+def build_output(backend: Backend) -> tuple[str, str]:
+    if backend.family == "questa":
+        return "directory", "qrun.out"
+    if backend.family == "fake":
+        return "none", ""
+    if backend.family == "xrun":
+        return "file", backend.simv
+    return "executable", backend.simv
+
+
+def reuse_receipt_dir(plan: Plan, mode: str) -> str:
+    return f".solouvm/runs/{plan.run_id}/build-reuse-{plan.build_reuse[mode]}"
+
+
+def build_reuse_warnings(
+    plan: Plan, transport: Transport, modes: Sequence[str] | None = None
+) -> list[str]:
+    receipt_dirs = {
+        f"build-reuse-{plan.build_reuse[mode]}"
+        for mode in (modes if modes is not None else plan.build_reuse)
+        if mode in plan.build_reuse
+    }
+    if not receipt_dirs:
+        return []
+    receipts = transport.read_many(
+        f".solouvm/runs/{plan.run_id}/build-reuse-*/*",
+        **({"timeout": 30} if type(transport) is SshTransport else {}),
+    )
+    return [
+        warning.strip()
+        for path, warning in sorted(receipts.items())
+        if posixpath.basename(posixpath.dirname(path)) in receipt_dirs and warning.strip()
+    ]
 
 
 def vcs_uvm_args(config: Config, mode: str) -> list[str]:
@@ -119,7 +156,7 @@ def library_artifacts(
 
 def recorded_library_artifacts(plan: Plan, backend: Backend) -> list[str]:
     if not plan.lib_builds:
-        return []
+        return [LIB_JOB] if plan.build_reuse else []
     backend = recorded_library_backend(plan, backend)
     paths = [LIB_JOB, LIB_SUMMARY]
     if backend.family == "fake":
@@ -147,10 +184,17 @@ def library_readiness(
     b_root: str,
     library_paths: dict[str, str],
     main: str | None = None,
+    reuse: bool = False,
 ) -> tuple[list[str], bool]:
     """Check the same B-side predicate used by Make and the library worker."""
     command = (
-        LIB_READY_SH
+        r"""
+reuse=$1
+output_kind=$2
+build_output=$3
+shift 3
+"""
+        + LIB_READY_SH
         + r"""
 main=$1
 shift
@@ -166,6 +210,8 @@ if [ -n "$main" ] && main_ready "$main" "$@"; then printf '\n'; fi
             "-c",
             command,
             "solouvm",
+            str(int(reuse)),
+            *build_output(backend),
             b_root,
             str(len(backend.lib_outputs)),
             *backend.lib_outputs,
@@ -174,6 +220,7 @@ if [ -n "$main" ] && main_ready "$main" "$@"; then printf '\n'; fi
         ],
         cwd=".",
         check=False,
+        **({"timeout": 30} if reuse and type(transport) is SshTransport else {}),
     )
     if rc:
         return list(library_paths), False

@@ -108,6 +108,54 @@ def test_buildkey_format_and_determinism(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("builtin", ["vcs", "questa"])
+def test_reuse_keys_are_stable_with_incomplete_fingerprints(tmp_path: Path, builtin: str) -> None:
+    cfg = _make_config(tmp_path, builds={"default": BuildConfig(reuse=True)})
+    files = _make_files(tmp_path)
+    source = tmp_path / "rtl/dut.sv"
+    source.write_text("`include HEADER\nmodule dut; endmodule\n", encoding="utf-8")
+
+    def key(run_id: str) -> BuildKeyResult:
+        return compute_build_keys(
+            config=cfg,
+            files=files,
+            backend=get_backend(builtin),
+            modes=["default"],
+            run_id=run_id,
+            sim_version=f"unverified:{run_id}",
+        )
+
+    first, second = key("first"), key("second")
+    assert first.keys == second.keys
+    assert first.unverified == second.unverified
+    assert not second.non_reusable
+    assert any("nonliteral include" in reason for reason in second.unverified["default"]["main"])
+    assert any("simulator version" in reason for reason in second.unverified["default"]["main"])
+    source.write_text("`include HEADER\nmodule dut; wire changed; endmodule\n", encoding="utf-8")
+    assert key("changed").keys != first.keys
+
+
+def test_reuse_defaults_to_legacy_fingerprint_salt(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    cfg.builds["default"].compile_opts = ["$B_DPI/helper.c"]
+    files = _make_files(tmp_path)
+    assert cfg.builds["default"].reuse is False
+    runs = [
+        compute_build_keys(
+            config=cfg,
+            files=files,
+            backend=get_backend("vcs"),
+            modes=["default"],
+            run_id=run_id,
+            sim_version="VCS-TEST",
+        )
+        for run_id in ("first", "second")
+    ]
+    assert runs[0].keys != runs[1].keys
+    assert all(result.non_reusable["default"] for result in runs)
+    assert all(not result.unverified for result in runs)
+
+
 def test_buildkey_option_placeholders_are_independent_of_root_and_run(tmp_path: Path) -> None:
     backend = get_backend("vcs")
     keys = {"{root}": [], "{abs:root}": []}

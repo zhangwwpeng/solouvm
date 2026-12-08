@@ -161,6 +161,7 @@ def results_to_payload(
     judged_at: datetime,
     waivers_summary: dict[str, object] | None = None,
     hints: Sequence[str] = (),
+    build_reuse_warnings: Sequence[str] = (),
 ) -> dict[str, object]:
     """Assemble the canonical ``results.json`` payload with deterministic key order."""
     stamp = judged_at.astimezone() if judged_at.tzinfo is None else judged_at
@@ -179,6 +180,14 @@ def results_to_payload(
         **({"simulator": simulator} if simulator is not None else {}),
         "judged_at": stamp.isoformat(timespec="seconds"),
         "partial": bool(partial),
+        **(
+            {
+                "build_reused_unverified": True,
+                "build_reuse_warnings": list(build_reuse_warnings),
+            }
+            if build_reuse_warnings
+            else {}
+        ),
         "summary": summary,
         "jobs": [result_to_dict(res) for res in results],
         "signatures": _group_signatures(results),
@@ -254,6 +263,17 @@ def validate_results_payload(payload: object, *, path: Path | None = None) -> di
             code="CFG_INVALID",
             file=path,
             hint="re-run 'solouvm judge' to regenerate results.json",
+        )
+    if type(payload.get("build_reused_unverified", False)) is not bool:
+        raise _invalid_results(
+            "invalid results payload: 'build_reused_unverified' must be a bool", path
+        )
+    reuse_warnings = payload.get("build_reuse_warnings", [])
+    if not isinstance(reuse_warnings, list) or not all(
+        isinstance(warning, str) for warning in reuse_warnings
+    ):
+        raise _invalid_results(
+            "invalid results payload: 'build_reuse_warnings' must be a list of strings", path
         )
 
     summary = payload.get("summary")

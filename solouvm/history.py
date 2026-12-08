@@ -428,7 +428,9 @@ def write_env(run_path: Path, env_data: dict[str, object]) -> None:
     _atomic_write_text(run_path / "env.json", payload)
 
 
-def detect_sim_version(backend: Backend, provider: Provider, root: Path) -> str | None:
+def detect_sim_version(
+    backend: Backend, provider: Provider, root: Path, *, timeout: float | None = None
+) -> str | None:
     """Execute ``backend.version`` on B and return its first non-empty line, or ``None``."""
     raw_cmd = backend.version
     if not raw_cmd or not raw_cmd.strip():
@@ -454,7 +456,12 @@ def detect_sim_version(backend: Backend, provider: Provider, root: Path) -> str 
     is_local = getattr(provider.transport, "kind", "local") == "local"
     cwd = str(root) if is_local else "."
     try:
-        rc, out = exec_output(argv, cwd=cwd, check=False)
+        if timeout is None:
+            rc, out = exec_output(argv, cwd=cwd, check=False)
+        else:
+            from solouvm.pipeline import _probe_stdout
+
+            rc, out = _probe_stdout(provider.transport, argv, cwd=cwd, timeout=timeout)
     except (ConfigError, InfraError, OSError, ValueError):
         return None
     if rc != 0 or not isinstance(out, str):
@@ -1169,7 +1176,19 @@ def prune_history(
             if build_active(bdir):
                 removed_builds.remove(bdir.relative_to(build_root).as_posix())
             elif bdir.exists():
-                shutil.rmtree(bdir)
+                guard = bdir.with_name(f"{bdir.name}.guard.lock")
+                try:
+                    guard.mkdir()
+                except FileExistsError:
+                    removed_builds.remove(bdir.relative_to(build_root).as_posix())
+                    continue
+                try:
+                    if _library_in_use(bdir) or bdir.with_name(f"{bdir.name}.lock").exists():
+                        removed_builds.remove(bdir.relative_to(build_root).as_posix())
+                    elif bdir.exists():
+                        shutil.rmtree(bdir)
+                finally:
+                    guard.rmdir()
 
         if library_dirs_to_remove:
             referenced_libraries.update(_published_library_refs(root, build_root, set()))

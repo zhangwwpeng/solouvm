@@ -42,8 +42,11 @@ def render_junit(
 
     gate = payload.get("gate") if include_gate else None
     simulator_recorded = "simulator" in payload or payload.get("legacy")
-    if simulator_recorded or isinstance(gate, dict):
+    reused_unverified = payload.get("build_reused_unverified")
+    if simulator_recorded or isinstance(gate, dict) or reused_unverified:
         properties = ET.SubElement(suite, "properties")
+    if reused_unverified:
+        ET.SubElement(properties, "property", name="build_reused_unverified", value="true")
     if simulator_recorded:
         name = str(payload.get("simulator") or "-")
         ET.SubElement(

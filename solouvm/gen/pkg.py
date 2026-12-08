@@ -139,12 +139,21 @@ def external_packages(files: FileList) -> list[tuple[str, str]]:
     return list(packages.items())
 
 
-def check_external_packages(files: FileList, provider: Provider) -> None:
+def check_external_packages(
+    files: FileList, provider: Provider, *, timeout: float | None = None
+) -> None:
+    from solouvm.providers.transport_ssh import SshTransport
+
     for name, path in external_packages(files):
         rc, _ = provider.transport.exec_output(
             ["sh", "-c", 'test -d "$1" && test -r "$1" && test -x "$1"', "solouvm", path],
             cwd="/",
             check=False,
+            **(
+                {"timeout": timeout}
+                if timeout is not None and type(provider.transport) is SshTransport
+                else {}
+            ),
         )
         if rc:
             raise ConfigError(f"pkg {name!r}: B path is unreadable: {path}")

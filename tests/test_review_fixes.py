@@ -139,6 +139,17 @@ def test_p0_3_clean_project_prune_uses_full_solouvm_relative_paths(tmp_path: Pat
         def read_many(self, pattern: str) -> dict[str, str]:
             return {}
 
+        def exec_output(
+            self,
+            argv: list[str],
+            *,
+            cwd: str = ".",
+            check: bool = True,
+            timeout: float | None = None,
+        ) -> tuple[int, str]:
+            self.rm_tree(argv[-1])
+            return 0, ""
+
         def rm_tree(self, path: str) -> None:
             removed_remote.append(path)
 

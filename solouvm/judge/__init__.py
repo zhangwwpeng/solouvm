@@ -82,6 +82,7 @@ class _RunMeta:
     hints: list[str]
     project: str
     stats_by_case: dict[str, dict[str, list[float | int]]]
+    build_reuse_warnings: list[str]
 
 
 class _ResultList(list[Result]):
@@ -357,6 +358,10 @@ def _resolve_build_statuses(
                 )
                 build_rel = directories[failing]
                 build_key_label = build_rel.removeprefix(".solouvm/build/")
+        elif mode in plan.build_reuse:
+            from solouvm.pipeline import _build_ready
+
+            ready = _build_ready(config, provider, build_rel, plan=plan, mode=mode)
         else:
             ready = provider.transport.exists(ok_path)
         if ready:
@@ -1198,6 +1203,8 @@ def judge_run(
         today=ref_date,
     )
     hints = compute_run_hints(config, cases_list, results)
+    from solouvm.gen.libraries import build_reuse_warnings
+
     results._run_meta = _RunMeta(
         run_id=plan.run_id,
         simulator=plan.simulator,
@@ -1205,6 +1212,7 @@ def judge_run(
         hints=hints,
         project=config.project,
         stats_by_case=stats_by_case,
+        build_reuse_warnings=build_reuse_warnings(plan, provider.transport),
     )
     return results
 
@@ -1248,6 +1256,7 @@ def build_results_payload(
         judged_at=judged_at,
         waivers_summary=effective_waivers,
         hints=hints,
+        build_reuse_warnings=cached.build_reuse_warnings if cached is not None else (),
     )
 
 
@@ -1308,6 +1317,7 @@ def write_results(
         judged_at=judged_at,
         waivers_summary=eff_waivers,
         hints=eff_hints,
+        build_reuse_warnings=cached.build_reuse_warnings if cached is not None else (),
     )
     write_reports(
         results_dir,

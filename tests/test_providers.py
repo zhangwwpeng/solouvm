@@ -647,6 +647,21 @@ def test_rsync_sync_two_step_push(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     ]
 
 
+@pytest.mark.parametrize("sync_class", [RsyncSync, GitSync])
+def test_sync_deadline_reports_provider_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sync_class: type
+) -> None:
+    def expire(argv, *, timeout, **kwargs):
+        assert 0 < timeout <= 2
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(subprocess, "run", expire)
+    transport = SshTransport(host="simbox", workdir="/work/proj")
+    with pytest.raises(InfraError, match="timed out") as error:
+        sync_class().push(transport, str(tmp_path), [], timeout=2)
+    assert error.value.code == "PROVIDER_FAILED"
+
+
 def test_rsync_sync_failure_and_empty_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

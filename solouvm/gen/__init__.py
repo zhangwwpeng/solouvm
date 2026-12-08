@@ -16,7 +16,7 @@ from solouvm.gen.makefile import (
     render_run_mk,
 )
 from solouvm.gen.pkg import PkgFileList, package_files
-from solouvm.gen.scripts import LAUNCH_SH, RUN_JOB_SH, render_launch, render_run_job
+from solouvm.gen.scripts import LAUNCH_SH, LIB_JOB_SH, RUN_JOB_SH, render_launch, render_run_job
 from solouvm.gen.shell import make_escape, relpath, sh_quote
 from solouvm.packages import package_sync_files
 from solouvm.report.json import atomic_write_text
@@ -63,6 +63,7 @@ def write_generated_project_files(
     version: str = "0.1.0",
     b_root: str | None = None,
     uvm_keys: dict[str, str] | None = None,
+    unverified: dict[str, dict[str, list[str]]] | None = None,
 ) -> list[str]:
     """Write all generated B-side files and return sorted root-relative push manifest paths."""
     root = Path(config.root)
@@ -111,6 +112,9 @@ def write_generated_project_files(
                 root / rel_path, content, mode=0o755 if rel_path in {LIB_JOB, FAKE_LIB} else None
             )
             manifest.append(rel_path)
+    elif plan.build_reuse:
+        _write_text(root / LIB_JOB, LIB_JOB_SH, mode=0o755)
+        manifest.append(LIB_JOB)
 
     run_mk_rel = f".solouvm/runs/{plan.run_id}/run.mk"
     run_mk_text = render_run_mk(
@@ -122,6 +126,7 @@ def write_generated_project_files(
         version=version,
         provider_setup=provider_setup,
         b_root=b_root,
+        unverified=unverified,
     )
     _write_text(root / run_mk_rel, run_mk_text)
     manifest.append(run_mk_rel)

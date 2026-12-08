@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -98,7 +99,9 @@ class RsyncSync:
             return f"{host}:{dest_dir}", ["-e", rsh_cmd]
         return dest_dir, []
 
-    def _run_rsync(self, cmd: list[str], *, input_text: str | None = None) -> None:
+    def _run_rsync(
+        self, cmd: list[str], *, input_text: str | None = None, timeout: float | None = None
+    ) -> None:
         log_command(cmd)
         try:
             proc = subprocess.run(
@@ -109,7 +112,10 @@ class RsyncSync:
                 encoding="utf-8",
                 errors="replace",
                 check=False,
+                timeout=timeout,
             )
+        except subprocess.TimeoutExpired as exc:
+            raise InfraError("rsync timed out during sync", code="PROVIDER_FAILED") from exc
         except OSError as exc:
             raise InfraError(f"rsync failed: {exc}", code="PROVIDER_FAILED") from exc
         if proc.returncode != 0:
@@ -119,7 +125,9 @@ class RsyncSync:
                 msg += f": {detail}"
             raise InfraError(msg, code="PROVIDER_FAILED")
 
-    def push(self, transport: Transport, tree: str, files: Iterable[str]) -> None:
+    def push(
+        self, transport: Transport, tree: str, files: Iterable[str], *, timeout: float | None = None
+    ) -> None:
         """Push source tree (step 1) and explicit generated files (step 2) via ``rsync``."""
         tree_path = Path(tree)
         manifest = _normalize_manifest(tree_path, files)
@@ -133,8 +141,12 @@ class RsyncSync:
         for pat in self.exclude:
             tree_cmd.append(f"--exclude={pat}")
         tree_cmd.extend([src, dest])
-        self._run_rsync(tree_cmd)
+        deadline = time.monotonic() + timeout if timeout is not None else None
+        self._run_rsync(tree_cmd, timeout=timeout)
 
         if manifest:
+            remaining = deadline - time.monotonic() if deadline is not None else None
+            if remaining is not None and remaining <= 0:
+                raise InfraError("rsync timed out during sync", code="PROVIDER_FAILED")
             files_cmd = ["rsync", "-a", "--checksum", *rsh_args, "--files-from=-", src, dest]
-            self._run_rsync(files_cmd, input_text="\n".join(manifest) + "\n")
+            self._run_rsync(files_cmd, input_text="\n".join(manifest) + "\n", timeout=remaining)

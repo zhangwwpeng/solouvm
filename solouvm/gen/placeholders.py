@@ -89,11 +89,13 @@ def require_absolute_root(b_root: str | None, *, where: str) -> str:
     return b_root
 
 
-def probe_absolute_root(config: Config, provider: Provider, *, where: str) -> str:
+def probe_absolute_root(
+    config: Config, provider: Provider, *, where: str, timeout: float | None = None
+) -> str:
     from solouvm.pipeline import _b_root
 
     try:
-        return require_absolute_root(_b_root(config, provider), where=where)
+        return require_absolute_root(_b_root(config, provider, timeout=timeout), where=where)
     except (InfraError, OSError) as exc:
         raise _missing_absolute_root(where) from exc
 

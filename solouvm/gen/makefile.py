@@ -12,7 +12,13 @@ from typing import TYPE_CHECKING
 from solouvm.backends import TEMPLATE_PLACEHOLDER_RE, with_absolute_fields
 from solouvm.backends.vcs import split_link_options, uses_builtin_uvm
 from solouvm.errors import ConfigError
-from solouvm.gen.libraries import LIB_JOB, library_dirs, vcs_uvm_args
+from solouvm.gen.libraries import (
+    LIB_JOB,
+    build_output,
+    library_dirs,
+    reuse_receipt_dir,
+    vcs_uvm_args,
+)
 from solouvm.gen.pkg import PkgFileList, external_packages, package_files, package_options
 from solouvm.gen.placeholders import (
     RUN_FIELDS,
@@ -186,13 +192,16 @@ def generation_absolute_root(
     modes: Iterable[str],
     provider: Provider,
 ) -> str | None:
-    if has_absolute_template(backend.version) or run_uses_absolute_paths(
-        config,
-        backend,
-        plan,
-        modes,
+    modes = tuple(modes)
+    reuse = any(config.builds[mode].reuse for mode in modes)
+    if (
+        reuse
+        or has_absolute_template(backend.version)
+        or run_uses_absolute_paths(config, backend, plan, modes)
     ):
-        return probe_absolute_root(config, provider, where="generation")
+        return probe_absolute_root(
+            config, provider, where="generation", timeout=30 if reuse else None
+        )
     return None
 
 
@@ -263,10 +272,12 @@ def _library_wrapper(
     b_root: str,
     directory: str,
     *args: str,
+    reuse: tuple[str, ...] = (),
 ) -> list[str]:
     values = [
         LIB_JOB,
         kind,
+        *reuse,
         b_root,
         str(len(backend.lib_outputs)),
         *backend.lib_outputs,
@@ -274,6 +285,19 @@ def _library_wrapper(
         *args,
     ]
     return ["bash", *(make_escape(value, field="library build") for value in values)]
+
+
+def _reuse_args(
+    plan: Plan, mode: str, backend: Backend, unit: str, reasons: list[str]
+) -> tuple[str, ...]:
+    if mode not in plan.build_reuse:
+        return ()
+    receipt = f"{reuse_receipt_dir(plan, mode)}/{unit}"
+    warning = ""
+    if reasons:
+        detail = " // ".join(" ".join(reason.splitlines()) for reason in reasons)
+        warning = f"build_reused_unverified=true for {mode}/{unit} ({detail})"
+    return "--reuse", *build_output(backend), receipt, warning
 
 
 def _render_library_rules(
@@ -287,6 +311,7 @@ def _render_library_rules(
     provider_setup: str,
     lsf_mode: bool,
     variables: dict[str, str],
+    unverified: dict[str, list[str]],
 ) -> list[str]:
     assert files.resolution is not None
     directories = library_dirs(plan, mode)
@@ -343,6 +368,9 @@ def _render_library_rules(
             str(int(timeout + 1)),
             *visible.values(),
             "--",
+            reuse=_reuse_args(
+                plan, mode, backend, f"lib-{name}", unverified.get(f"lib-{name}", [])
+            ),
         )
         runner = [
             "$(RUN_JOB)",
@@ -442,6 +470,7 @@ def _render_build_recipe(
     external_paths: tuple[str, ...] = (),
     libraries: dict[str, str] | None = None,
     library_prereqs: tuple[str, ...] = (),
+    reuse: tuple[str, ...] = (),
 ) -> list[str]:
     build_cfg = config.builds[mode]
     ctx = build_placeholders(
@@ -514,6 +543,12 @@ def _render_build_recipe(
     if libraries:
         assert b_root is not None
         target += f" {' '.join(library_prereqs)} $(B_{mode})/.libs-ready force-lib-check"
+    if reuse:
+        output_kind, output = build_output(backend)
+        job_args.extend(["--build-output", output_kind, make_escape(output, field="build output")])
+        target += " force-build-check"
+    if libraries or reuse:
+        assert b_root is not None
         job_args = [
             *_library_wrapper(
                 "main",
@@ -521,8 +556,9 @@ def _render_build_recipe(
                 b_root,
                 rel_build_dir,
                 str(int(parse_duration(build_cfg.timeout) + 1)),
-                *libraries.values(),
+                *(libraries or {}).values(),
                 "--",
+                reuse=reuse,
             ),
             *job_args,
         ]
@@ -585,6 +621,7 @@ def _render_job_recipe(
     lsf_mode: bool = False,
     b_root: str | None = None,
     libraries: dict[str, str] | None = None,
+    reuse: tuple[str, ...] = (),
 ) -> list[str]:
     build_cfg = config.builds[job.build]
     try_dir = f"{job.dir}/try1"
@@ -728,7 +765,7 @@ def _render_job_recipe(
             ]
         )
 
-    if libraries:
+    if libraries or reuse:
         assert b_root is not None
         job_args = [
             *_library_wrapper(
@@ -737,8 +774,9 @@ def _render_job_recipe(
                 b_root,
                 rel_build_dir,
                 str(int(job.timeout_s + 1)),
-                *libraries.values(),
+                *(libraries or {}).values(),
                 "--",
+                reuse=reuse,
             ),
             *job_args,
         ]
@@ -781,6 +819,7 @@ def render_run_mk(
     version: str = "0.1.0",
     provider_setup: str | None = None,
     b_root: str | None = None,
+    unverified: dict[str, dict[str, list[str]]] | None = None,
 ) -> str:
     """Render the self-contained per-run ``run.mk`` deterministically (N-11)."""
     files = package_files(config, files)
@@ -806,7 +845,9 @@ def render_run_mk(
 
     plan_provider_cfg = config.providers.get(plan.provider)
     provider_cfg = plan_provider_cfg or config.providers.get(config.effective_provider)
-    if b_root is None and run_uses_absolute_paths(config, backend, plan, modes):
+    if b_root is None and (
+        plan.build_reuse or run_uses_absolute_paths(config, backend, plan, modes)
+    ):
         if (plan_provider_cfg and plan_provider_cfg.transport.kind == "local") or (
             plan_provider_cfg is None and plan.provider == "local"
         ):
@@ -846,6 +887,9 @@ def render_run_mk(
         lines.append("")
 
     phony_targets = ["build", *(f"build/{m}" for m in modes), "regress", "clean"]
+    if plan.build_reuse:
+        phony_targets.append("force-build-check")
+    mode_reasons = unverified or {}
     library_vars: dict[str, dict[str, str]] = {}
     if plan.lib_builds:
         phony_targets.append("force-lib-check")
@@ -899,6 +943,7 @@ def render_run_mk(
                     provider_setup=provider_setup,
                     lsf_mode=lsf_mode,
                     variables=library_vars[mode],
+                    unverified=mode_reasons.get(mode, {}),
                 )
             )
     for mode in modes:
@@ -936,6 +981,9 @@ def render_run_mk(
                 library_prereqs=tuple(
                     f"$({var})/.ok" for var in library_vars.get(mode, {}).values()
                 ),
+                reuse=_reuse_args(
+                    plan, mode, backend, "main", mode_reasons.get(mode, {}).get("main", [])
+                ),
             )
         )
         lines.append("")
@@ -955,14 +1003,23 @@ def render_run_mk(
                 lsf_mode=lsf_mode,
                 b_root=b_root,
                 libraries=library_dirs(plan, job.build) if plan.lib_builds else None,
+                reuse=_reuse_args(plan, job.build, backend, "main", []),
             )
         )
         lines.append("")
 
     if modes:
-        clean_targets = " ".join(f"$(B_{m}) $(B_{m}).lock" for m in modes)
+        clean_targets = " ".join(
+            f"$(B_{m}) $(B_{m}).lock" for m in modes if m not in plan.build_reuse
+        )
         lines.append("clean:")
-        lines.append(f"\trm -rf {clean_targets}")
+        if clean_targets:
+            lines.append(f"\trm -rf {clean_targets}")
+        for mode in plan.build_reuse:
+            assert b_root is not None
+            directory = build_dirs[mode]
+            args = _library_wrapper("clean", backend, b_root, directory, "1", "--")
+            lines.append(f"\t{' '.join(args)}")
     else:
         lines.append("clean:")
     lines.append("")

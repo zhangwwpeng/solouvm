@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from collections.abc import Iterable
 from pathlib import Path
 
 from solouvm.errors import InfraError
 from solouvm.gen.shell import check_no_newlines
 from solouvm.providers.base import Transport, log_command
+from solouvm.providers.transport_local import LocalTransport
+from solouvm.providers.transport_ssh import SshTransport
 
 __all__ = ["GitSync"]
 
 
-def _run_git(tree: str, args: list[str]) -> str:
+def _run_git(tree: str, args: list[str], *, timeout: float | None = None) -> str:
     cmd = ["git", "-C", tree, *args]
     log_command(cmd)
     try:
@@ -25,7 +28,10 @@ def _run_git(tree: str, args: list[str]) -> str:
             encoding="utf-8",
             errors="replace",
             check=False,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise InfraError(f"git {args[0]} timed out during sync", code="PROVIDER_FAILED") from exc
     except OSError as exc:
         raise InfraError(f"git failed: {exc}", code="PROVIDER_FAILED") from exc
     if proc.returncode != 0:
@@ -72,10 +78,34 @@ class GitSync:
             check_no_newlines(branch, field="sync.branch") if branch is not None else None
         )
 
-    def push(self, transport: Transport, tree: str, files: Iterable[str]) -> None:
+    def push(
+        self, transport: Transport, tree: str, files: Iterable[str], *, timeout: float | None = None
+    ) -> None:
         """Check clean tree, sync git commit on B, then transfer ``files`` via ``transport.put``."""
         tree_str = os.fspath(tree)
-        status_out = _run_git(tree_str, ["status", "--porcelain"])
+        deadline = time.monotonic() + timeout if timeout is not None else None
+
+        def remaining() -> float | None:
+            if deadline is None:
+                return None
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise InfraError("git sync timed out", code="PROVIDER_FAILED")
+            return left
+
+        def git(args: list[str]) -> str:
+            return _run_git(tree_str, args, timeout=remaining())
+
+        def remote(argv: list[str], *, check: bool = True) -> int:
+            wait = remaining()
+            if wait is not None and type(transport) is SshTransport:
+                return transport.exec(argv, cwd=".", check=check, timeout=wait)
+            if wait is not None and type(transport) is LocalTransport:
+                rc, _, _ = transport.exec_capture(argv, cwd=".", check=check, timeout=wait)
+                return rc
+            return transport.exec(argv, cwd=".", check=check)
+
+        status_out = git(["status", "--porcelain"])
         if status_out.strip():
             raise InfraError(
                 "working tree has uncommitted changes; commit or use rsync sync",
@@ -83,12 +113,11 @@ class GitSync:
                 hint="set sync.kind = 'rsync' in solouvm.local.py",
             )
 
-        commit = _run_git(tree_str, ["rev-parse", "HEAD"]).strip()
+        commit = git(["rev-parse", "HEAD"]).strip()
 
         if self.branch:
-            branch_commit = _run_git(
-                tree_str,
-                ["rev-parse", "--verify", f"refs/heads/{self.branch}^{{commit}}"],
+            branch_commit = git(
+                ["rev-parse", "--verify", f"refs/heads/{self.branch}^{{commit}}"]
             ).strip()
             if branch_commit != commit:
                 raise InfraError(
@@ -99,31 +128,35 @@ class GitSync:
                         f"checkout {self.branch!r}, unset sync.branch, or use sync.kind = 'rsync'"
                     ),
                 )
-            _run_git(tree_str, ["push", self.remote, self.branch])
-            transport.exec(["git", "fetch", self.remote, self.branch], cwd=".")
-            transport.exec(["git", "checkout", "-B", self.branch, commit], cwd=".")
+            git(["push", self.remote, self.branch])
+            remote(["git", "fetch", self.remote, self.branch])
+            remote(["git", "checkout", "-B", self.branch, commit])
         else:
-            remote_probe = subprocess.run(
-                ["git", "-C", tree_str, "remote", "get-url", self.remote],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if remote_probe.returncode == 0:
-                branch_probe = subprocess.run(
-                    ["git", "-C", tree_str, "symbolic-ref", "--short", "-q", "HEAD"],
+            try:
+                remote_probe = subprocess.run(
+                    ["git", "-C", tree_str, "remote", "get-url", self.remote],
                     capture_output=True,
                     text=True,
                     check=False,
+                    timeout=remaining(),
                 )
-                if branch_probe.returncode == 0 and branch_probe.stdout.strip():
-                    _run_git(tree_str, ["push", self.remote, branch_probe.stdout.strip()])
-            transport.exec(["git", "fetch", self.remote], cwd=".")
-            transport.exec(["git", "checkout", commit], cwd=".")
+                if remote_probe.returncode == 0:
+                    branch_probe = subprocess.run(
+                        ["git", "-C", tree_str, "symbolic-ref", "--short", "-q", "HEAD"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=remaining(),
+                    )
+                    if branch_probe.returncode == 0 and branch_probe.stdout.strip():
+                        git(["push", self.remote, branch_probe.stdout.strip()])
+            except subprocess.TimeoutExpired as exc:
+                raise InfraError("git probe timed out during sync", code="PROVIDER_FAILED") from exc
+            remote(["git", "fetch", self.remote])
+            remote(["git", "checkout", commit])
 
-        verify_rc = transport.exec(
+        verify_rc = remote(
             ["sh", "-c", 'test "$(git rev-parse HEAD)" = "$1"', "_", commit],
-            cwd=".",
             check=False,
         )
         if verify_rc != 0:
@@ -147,4 +180,10 @@ class GitSync:
                     f"cannot read generated file {local_file}: {exc}",
                     code="PROVIDER_FAILED",
                 ) from exc
-            transport.put(rel, data)
+            wait = remaining()
+            if wait is not None and type(transport) is SshTransport:
+                transport.put(rel, data, timeout=wait, atomic=True)
+            elif wait is not None and type(transport) is LocalTransport:
+                transport.put(rel, data, atomic=True)
+            else:
+                transport.put(rel, data)

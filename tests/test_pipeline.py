@@ -29,6 +29,7 @@ from solouvm.config import load_config
 from solouvm.errors import BuildError, ConfigError, InfraError
 from solouvm.history import resolve_run_id, run_dir
 from solouvm.init import init_project
+from solouvm.paths import build_path
 from solouvm.pipeline import (
     _launch_pid_alive,
     build,
@@ -120,7 +121,10 @@ def test_gen_creates_full_artifact_tree_and_preserves_existing_root_makefile(
     assert "include .solouvm/Makefile" in (root2 / "Makefile").read_text(encoding="utf-8")
 
 
-def test_build_reuses_ok_and_rebuild_forces_new_dir_and_fail_reports_line(tmp_path: Path) -> None:
+@pytest.mark.parametrize("reuse", [False, True])
+def test_build_reuses_ok_and_rebuild_forces_new_dir_and_fail_reports_line(
+    tmp_path: Path, reuse: bool
+) -> None:
     root = _setup_project(tmp_path / "proj")
     marker = root / "compile_runs.log"
     comp_script = root / "custom_build.sh"
@@ -140,6 +144,7 @@ def test_build_reuses_ok_and_rebuild_forces_new_dir_and_fail_reports_line(tmp_pa
         CFG = {{
             "simulators": [{{"name": "fake", "builtin": "fake", "overrides": {{"build": "bash {comp_script}"}}}}],
             "top": "tb_top",
+            "builds": {{"default": {{"reuse": {reuse!r}}}}},
         }}
         """,  # noqa: E501  # fixture config literal
     )
@@ -179,6 +184,61 @@ def test_build_reuses_ok_and_rebuild_forces_new_dir_and_fail_reports_line(tmp_pa
     assert exc.value.code == "BUILD_FAILED"
     assert exc.value.line == 2
     assert "FAKE-ERROR" in exc.value.message
+
+
+@pytest.mark.parametrize(
+    ("builtin", "create_output", "output"),
+    [
+        ("vcs", "printf 'compiled\\n' > simv; chmod +x simv", "simv"),
+        ("questa", "mkdir qrun.out; printf 'compiled\\n' > qrun.out/work", "qrun.out/work"),
+    ],
+)
+def test_reuse_requires_artifact_and_rebuild_always_uses_a_fresh_directory(
+    tmp_path: Path, builtin: str, create_output: str, output: str
+) -> None:
+    root = _setup_project(tmp_path / "proj")
+    compiler = _write(root / "compile.sh", f"test ! -f disable-output && {create_output}\n")
+    _write(
+        root / "solouvm.conf.py",
+        f"""\
+        CFG = {{
+            "simulators": [{{
+                "name": "{builtin}", "builtin": "{builtin}",
+                "overrides": {{"build": "bash {compiler}", "version": "echo mock-version"}},
+            }}],
+            "top": "tb_top",
+            "builds": {{"default": {{"reuse": True}}}},
+        }}
+        """,
+    )
+    cfg, files, first, provider = _make_plan(root, "first")
+    build(config=cfg, plan=first, provider=provider, files=files)
+    directory = root / build_path("default", builtin, first.builds["default"])
+    original_facts = (directory / "job.facts").read_text()
+
+    _, _, hit, _ = _make_plan(root, "hit")
+    build(config=cfg, plan=hit, provider=provider, files=files)
+    assert hit.builds == first.builds
+    assert (directory / "job.facts").read_text() == original_facts
+
+    (directory / output).unlink()
+    _, _, repair, _ = _make_plan(root, "repair")
+    build(config=cfg, plan=repair, provider=provider, files=files)
+    assert repair.builds == first.builds
+    assert (directory / output).is_file()
+    assert "run_id=repair" in (directory / "job.facts").read_text()
+
+    build(config=cfg, plan=repair, provider=provider, files=files, rebuild=True)
+    forced = dict(repair.builds)
+    build(config=cfg, plan=repair, provider=provider, files=files, rebuild=True)
+    assert forced != first.builds
+    assert repair.builds != forced
+
+    compiler.write_text("true\n", encoding="utf-8")
+    with pytest.raises(BuildError, match="missing or invalid build output"):
+        build(config=cfg, plan=repair, provider=provider, files=files, rebuild=True)
+    failed_dir = root / build_path("default", builtin, repair.builds["default"])
+    assert not (failed_dir / ".ok").exists()
 
 
 @pytest.mark.parametrize("json_mode", [False, True])

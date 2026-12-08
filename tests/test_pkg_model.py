@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from solouvm import __version__
+from solouvm import __version__, ui
 from solouvm.buildkey import compute_build_keys
 from solouvm.check.slang import generate_check_dotf
 from solouvm.cli import main
@@ -850,6 +850,102 @@ def _library_project(root: Path, *, dependent: bool = False) -> None:
 
 def _library_dir(root: Path, plan: dict, library: str) -> Path:
     return root / lib_build_path(library, "default", "fake", plan["lib_builds"]["default"][library])
+
+
+@pytest.mark.parametrize("with_libraries", [False, True])
+def test_unverified_reuse_warns_and_is_recorded_in_results_and_reports(
+    tmp_path, capsys, monkeypatch, with_libraries
+) -> None:
+    if with_libraries:
+        _library_project(tmp_path)
+        _write(tmp_path / "alpha/src.sv", "`include HEADER_MACRO\n")
+    else:
+        _project(tmp_path, "")
+        _pkg(tmp_path, ".", files='{"top": ["src.sv"]}')
+        _write(tmp_path / "src.sv", "`include HEADER_MACRO\n")
+    conf = tmp_path / "solouvm.conf.py"
+    conf.write_text(conf.read_text() + 'CFG["builds"] = {"default": {"reuse": True}}\n')
+    warnings = []
+    monkeypatch.setattr(ui, "warning", lambda message, **kwargs: warnings.append(message))
+
+    cold = _run(tmp_path, capsys, "run", "--case", "smoke", "--seeds", "1")
+    assert "build_reused_unverified" not in cold
+    assert not any("build_reused_unverified" in warning for warning in warnings)
+
+    hit = _run(tmp_path, capsys, "run", "--case", "smoke", "--seeds", "1")
+    assert hit["summary"]["passed"] == 1
+    assert hit["build_reused_unverified"] is True
+    assert any("nonliteral include" in warning for warning in warnings)
+    folder = tmp_path / ".solouvm/runs" / hit["run_id"]
+    assert json.loads((folder / "results.json").read_text())["build_reused_unverified"] is True
+    assert "WARNING: build_reused_unverified=true" in (folder / "results.txt").read_text()
+    assert 'name="build_reused_unverified" value="true"' in (folder / "junit.xml").read_text()
+    judged = _run(tmp_path, capsys, "judge", "--run", hit["run_id"])
+    assert judged["build_reused_unverified"] is True
+
+    if with_libraries:
+        _write(tmp_path / "testbench/src.sv", "// rebuild main while reusing alpha\n")
+        partial_hit = _run(tmp_path, capsys, "build")
+        assert partial_hit["build_reused_unverified"] is True
+
+
+def test_reuse_library_keys_track_unlisted_contents_and_commit(tmp_path, capsys) -> None:
+    _library_project(tmp_path)
+    conf = tmp_path / "solouvm.conf.py"
+    conf.write_text(conf.read_text() + 'CFG["builds"] = {"default": {"reuse": True}}\n')
+    package = tmp_path / "alpha"
+    subprocess.run(["git", "init", "-q", str(package)], check=True)
+    commit = [
+        "git",
+        "-C",
+        str(package),
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "--allow-empty",
+        "-qm",
+    ]
+    subprocess.run([*commit, "first"], check=True)
+    asset = package / "data/not_in_filelist.dat"
+    _write(asset, "first\n")
+
+    first = _run(tmp_path, capsys, "gen")
+    same = _run(tmp_path, capsys, "gen")
+    assert first["lib_builds"] == same["lib_builds"]
+    assert first["builds"] == same["builds"]
+
+    _write(asset, "second\n")
+    changed = _run(tmp_path, capsys, "gen")
+    assert _library_dir(tmp_path, changed, "alpha") != _library_dir(tmp_path, first, "alpha")
+    assert _library_dir(tmp_path, changed, "beta") == _library_dir(tmp_path, first, "beta")
+    assert changed["builds"] != first["builds"]
+
+    subprocess.run([*commit, "second"], check=True)
+    next_commit = _run(tmp_path, capsys, "gen")
+    assert _library_dir(tmp_path, next_commit, "alpha") != _library_dir(tmp_path, changed, "alpha")
+    assert next_commit["builds"] != changed["builds"]
+
+
+def test_reuse_library_key_tracks_b_only_package_changes(tmp_path, capsys) -> None:
+    root = tmp_path / "project"
+    mirror = tmp_path / "mirror"
+    mount = tmp_path / "mount"
+    _project(
+        root,
+        f'"pkgs": {{"ip": {{"path": {str(mirror)!r}, "b_path": {str(mount)!r}}}}}, '
+        '"use": [use("ip", lib=True)], "builds": {"default": {"reuse": True}}',
+    )
+    _pkg(tmp_path, "mirror")
+    _write(mount / "src.sv")
+    first = _run(root, capsys, "gen")
+    same = _run(root, capsys, "gen")
+    assert first["lib_builds"] == same["lib_builds"]
+    _write(mount / "b_only.svh", "`define B_ONLY 1\n")
+    changed = _run(root, capsys, "gen")
+    assert first["lib_builds"] != changed["lib_builds"]
+    assert first["builds"] != changed["builds"]
 
 
 @pytest.mark.parametrize("model", ["legacy", "unified", "libraries"])
@@ -1786,8 +1882,11 @@ def test_library_history_pruning_and_plan_validation(tmp_path, capsys) -> None:
     assert not (tmp_path / ".solouvm").exists()
 
 
-def test_library_same_key_builds_share_publication(tmp_path) -> None:
+@pytest.mark.parametrize("reuse", [False, True])
+def test_library_same_key_builds_share_publication(tmp_path, reuse) -> None:
     _library_project(tmp_path)
+    conf = tmp_path / "solouvm.conf.py"
+    conf.write_text(conf.read_text() + f'CFG["builds"] = {{"default": {{"reuse": {reuse!r}}}}}\n')
     repo = Path(__file__).resolve().parents[1]
     command = [sys.executable, "-m", "solouvm", "-c", str(tmp_path), "--json", "build", "-j2"]
     env = {

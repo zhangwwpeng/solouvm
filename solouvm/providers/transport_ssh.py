@@ -514,6 +514,7 @@ class SshTransport:
         data: bytes,
         *,
         timeout: float | _UnsetType | None = _UNSET,
+        atomic: bool = False,
     ) -> None:
         """Write ``data`` to remote ``path`` via ``ssh`` stdin pipe."""
         eff_timeout = self._resolve_timeout(timeout)
@@ -523,6 +524,13 @@ class SshTransport:
             f"mkdir -p {sh_quote(remote_dir, field='dir')} "
             f"&& cat > {sh_quote(remote_path, field='path')}"
         )
+        if atomic:
+            target = sh_quote(remote_path, field="path")
+            remote_cmd = (
+                f"path={target}; mkdir -p {sh_quote(remote_dir, field='dir')} && "
+                'tmp=$(mktemp "$path.XXXXXX") || exit 1; '
+                'trap \'rm -f "$tmp"\' EXIT; cat > "$tmp" && mv -f "$tmp" "$path"'
+            )
         full_argv = [*self._ssh_base(), remote_cmd]
         proc = self._run(
             full_argv,

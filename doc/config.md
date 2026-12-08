@@ -146,8 +146,13 @@ CFG = {
 | `run_opts` | list[str] | `[]` | 用这套编译的 job 运行时追加的参数 |
 | `coverage` | bool | `False` | 打开后端定义的覆盖率编译、运行参数（V-01） |
 | `timeout` | str | `"2h"` | 编译超时 |
+| `reuse` | bool | `False` | 允许跨轮次复用指纹不完整的构建产物 |
 
 `default` 总是存在；case 不写 `build` 时使用它。
+
+用 `"builds": {"default": {"reuse": True}}` 为 `default` 模式显式启用复用。B 端检查成功标记和所需产物。命中时跳过编译，指纹变化或产物缺失时重新编译。包级库键还记录库包的 Git commit 和目录文件内容。
+
+指纹不完整时仍使用可计算部分生成跨轮次稳定的键。命中时会输出包含原因的警告，`results.json` 和报告会标记 `build_reused_unverified=true`。例如，宏展开的 include 或无法探测的工具版本可能导致部分改动无法触发重编。`--rebuild` 强制在新目录执行全量构建。
 
 ### 2.4 `regress`
 
@@ -309,7 +314,7 @@ VCS 库模式仅在 `ntb_opts` 选择 `uvm` 或 `uvm-*` 时预编译并映射仿
 
 例如 `compile_opts = ["-f", "{abs:root}/cfg/build.f"]` 使用 B 端项目根。`{abs:job_dir}` 指向本次尝试的绝对目录，例如 `…/try2`，普通 `{job_dir}` 仍为 `.`。本地 provider 和本地检查使用本机项目根，SSH 使用探测到的 B 根。无法确定 B 根、使用非路径名或超出字段作用域时会报 `CFG_INVALID`。B 根变化后须重新运行 `solouvm gen`。参数列表可用 `{{abs:root}}` 输出字面的 `{abs:root}`。包的 `OPTIONS` 和内联 `options` 仅展开 `{pkg_root}`。
 
-编译键记录原始 `compile_opts`。`OPTIONS` 和 `compile_opts` 直接引用的 `.c`、`.cc`、`.cpp`、`.cxx`、`.c++`、`.o`、`.a`、`.so` 文件按内容计入主构建键。路径按实际执行目录解析，支持项目和声明的包目录。无法在 A 端核验的链接输入会禁用主构建的跨轮次复用。C/C++ 源文件还会追踪相邻目录和 `-CFLAGS` 或 `-ccflags` 包含路径中解析到的递归头文件。其它清单外文件（例如额外 `-f` 的内容）可纳入受跟踪输入，或在修改后显式重编。
+编译键记录原始 `compile_opts`。`OPTIONS` 和 `compile_opts` 直接引用的 `.c`、`.cc`、`.cpp`、`.cxx`、`.c++`、`.o`、`.a`、`.so` 文件按内容计入主构建键。路径按实际执行目录解析，支持项目和声明的包目录。无法在 A 端核验的链接输入会让指纹标记为不完整，默认禁用主构建的跨轮次复用。C/C++ 源文件还会追踪相邻目录和 `-CFLAGS` 或 `-ccflags` 包含路径中解析到的递归头文件。其它清单外文件（例如额外 `-f` 的内容）可纳入受跟踪输入，或在修改后显式重编。
 
 #### 复用项目参数
 

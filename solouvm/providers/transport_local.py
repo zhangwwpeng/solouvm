@@ -9,6 +9,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
@@ -261,12 +262,22 @@ class LocalTransport:
                 raise InfraError(f"cannot read {matched}: {exc}", code="PROVIDER_FAILED") from exc
         return out
 
-    def put(self, path: str, data: bytes) -> None:
+    def put(self, path: str, data: bytes, *, atomic: bool = False) -> None:
         """Write ``data`` to ``path``, creating parent directories if missing."""
         target = self._resolve(path)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+            if atomic:
+                with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+                    temporary = Path(handle.name)
+                    try:
+                        handle.write(data)
+                        handle.close()
+                        temporary.replace(target)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+            else:
+                target.write_bytes(data)
         except OSError as exc:
             raise InfraError(f"cannot write {target}: {exc}", code="PROVIDER_FAILED") from exc
 

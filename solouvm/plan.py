@@ -503,6 +503,7 @@ def _plan_to_dict(plan: Plan) -> dict[str, object]:
         ),
         **({"packages": plan.packages} if plan.packages is not None and not plan.legacy else {}),
         **({"lib_builds": plan.lib_builds} if plan.lib_builds and not plan.legacy else {}),
+        **({"build_reuse": plan.build_reuse} if plan.build_reuse else {}),
         "selection": _ordered_selection(plan.selection),
         "builds": {k: plan.builds[k] for k in sorted(plan.builds)},
         "jobs": [_job_to_dict(job) for job in plan.jobs],
@@ -787,6 +788,12 @@ def read_plan(path: Path) -> Plan:
     for mode, key in builds.items():
         _validate_safe_segment(mode, "build mode", path)
         _validate_safe_segment(key, "build key", path)
+    build_reuse = data.get("build_reuse", {})
+    if not isinstance(build_reuse, dict) or any(
+        mode not in builds or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token)
+        for mode, token in build_reuse.items()
+    ):
+        raise ConfigError("invalid plan build_reuse", file=path)
     lib_builds = data.get("lib_builds", {})
     if not isinstance(lib_builds, dict) or (
         lib_builds and (simulator is None or set(lib_builds) != set(builds))
@@ -832,6 +839,7 @@ def read_plan(path: Path) -> Plan:
         sim_builtin=builtin,
         packages=packages,
         lib_builds=lib_builds,
+        build_reuse=build_reuse,
     )
 
 

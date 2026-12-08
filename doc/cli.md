@@ -112,7 +112,7 @@ solouvm [全局参数] <命令> [命令参数]
 | `--max-fail N` | 失败数达到 N 后停止派发（X-12） |
 | `--budget DUR` | 总回归时间预算（如 `"30m"`、`"2h"`），超时后中止派发并标记未完成 |
 | `--dry-run` | 只打印将要 push 的文件与在 B 上执行的命令（Z-03） |
-| `--rebuild` | 忽略已有的编译成功标记，强制重新编译 |
+| `--rebuild` | 强制在新目录全量构建，包括已启用的包级库 |
 
 ## 2. 准备与查看
 
@@ -286,6 +286,10 @@ gen → push → 在 B 上编译。默认编译所选 case 用到的全部 build
 | `--rebuild` | 忽略已有的成功标记，强制重新编译（产物写入新目录） |
 
 编译键相同且已编译成功时直接复用并提示 `[build/<mode>] cached (<key>)`（D-06）。交互终端默认在下方状态栏上方实时滚动输出 `build.log`（单模式原样输出，多模式带 `[build/<mode>]` 前缀）；非终端模式下加 `-v` 亦可实时流式输出，`--json` 输出 `build_cached`/`build_start`/`build_done` 事件。编译失败时打印编译日志中第一个错误的位置与上下文，退出码 2（D-03）。
+
+`builds.<mode>.reuse` 默认关闭。开启后，指纹不完整的构建命中也会复用，前台在 stderr 输出带原因的警告，后台写入该轮的 `launch.log`。`build --json` 在发生此类命中时返回 `build_reused_unverified=true`。回归的 `results.json` 和报告也会标记此字段，JSON 中的 `build_reuse_warnings` 保存原因。冷编译和完整指纹命中省略该字段。
+
+开启复用的运行对内置 Git 和 rsync 同步设 300 秒总时限。同步超时以 `PROVIDER_FAILED` 退出。模拟器版本探测失败时，指纹会记录该原因。
 
 启用包级库后，库和主构建共享 `-j` 并发额度。`build --dry-run --json` 给出各 mode 的 `lib_builds` 和推送文件，`--rebuild` 重建该 mode 的全部库及主构建。`use("uvm-1.2", lib="uvm12")` 指定库别名，计划、构建目标和失败诊断均使用 `uvm12`。`DEPENDS` 使用包名，指向非库包时只为该库编译提供传递头文件可见性。
 

@@ -75,6 +75,9 @@ def render_text(
     lines: list[str] = []
     partial_tag = " [PARTIAL]" if partial else ""
     lines.extend(ui.wrap_prefixed("Run: ", f"{run_id}{partial_tag}  (judged {judged_at})"))
+    if payload.get("build_reused_unverified"):
+        for warning in payload.get("build_reuse_warnings") or ["build_reused_unverified=true"]:
+            lines.extend(ui.wrap_prefixed("WARNING: ", str(warning)))
     if "simulator" in payload or payload.get("legacy"):
         lines.append(
             f"Simulator: {payload.get('simulator') or '-'}"

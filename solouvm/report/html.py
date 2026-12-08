@@ -281,6 +281,11 @@ def render_html(
         + (" (legacy)" if payload.get("legacy") else "")
         + (" &middot; <strong>PARTIAL</strong>" if partial else "")
         + "</div>",
+        *(
+            ["<p><strong>WARNING: build_reused_unverified=true</strong></p>"]
+            if payload.get("build_reused_unverified")
+            else []
+        ),
         '<div class="cards">',
         f'<div class="card"><div class="label">Total</div><div class="val">{total}</div></div>',
         f'<div class="card"><div class="label">Passed</div><div class="val">{passed}</div></div>',
