@@ -248,7 +248,7 @@ def test_reuse_repairs_artifact_and_rebuild_replaces_stable_output(
     assert not (failed_dir / ".ok").exists()
 
 
-@pytest.mark.parametrize("builtin", ["vcs", "questa"])
+@pytest.mark.parametrize("builtin", ["vcs", "questa", "verilator"])
 def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
     tmp_path: Path, builtin: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -273,11 +273,16 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
     )
     date.chmod(0o755)
     monkeypatch.setenv("PATH", f"{date.parent}:{os.environ['PATH']}")
-    output = "simv" if builtin == "vcs" else "qrun.out/work"
+    output = {"vcs": "simv", "questa": "qrun.out/work", "verilator": "Vsim"}[builtin]
+    if builtin == "verilator":
+        ccache = _write(tmp_path / "bin" / "ccache", "#!/bin/sh\nexit 1\n")
+        ccache.chmod(0o755)
+        monkeypatch.delenv("OBJCACHE", raising=False)
     compiler = _write(
         root / "compile.sh",
         f"""
         printf '%s\\n' "$*" >> argv
+        if [ "{builtin}" = verilator ]; then test "$OBJCACHE" = ccache || exit 1; fi
         if [ -f csrc/state ]; then echo warm >> argv; fi
         mkdir -p csrc "$(dirname {output})"
         touch csrc/state
@@ -286,16 +291,20 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
         chmod +x {output}
         """,
     )
+    build_command = f"bash {compiler}"
+    if builtin == "verilator":
+        build_command += " --Mdir {build_dir}"
+    compile_opts = ["--timescale", "1ns/1ps"] if builtin == "verilator" else []
     _write(
         root / "solouvm.conf.py",
         f"""
         CFG = {{
             "simulators": [{{
                 "name": "{builtin}", "builtin": "{builtin}",
-                "overrides": {{"build": "bash {compiler}", "version": "echo mock-version"}},
+                "overrides": {{"build": "{build_command}", "version": "echo mock-version"}},
             }}],
             "top": "tb_top",
-            "builds": {{"default": {{"incremental": True}}}},
+            "builds": {{"default": {{"incremental": True, "compile_opts": {compile_opts!r}}}}},
         }}
         """,
     )
@@ -317,8 +326,10 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
     assert f"input\t{digest}\t{second}\trtl/observed.v\n" in state.read_text()
     if builtin == "vcs":
         assert f"-Mdir={directory}/csrc -Mupdate" in cold
-    else:
+    elif builtin == "questa":
         assert "-noincr" not in cold
+    else:
+        assert cold == "--Mdir . --timescale 1ns/1ps --output-split 20000 --skip-identical\n"
 
     _, _, hit, _ = _make_plan(root, "native-hit")
     build(config=cfg, plan=hit, provider=provider, files=files)
@@ -366,7 +377,12 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
     _, _, forced, _ = _make_plan(root, "native-forced")
     build(config=cfg, plan=forced, provider=provider, files=reduced_files, rebuild=True)
     assert forced.builds == first.builds
-    assert argv.read_text().strip() == ("-noIncrComp" if builtin == "vcs" else "-noincr")
+    expected = {
+        "vcs": "-noIncrComp",
+        "questa": "-noincr",
+        "verilator": "--Mdir . --timescale 1ns/1ps --output-split 20000 --skip-identical",
+    }
+    assert argv.read_text().strip() == expected[builtin]
     assert "reason=forced rebuild" in facts(forced)
     assert "touched\t" not in facts(forced)
     assert source.stat().st_mtime == second + 2

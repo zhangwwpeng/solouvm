@@ -586,6 +586,8 @@ def _hash_option_inputs(
                 elif flag in LINK_VALUE_FLAGS or flag in {
                     "-ntb_define",
                     "-timescale",
+                    "--timescale",
+                    "--timescale-override",
                     "-cm",
                     "-ntb_opts",
                 }:

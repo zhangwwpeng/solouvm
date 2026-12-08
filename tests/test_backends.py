@@ -19,7 +19,8 @@ from solouvm.collect import collect_cases, collect_files, load_filelist
 from solouvm.config import load_config
 from solouvm.errors import ConfigError
 from solouvm.history import case_durations, job_flaky_in_history
-from solouvm.pipeline import run_regression
+from solouvm.paths import build_path
+from solouvm.pipeline import gen, run_regression
 from solouvm.plan import build_plan
 from solouvm.providers import get_provider
 
@@ -341,7 +342,10 @@ def test_verilator_minimal_compile_and_run(tmp_path: Path) -> None:
     assert results[0].status == "pass"
 
 
-def test_xezim_stub_compile_and_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("incremental", [False, True])
+def test_xezim_stub_compile_and_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incremental: bool
+) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     invocations_log = tmp_path / "xezim_calls.log"
@@ -352,19 +356,35 @@ import os, sys
 from pathlib import Path
 
 args = sys.argv[1:]
+if "-V" in args:
+    print("xezim version 0.11.7")
+    sys.exit(0)
 with open({str(invocations_log)!r}, "a", encoding="utf-8") as fh:
     fh.write(f"cwd={{os.getcwd()}} args={{' '.join(args)}}\\n")
 
-if "-f" in args:
-    f_path = Path(args[args.index("-f") + 1])
-    assert f_path.is_file(), f"missing -f file: {{f_path}}"
+flag = "-F" if "-F" in args else "-f"
+if flag in args:
+    f_path = Path(args[args.index(flag) + 1])
+    assert f_path.is_file(), f"missing filelist: {{f_path}}"
     entries = [line.strip() for line in f_path.read_text(encoding="utf-8").splitlines()
                if line.strip() and not line.startswith("+")]
     for entry in entries:
         assert (f_path.parent / entry).is_file(), f"missing target: {{f_path.parent / entry}}"
 
 if "--compile" in args:
+    assert "--cache" not in args
+    assert not {incremental!r} or os.environ["XEZIM_NO_CACHE"] == "1"
     sys.exit(0)
+if "--cache-dir" in args:
+    assert flag == "-F"
+    cache = Path(args[args.index("--cache-dir") + 1])
+    artifact = cache / "design.xezbc"
+    with open({str(invocations_log)!r}, "a", encoding="utf-8") as fh:
+        fh.write(f"private={{cache}} hit={{artifact.exists()}}\\n")
+    artifact.write_text("complete")
+    if os.environ.get("XEZIM_STUB_FAIL"):
+        artifact.write_text("incomplete")
+        sys.exit(1)
 
 print("UVM_INFO tb_top.sv(10) @ 0ns: reporter [RNTST] Running test smoke_test...")
 print("UVM_INFO @ 50000ns: reporter [TEST_DONE] 'run' phase done")
@@ -389,7 +409,7 @@ print("UVM_FATAL :    0")
     )
     (proj / "solouvm.conf.py").write_text(
         'CFG = {"project": "xdemo", "simulators": [{"name": "xezim", "builtin": "xezim"}], "top": "tb_top", '  # noqa: E501  # fixture config literal
-        '"uvm_test": "smoke_test"}\n',
+        f'"uvm_test": "smoke_test", "builds": {{"default": {{"incremental": {incremental}}}}}}}\n',
         encoding="utf-8",
     )
     (proj / "case.py").write_text(
@@ -400,33 +420,76 @@ print("UVM_FATAL :    0")
         encoding="utf-8",
     )
 
-    cfg = load_config(proj)
-    files = collect_files(cfg.root, load_filelist(cfg.root))
-    plan = build_plan(
-        cases=collect_cases(cfg),
-        config=cfg,
-        selection={"seeds": "1"},
-        run_id="r-xezim",
-    )
-    results, payload, code = run_regression(
-        config=cfg,
-        plan=plan,
-        provider=get_provider(cfg),
-        files=files,
-        jobs=1,
-    )
-    assert code == 0, results
-    assert payload is not None
-    assert results[0].status == "pass"
+    def run(run_id: str, seeds: str = "1", *, status: str = "pass"):
+        cfg = load_config(proj)
+        files = collect_files(cfg.root, load_filelist(cfg.root))
+        plan = build_plan(
+            cases=collect_cases(cfg), config=cfg, selection={"seeds": seeds}, run_id=run_id,
+        )
+        results, payload, code = run_regression(
+            config=cfg, plan=plan, provider=get_provider(cfg), files=files, jobs=2,
+        )
+        assert payload is not None
+        assert code == (0 if status == "pass" else 1), results
+        assert all(result.status == status for result in results)
+        return plan
 
+    plan = run("r-xezim")
     run_mk = (proj / ".solouvm" / "runs" / "r-xezim" / "run.mk").read_text(encoding="utf-8")
     assert "xezim --compile -uvm -s tb_top -f filelist.f" in run_mk
+    assert "-svseed" not in run_mk
+    if incremental:
+        cache = proj / build_path("default", "xezim", plan.builds["default"]) / "xezim.cache"
+        artifact = cache / "data" / "design.xezbc"
+        assert (cache / ".ok").is_file()
+        assert artifact.stat().st_mode & 0o222 == 0
+        assert run("r-xezim-parallel", "1,2").builds == plan.builds
+        private_calls = re.findall(r"^private=(.+) hit=True$", invocations_log.read_text(), re.M)
+        assert len(set(private_calls)) == 2
+        assert all(Path(path) != cache for path in private_calls)
+
+        monkeypatch.setenv("XEZIM_STUB_FAIL", "1")
+        run("r-xezim-failed", status="fail")
+        monkeypatch.delenv("XEZIM_STUB_FAIL")
+        assert artifact.read_text() == "complete"
+
+        (cache / ".dirty").touch()
+        run("r-xezim-dirty")
+        assert not (cache / ".dirty").exists()
+        artifact.chmod(0o644)
+        artifact.write_text("truncated")
+        run("r-xezim-corrupt")
+        assert artifact.read_text() == "complete"
+        assert artifact.stat().st_mode & 0o222 == 0
+        assert invocations_log.read_text().count("hit=False") == 3
+
+        config_file = proj / "solouvm.conf.py"
+        original = config_file.read_text()
+        variants = {
+            "top": original.replace("tb_top", "other_top"),
+            "opts": original.replace('"incremental": True', '"incremental": True, '
+                                     '"compile_opts": ["--verbose"]'),
+            "coverage": original.replace('"incremental": True', '"incremental": True, '
+                                         '"coverage": True'),
+            "version": original,
+        }
+        keys = {plan.builds["default"]}
+        for variant, config_text in variants.items():
+            config_file.write_text(config_text)
+            cfg = load_config(proj)
+            changed = build_plan(cases=collect_cases(cfg), config=cfg, run_id=f"r-xezim-{variant}")
+            gen(
+                config=cfg, plan=changed, files=collect_files(cfg.root, load_filelist(cfg.root)),
+                sim_version=f"xezim version 0.11.{8 if variant == 'version' else 7}",
+            )
+            assert changed.builds["default"] not in keys
+            keys.add(changed.builds["default"])
+        return
+
     assert re.search(
         r"cd \.\./\.\./\.\./\.\./build/default/xezim/[^/]+ && xezim -uvm -s tb_top -f filelist\.f",
         run_mk,
     )
-    assert "-svseed" not in run_mk
-
     calls = invocations_log.read_text(encoding="utf-8").splitlines()
     assert any("--compile -uvm -s tb_top -f filelist.f" in line for line in calls)
     assert any(

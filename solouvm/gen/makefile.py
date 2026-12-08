@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from solouvm.backends import TEMPLATE_PLACEHOLDER_RE, with_absolute_fields
 from solouvm.backends.questa import QUESTA, QUESTA_LIBRARY_INI
 from solouvm.backends.vcs import split_link_options, uses_builtin_uvm
+from solouvm.backends.xezim import XEZIM
 from solouvm.errors import ConfigError
 from solouvm.gen.libraries import (
     LIB_JOB,
@@ -539,11 +540,12 @@ def _render_build_recipe(
         b_root=b_root,
         run_dir=rel_build_dir,
     )
+    options = []
     if libraries and backend.family == "vcs" and uses_builtin_uvm(backend.ntb_opts):
         for argument in vcs_uvm_args(config, mode):
-            cmd_tokens.extend(("--uvm-arg", argument))
+            options.extend(("--uvm-arg", argument))
     if build_cfg.coverage and backend.cov_build:
-        cmd_tokens.extend(
+        options.extend(
             _expand_tokens(
                 backend.cov_build,
                 ctx,
@@ -552,8 +554,8 @@ def _render_build_recipe(
                 run_dir=rel_build_dir,
             )
         )
-    cmd_tokens.extend(pkg_options)
-    cmd_tokens.extend(
+    options.extend(pkg_options)
+    options.extend(
         expand_options(
             build_cfg.compile_opts,
             ctx,
@@ -562,6 +564,23 @@ def _render_build_recipe(
             run_dir=rel_build_dir,
         )
     )
+    if contents and backend.family == "verilator":
+        if "--output-split" not in (*cmd_tokens, *options):
+            options.extend(("--output-split", "20000"))
+        options.append("--skip-identical")
+        tool = next(
+            (index for index, token in enumerate(cmd_tokens)
+             if posixpath.basename(token) == "verilator"),
+            len(cmd_tokens),
+        )
+        end = next(
+            (index for index in range(tool, len(cmd_tokens))
+             if isinstance(cmd_tokens[index], _ShellOperator)),
+            len(cmd_tokens),
+        )
+        cmd_tokens[end:end] = options
+    else:
+        cmd_tokens.extend(options)
     if not cmd_tokens:
         raise ConfigError(f"build command for mode {mode!r} is empty", code="CFG_INVALID")
     cmd_tokens = _wrap_shell_tokens(
@@ -693,6 +712,7 @@ def _render_job_recipe(
     reuse: tuple[str, ...] = (),
     contents: dict[str, str] | None = None,
     pkg_options: tuple[str, ...] = (),
+    files: FileList | None = None,
 ) -> list[str]:
     build_cfg = config.builds[job.build]
     try_dir = f"{job.dir}/try1"
@@ -705,8 +725,10 @@ def _render_job_recipe(
         backend=backend,
     )
 
+    xezim_cache = bool(contents) and backend.family == "xezim"
+    isolated_xezim = xezim_cache and backend.run == XEZIM.run
     cmd_tokens = _expand_tokens(
-        backend.run,
+        "xezim -uvm -s {top} -F {abs:filelist}" if isolated_xezim else backend.run,
         ctx,
         where=f"backend {backend.name!r} run",
         b_root=b_root,
@@ -720,18 +742,26 @@ def _render_job_recipe(
             cmd_tokens.extend(
                 ("-modelsimini", posixpath.join(b_root, rel_build_dir, QUESTA_LIBRARY_INI))
             )
-    if contents and backend.family == "xezim":
-        build_ctx = build_placeholders(
-            rel_build_dir=rel_build_dir, run_dir=rel_build_dir, config=config, backend=backend
-        )
-        cmd_tokens.extend(("--cache", "--cache-dir", "xezim.cache", *pkg_options))
+    if xezim_cache:
+        option_dir = absolute_run_dir if isolated_xezim else rel_build_dir
+        if isolated_xezim:
+            assert files is not None and b_root is not None
+            pkg_options = tuple(
+                package_options(
+                    files, build_dir=config.root / option_dir,
+                    b_build_dir=posixpath.join(b_root, option_dir),
+                )
+            )
+        cmd_tokens.extend(pkg_options)
         cmd_tokens.extend(
             expand_options(
                 build_cfg.compile_opts,
-                build_ctx,
+                build_placeholders(
+                    rel_build_dir=rel_build_dir, run_dir=option_dir, config=config, backend=backend
+                ),
                 where=f"builds.{job.build}.compile_opts",
                 b_root=b_root,
-                run_dir=rel_build_dir,
+                run_dir=option_dir,
             )
         )
     if "{seed}" not in backend.run and backend.seed:
@@ -800,7 +830,7 @@ def _render_job_recipe(
     cmd_tokens = _wrap_shell_tokens(
         cmd_tokens,
         field=f"job {job.job_id!r} cmd",
-        append_args=bool(wave_tokens or default_script_tokens),
+        append_args=bool(wave_tokens or default_script_tokens or xezim_cache),
     )
 
     def escape_attempt_token(token: str, *, field: str) -> str:
@@ -840,6 +870,10 @@ def _render_job_recipe(
     if isolated_questa:
         job_args.extend(
             ["--questa-session", make_escape(f"{rel_build_dir}/qrun.out", field="Questa session")]
+        )
+    if xezim_cache:
+        job_args.extend(
+            ["--xezim-cache", make_escape(f"{rel_build_dir}/xezim.cache", field="xezim cache")]
         )
     if provider_setup:
         job_args.extend(["--setup", make_escape(provider_setup, field="provider.setup")])
@@ -1117,6 +1151,7 @@ def render_run_mk(
                 reuse=_reuse_args(plan, job.build, backend, "main", []),
                 contents=plan.build_contents.get(job.build),
                 pkg_options=mode_pkg_options[job.build],
+                files=main_files,
             )
         )
         lines.append("")
