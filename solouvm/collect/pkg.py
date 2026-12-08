@@ -249,7 +249,9 @@ def _load_sources(config: Config) -> dict[str, PkgSource]:
                 or not any(key == "pkgs" or key.startswith("pkgs.") for key in config.sources)
             ):
                 raise _source_error(pkg, file, "LIB", "the implicit project package owns the top")
-            if not valid_lib_name(lib_name):
+            if not valid_lib_name(lib_name) or (
+                config.profile.backend.family == "questa" and lib_name.casefold() == "others"
+            ):
                 raise _source_error(
                     pkg,
                     file,

@@ -108,6 +108,25 @@ def test_buildkey_format_and_determinism(tmp_path: Path) -> None:
     )
 
 
+def test_questa_reuse_key_tracks_version_without_probe_start_time(tmp_path: Path) -> None:
+    config = _make_config(tmp_path, builds={"default": BuildConfig(reuse=True)})
+    files = _make_files(tmp_path)
+
+    def key(version: str, start: str) -> str:
+        return compute_build_key(
+            config=config,
+            files=files,
+            backend=get_backend("questa"),
+            mode="default",
+            run_id=start,
+            sim_version=f"QuestaSim-64 qrun {version} Utility\nStart time: {start}\nqrun -version",
+        )
+
+    original = key("2024.1", "12:00:00")
+    assert key("2024.1", "12:00:01") == original
+    assert key("2024.2", "12:00:01") != original
+
+
 @pytest.mark.parametrize("builtin", ["vcs", "questa"])
 def test_reuse_keys_are_stable_with_incomplete_fingerprints(tmp_path: Path, builtin: str) -> None:
     cfg = _make_config(tmp_path, builds={"default": BuildConfig(reuse=True)})

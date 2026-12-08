@@ -1558,7 +1558,7 @@ def test_library_inherits_plain_package_incdirs_without_build_edges(tmp_path, ca
     assert _library_dir(tmp_path, changed_leaf, "shared") == _library_dir(tmp_path, first, "shared")
 
 
-@pytest.mark.parametrize("backend", ["fake", "vcs"])
+@pytest.mark.parametrize("backend", ["fake", "vcs", "questa"])
 def test_library_alias_used_in_artifacts_dependencies_and_errors(
     tmp_path, capsys, monkeypatch, backend
 ) -> None:
@@ -1570,7 +1570,13 @@ def test_library_alias_used_in_artifacts_dependencies_and_errors(
     )
     config = tmp_path / "solouvm.conf.py"
     config.write_text(config.read_text().replace('"fake"', f'"{backend}"'))
-    _pkg(tmp_path, "uvm", metadata='INCDIRS = ["inc"]\n')
+    metadata = 'INCDIRS = ["inc"]\n'
+    if backend == "questa":
+        with config.open("a") as stream:
+            stream.write('CFG["builds"] = {"default": {"compile_opts": ["-vlog.ext=+.pkg"]}}\n')
+        metadata += 'OPTIONS = ["-ccflags", "-DQUESTA", "{pkg_root}/ffi.cc"]\n'
+        _write(tmp_path / "uvm/ffi.cc", 'extern "C" int value() { return 1; }\n')
+    _pkg(tmp_path, "uvm", metadata=metadata)
     _write(tmp_path / "uvm/inc/uvm_local.svh")
     _pkg(tmp_path, "vip", metadata='DEPENDS = ["uvm-1.2"]\n')
     _pkg(tmp_path, "tb", files='{"top": ["src.sv"]}')
@@ -1595,6 +1601,19 @@ def test_library_alias_used_in_artifacts_dependencies_and_errors(
         assert "uvm12 : " in (vip / "synopsys_sim.setup").read_text()
         main_dir = tmp_path / build_path("default", backend, generated["builds"]["default"])
         assert "uvm12 : " in (main_dir / "synopsys_sim.setup").read_text()
+    elif backend == "questa":
+        ini = "solouvm-modelsim.ini"
+        main_dir = tmp_path / build_path("default", backend, generated["builds"]["default"])
+        assert "uvm12 = ./compiled\n" in (aliased / ini).read_text()
+        assert f"uvm12 = {aliased}/.work/compiled\n" in (vip / ini).read_text()
+        assert f"vip = {vip}/.work/compiled\n" in (main_dir / ini).read_text()
+        assert "-makelib ./compiled:uvm12 -f ../filelist.f -ccflags -DQUESTA" in makefile
+        assert "uvm/ffi.cc -endlib" in makefile
+        assert "-reflib uvm12 -vlog.ext=+.pkg -makelib ./compiled:vip" in makefile
+        assert "-reflib uvm12 -reflib vip" in makefile
+        assert "-snapshot solouvm_opt" in makefile
+        assert f"-modelsimini {main_dir / ini}" in makefile
+        assert "--questa-session" in makefile
     else:
         assert (aliased / ".ok").is_file()
         status = _run(tmp_path, capsys, "status", "--run", plan.run_id)
@@ -1614,6 +1633,7 @@ def test_library_alias_used_in_artifacts_dependencies_and_errors(
         ("alpha", "", '{"top": ["src.sv"]}', "fake", "top"),
         ("alpha", "", "[]", "fake", "empty library"),
         ("alpha", "", '["src.sv"]', "verilator", "no library support"),
+        ("others", "", '["src.sv"]', "questa", "reserved"),
     ],
 )
 def test_library_config_rejects_invalid_units(

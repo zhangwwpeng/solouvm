@@ -160,7 +160,7 @@ CFG = {
 项目根包 `{"path": "."}` 的输入范围由文件清单、已知 include 目录及编译选项确定。普通复用和原生增量同时存在时，`--rebuild` 也将同一配置的另一类构建作废。温编和复用保留未经核验的警告，报告与 gate 读取运行结果中的同一事实。
 
 - VCS 保留 `vlogan -incr_vlogan` 的分析状态以及 `vcs -Mdir=<构建目录>/csrc -Mupdate` 的对象。编译进程只收到工具、许可和系统所需的环境变量。站点专用变量可在 provider 的 `setup` 中通过 `SOLOUVM_VCS_ENV` 以空白分隔列出。`--rebuild` 清除旧 `csrc` 并使用 `-noIncrComp`，分析阶段也关闭增量。
-- Questa qrun 使用稳定的 `qrun.out` 和默认增量。内置仿真命令在每次 job 尝试的目录中使用私有的 `qrun.out` 副本。`--rebuild` 使用 `-noincr`。`-mfcu` 下单个文件变化可能触发整个编译单元的分析。
+- Questa qrun 使用稳定的 `qrun.out` 和默认增量。内置仿真命令在每次 job 尝试的目录中使用私有的 `qrun.out` 副本。`--rebuild` 使用 `-noincr`。上游库签名变化时，下游库和主快照也使用 `-noincr` 冷编。`-mfcu` 下单个文件变化可能触发整个编译单元的分析。
 - xezim 通过 `--cache --cache-dir xezim.cache` 复用内容寻址的 elaboration 缓存。源码变化会产生新条目并重新 elaboration。`--rebuild` 清空该目录，下一次仿真可重新填充。
 - Verilator 的 `--Mdir` 指定输出位置，`--build-jobs` 调整并行度。Verilator 维持 `incremental = False`。
 
@@ -236,6 +236,8 @@ CFG = {
 库自身的 `DEFINES` 与分析用 `OPTIONS` 只用于本库。可用 `PUBLIC_DEFINES = ["UVM"]` 导出下游编译需要的宏。若同一单元内的包声明、项目 `defines` 或任一 `builds.<mode>.defines` 与导出宏同名且声明不同，配置会报 `CFG_INVALID`。独立编译进程各自处理源码中的宏定义。
 
 VCS 将库的 `OPTIONS` 中的 C/C++ 源、对象文件、归档和共享库，以及 `-CFLAGS`、`-ccflags`、`-LDFLAGS`、`-ldflags` 转给主构建的 `vcs` 链接阶段。`{pkg_root}` 路径按主构建目录重新计算。主构建的 `-f`、`-F`、`-v`、`-y`、宏和包含目录等分析选项传给 `vlogan`，`-cm`、`-timescale` 等共用选项传给两个阶段。各阶段保持其参数的顺序和操作数。
+
+Questa 为每个库单独运行 `qrun -compile -makelib`，库的 `OPTIONS` 传入 `-makelib` 块。`-vlog.ext=+.pkg` 等 qrun 文件类型选项通过 `builds.<模式>.compile_opts` 放在 `-makelib` 之前。`solouvm-modelsim.ini` 提供本库和可见依赖的映射，并继承厂商安装中的库映射。主构建通过 `-reflib` 引用已编译的库并生成优化快照。Questa 的 `others` 库名保留给映射文件。
 
 库划分适合 RTL/IP 等自包含包。仿真器把每次编译调用视为独立编译单元：UVM/VIP 等 tb 侧包若依赖“同一次编译调用里定义的类型或宏”，拆成库前必须给每个使用方补显式 `import`，或把这些文件一起放进同一库；否则主构建会报类型/宏不可见。未完成迁移时，保持这些包在主构建中。
 

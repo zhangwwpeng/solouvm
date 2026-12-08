@@ -910,6 +910,7 @@ if [ "$mode" = native-tool ]; then
         vcs:1) flags=(-noIncrComp) ;;
         vcs:*) flags=("-Mdir=$PWD/csrc" -Mupdate) ;;
         questa:1) flags=(-noincr) ;;
+        questa:*) if [ "${SOLOUVM_LIBRARY_COLD:-0}" -eq 1 ]; then flags=(-noincr); fi ;;
         xezim:1) flags=(--no-cache) ;;
         xezim:*) flags=(--cache --cache-dir "$PWD/xezim.cache") ;;
     esac
@@ -1399,7 +1400,8 @@ else
         shopt -s nullglob dotglob
         for entry in "$mode_directory"/*; do
             case "${entry##*/}" in
-                .b-root|.users|filelist*.f|filelist.f.README|synopsys_sim.setup) ;;
+                .b-root|.users|filelist*.f|filelist.f.README) ;;
+                synopsys_sim.setup|solouvm-modelsim.ini) ;;
                 *) rm -rf -- "$entry" ;;
             esac
         done
@@ -1418,6 +1420,10 @@ if [ -n "$revision" ]; then
     rm -f "$mode_directory/.content-key" "$native_state"
     printf '[native] %s%s\n' "$native_action" "${native_reason:+ ($native_reason)}"
     export SOLOUVM_NATIVE_REBUILD=$((rebuild_once * force_rebuild))
+fi
+export SOLOUVM_LIBRARY_COLD=0
+if [ "$mode" = library ] || [ -n "${dependencies[0]:-}" ]; then
+    export SOLOUVM_LIBRARY_COLD=$((1 - keep_native))
 fi
 "$@"
 if [ "$reuse" -eq 1 ]; then

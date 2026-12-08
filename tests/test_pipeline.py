@@ -508,6 +508,7 @@ def test_native_snapshot_detects_shadowing_and_failed_retry(tmp_path: Path) -> N
     assert compile_run("failure", expected=2) == directory
     assert not (directory / ".ok").exists() and not state.exists()
     failure.unlink()
+    os.utime(source, ns=(previous.st_atime_ns, previous.st_mtime_ns))
     assert compile_run("retry") == directory
     assert "reason=no successful native build" in state.read_text()
     assert "warm" not in (directory / "build.log").read_text()

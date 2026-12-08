@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from solouvm.backends import TEMPLATE_PLACEHOLDER_RE, with_absolute_fields
-from solouvm.backends.questa import QUESTA
+from solouvm.backends.questa import QUESTA, QUESTA_LIBRARY_INI
 from solouvm.backends.vcs import split_link_options, uses_builtin_uvm
 from solouvm.errors import ConfigError
 from solouvm.gen.libraries import (
@@ -384,17 +384,26 @@ def _render_library_rules(
             build_dir=config.root / work,
             b_build_dir=posixpath.join(b_root, work),
         )
-        options.extend(
-            expand_options(
-                build.compile_opts,
-                ctx,
-                where=f"builds.{mode}.compile_opts",
-                b_root=b_root,
-                run_dir=work,
-            )
+        compile_options = expand_options(
+            build.compile_opts,
+            ctx,
+            where=f"builds.{mode}.compile_opts",
+            b_root=b_root,
+            run_dir=work,
         )
-        command.extend(split_link_options(options)[0] if backend.family == "vcs" else options)
-        command = _wrap_shell_tokens(command, field=f"library {name} command")
+        if backend.family == "questa":
+            endlib = command.index("-endlib")
+            command[endlib:endlib] = options
+            makelib = command.index("-makelib")
+            command[makelib:makelib] = compile_options
+        else:
+            options.extend(compile_options)
+            command.extend(split_link_options(options)[0] if backend.family == "vcs" else options)
+        command = _wrap_shell_tokens(
+            command, field=f"library {name} command", append_args=backend.family == "questa"
+        )
+        if backend.family == "questa":
+            command = ["bash", relpath(LIB_JOB, work), "native-tool", "questa", *command]
         args = _library_wrapper(
             "library",
             backend,
@@ -556,9 +565,11 @@ def _render_build_recipe(
     if not cmd_tokens:
         raise ConfigError(f"build command for mode {mode!r} is empty", code="CFG_INVALID")
     cmd_tokens = _wrap_shell_tokens(
-        cmd_tokens, field=f"build[{mode!r}] cmd", append_args=bool(contents)
+        cmd_tokens,
+        field=f"build[{mode!r}] cmd",
+        append_args=bool(contents or (libraries and backend.family == "questa")),
     )
-    if contents:
+    if contents or (libraries and backend.family == "questa"):
         if libraries and backend.family == "vcs":
             cmd_tokens.insert(cmd_tokens.index("--ntb"), "--native-incremental")
         else:
@@ -704,6 +715,11 @@ def _render_job_recipe(
     isolated_questa = backend.family == "questa" and backend.run == QUESTA.run
     if isolated_questa:
         cmd_tokens[cmd_tokens.index("-outdir") + 1] = "qrun.out"
+        if libraries:
+            assert b_root is not None
+            cmd_tokens.extend(
+                ("-modelsimini", posixpath.join(b_root, rel_build_dir, QUESTA_LIBRARY_INI))
+            )
     if contents and backend.family == "xezim":
         build_ctx = build_placeholders(
             rel_build_dir=rel_build_dir, run_dir=rel_build_dir, config=config, backend=backend
