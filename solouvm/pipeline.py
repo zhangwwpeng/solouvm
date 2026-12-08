@@ -34,7 +34,7 @@ from solouvm.gen import (
     render_run_job,
     write_generated_project_files,
 )
-from solouvm.gen.filelist import FILELIST_ARTIFACTS, NATIVE_INPUTS
+from solouvm.gen.filelist import FILELIST_ARTIFACTS
 from solouvm.gen.libraries import (
     LIB_JOB,
     build_reuse_receipts,
@@ -70,7 +70,7 @@ from solouvm.paths import build_path, root_build_key
 from solouvm.plan import check_plan_packages, enforce_job_limit, read_plan, write_plan
 from solouvm.providers import get_provider
 from solouvm.providers.sync_git import GitSync
-from solouvm.providers.sync_rsync import RsyncSync
+from solouvm.providers.sync_rsync import RsyncChanges, RsyncSync
 from solouvm.providers.transport_local import LocalTransport
 from solouvm.providers.transport_ssh import SshTransport
 from solouvm.report.json import PASS_STATUSES, atomic_write_text, read_results_json
@@ -552,8 +552,6 @@ def _preview_gen(
     for mode, key in sorted(plan.builds.items()):
         directory = build_path(mode, plan.simulator or backend.name, key)
         manifest.extend(f"{directory}/{name}" for name in FILELIST_ARTIFACTS)
-        if mode in plan.build_contents and backend.family in {"vcs", "questa"}:
-            manifest.append(f"{directory}/{NATIVE_INPUTS}")
     manifest.extend(package_sync_files(root, config))
     if plan.lib_builds:
         assert isinstance(files, PkgFileList) and b_root is not None
@@ -571,6 +569,11 @@ def _preview_gen(
             manifest.append(".solouvm/gen/bin/vcs_wave.tcl")
     elif plan.build_reuse:
         manifest.append(LIB_JOB)
+    manifest.extend(
+        f".solouvm/runs/{plan.run_id}/native-inputs/{mode}/{unit}"
+        for mode, units in plan.build_contents.items()
+        for unit in units
+    )
     return sorted(set(manifest))
 
 
@@ -836,10 +839,11 @@ def gen(
             key_sim_version = f"unverified:{plan.run_id}"
 
         packages = package_snapshot(config)
+        staged_changes = RsyncChanges()
         if _stage_package_inputs and plan.build_reuse:
             package_inputs = package_sync_files(root, config)
             if package_inputs and type(eff_provider.sync) is RsyncSync:
-                eff_provider.sync.push(
+                staged_changes = eff_provider.sync.push(
                     eff_provider.transport, str(root), package_inputs, timeout=300, sources=False
                 )
             elif package_inputs and type(eff_provider.sync) is GitSync:
@@ -890,9 +894,18 @@ def gen(
                 else bk.uvm_keys
             ),
             unverified=bk.unverified,
+            sync_fingerprints=bk.sync_fingerprints,
+            untracked_hook=(
+                hooks.is_enabled() and hooks.find_hook(root, "pre", "build") is not None
+            ),
             rebuild=rebuild,
         )
 
+        if plan.build_contents and isinstance(eff_provider.sync, RsyncSync):
+            atomic_write_text(
+                rpath / "native-sync-fingerprints.json",
+                json.dumps(bk.sync_fingerprints, sort_keys=True) + "\n",
+            )
         write_plan(rpath / "plan.json", plan)
         write_testplan_snapshot(config, rpath)
         env_data = capture_env(
@@ -929,6 +942,7 @@ def gen(
             "manifest": manifest,
             "non_reusable": bk.non_reusable,
             **({"unverified": bk.unverified} if plan.build_reuse else {}),
+            **({"staged_changes": staged_changes} if _stage_package_inputs else {}),
         }
 
     with _lock_run_generation(rpath):
@@ -1098,8 +1112,15 @@ def _check_sync_inputs(config: Config, provider: Provider, files: FileList) -> N
 
 
 def _push_generated(
-    config: Config, provider: Provider, manifest: Sequence[str], files: FileList, *, reuse: bool
+    config: Config,
+    provider: Provider,
+    manifest: Sequence[str],
+    files: FileList,
+    *,
+    plan: Plan,
+    staged_changes: RsyncChanges | None = None,
 ) -> None:
+    reuse = bool(plan.build_reuse)
     check_external_packages(files, provider, timeout=30 if reuse else None)
     if isinstance(provider.sync, RsyncSync) and not isinstance(files, PkgFileList):
         _check_sync_inputs(config, provider, files)
@@ -1111,7 +1132,61 @@ def _push_generated(
                 source = root / source.resolve().relative_to(root.resolve())
             source_paths.append(source.relative_to(root).as_posix())
         manifest = [*manifest, *source_paths]
-    if reuse and type(provider.sync) in (GitSync, RsyncSync):
+    if plan.build_contents and isinstance(provider.sync, RsyncSync):
+        root = Path(config.root)
+        rpath = run_dir(root, plan.run_id)
+        fingerprints_path = rpath / "native-sync-fingerprints.json"
+        fingerprints = (
+            json.loads(fingerprints_path.read_text()) if fingerprints_path.is_file() else {}
+        )
+        endpoint = provider.sync._dest_and_rsh(provider.transport)
+        identity = hashlib.sha256(repr(endpoint).encode()).hexdigest()[:16]
+        cache = root / ".solouvm" / "cache" / f"rsync-fingerprints-{identity}.json"
+        try:
+            previous = json.loads(cache.read_text())
+        except (OSError, ValueError):
+            previous = {}
+        if not isinstance(previous, dict):
+            previous = {}
+        changed = [
+            path
+            for path, digest in fingerprints.items()
+            if path in previous and previous[path] != digest
+        ]
+        changes = provider.sync.push(
+            provider.transport,
+            str(root),
+            manifest,
+            timeout=300,
+            previous=staged_changes,
+            changed_fingerprints=changed,
+        )
+        atomic_write_text(cache, json.dumps(fingerprints, sort_keys=True) + "\n")
+        changed_paths = {
+            "transferred": sorted(changes.transferred),
+            "deleted": sorted(changes.deleted),
+        }
+        records = "".join(
+            f"{kind}\t{path}\n"
+            for kind, paths in changed_paths.items()
+            for path in paths
+            if "\n" not in path and "\r" not in path
+        )
+        provider.transport.put(
+            f".solouvm/runs/{plan.run_id}/native-sync-changes",
+            records.encode("utf-8", errors="surrogateescape"),
+            **(
+                {"atomic": True}
+                if type(provider.transport) in (LocalTransport, SshTransport)
+                else {}
+            ),
+        )
+        env_path = rpath / "env.json"
+        if env_path.is_file():
+            env = json.loads(env_path.read_text())
+            env["sync_changes"] = changed_paths
+            write_env(rpath, env)
+    elif reuse and type(provider.sync) in (GitSync, RsyncSync):
         provider.sync.push(provider.transport, str(config.root), manifest, timeout=300)
     else:
         provider.sync.push(provider.transport, str(config.root), manifest)
@@ -1133,7 +1208,7 @@ def _gen_manifest(root: Path, plan: Plan, config: Config | None = None) -> list[
         if (root / rel).is_file():
             manifest.append(rel)
     for mode, key in sorted(plan.builds.items()):
-        for group_file in (*FILELIST_ARTIFACTS, NATIVE_INPUTS):
+        for group_file in FILELIST_ARTIFACTS:
             rel = f"{build_path(mode, plan.simulator, key)}/{group_file}"
             if (root / rel).is_file():
                 manifest.append(rel)
@@ -1142,6 +1217,11 @@ def _gen_manifest(root: Path, plan: Plan, config: Config | None = None) -> list[
         manifest.extend(recorded_library_artifacts(plan, _backend_for(config)))
         if plan.lib_builds and plan.sim_builtin == "vcs":
             manifest.append(".solouvm/gen/bin/vcs_wave.tcl")
+    manifest.extend(
+        path.relative_to(root).as_posix()
+        for path in (run_dir(root, plan.run_id) / "native-inputs").glob("*/*")
+        if path.is_file()
+    )
     return sorted(set(manifest))
 
 
@@ -1601,7 +1681,9 @@ def _run_gen_and_push_stages(
             extra={"manifest": manifest},
             emit_json_events=emit_json_events,
         )
-        _push_generated(config, provider, manifest, files, reuse=bool(plan.build_reuse))
+        staged_changes = gen_res["staged_changes"]
+        assert isinstance(staged_changes, RsyncChanges)
+        _push_generated(config, provider, manifest, files, plan=plan, staged_changes=staged_changes)
         hooks.run_hook(
             phase="post",
             stage="push",
@@ -1710,6 +1792,7 @@ def _prepare_build_hook(
     previous = list(transport.read_lines(stamp)) if has_stamp else []
     if (
         not rebuild
+        and not any(mode in plan.build_contents for mode in modes)
         and previous
         and reused_modes
         and len(reused_modes) == len(modes)
@@ -1966,7 +2049,7 @@ def build(
                     extra={"manifest": manifest},
                     emit_json_events=True,
                 )
-                _push_generated(config, provider, manifest, eff_files, reuse=bool(plan.build_reuse))
+                _push_generated(config, provider, manifest, eff_files, plan=plan)
                 hooks.run_hook(
                     phase="post",
                     stage="push",

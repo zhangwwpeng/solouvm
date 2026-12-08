@@ -22,7 +22,6 @@ __all__ = ["write_filelists"]
 
 FILELIST_README = "filelist.f.README"
 FILELIST_ARTIFACTS = ("filelist.f", *(f"filelist.{group}.f" for group in GROUPS), FILELIST_README)
-NATIVE_INPUTS = ".native-inputs"
 
 
 def render_native_inputs(root: Path, files: FileList) -> str:
@@ -239,7 +238,6 @@ def _write_set(
     merged_lines: list[str],
     group_lines: dict[str, list[str]],
     preserve_mtime: bool = False,
-    native_inputs: str | None = None,
 ) -> list[str]:
     out_dir = root / out_rel_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -248,8 +246,6 @@ def _write_set(
     targets = [("filelist.f", merged_lines)] + [
         (f"filelist.{group}.f", group_lines[group]) for group in GROUPS
     ]
-    if native_inputs is not None:
-        targets.append((NATIVE_INPUTS, native_inputs.splitlines()))
     for filename, lines in targets:
         text = "\n".join(lines) + "\n" if lines else ""
         target = out_dir / filename
@@ -305,13 +301,6 @@ def write_filelists(
                 merged_lines=merged_lines,
                 group_lines=group_lines,
                 preserve_mtime=bool(plan and mode in plan.build_contents),
-                native_inputs=(
-                    render_native_inputs(root_path, files)
-                    if plan
-                    and mode in plan.build_contents
-                    and plan.sim_builtin in {"vcs", "questa"}
-                    else None
-                ),
             )
         )
 

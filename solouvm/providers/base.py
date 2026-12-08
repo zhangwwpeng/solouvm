@@ -111,7 +111,7 @@ class Launcher(Protocol):
 class Sync(Protocol):
     """Transfer source tree and generated artifacts from A to B."""
 
-    def push(self, transport: Transport, tree: str, files: Iterable[str]) -> None: ...
+    def push(self, transport: Transport, tree: str, files: Iterable[str]) -> object: ...
 
 
 @dataclass

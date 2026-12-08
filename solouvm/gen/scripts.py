@@ -763,6 +763,7 @@ reuse=0
 force_rebuild=0
 rebuild_once=0
 revision=
+native_inputs=
 if [ "$mode" = native-tool ]; then
     tool=$1
     shift
@@ -781,6 +782,7 @@ while :; do
         --rebuild) rebuild_once=1; shift ;;
         --rebuild-now) force_rebuild=1; shift ;;
         --content-key) revision=$2; shift 2 ;;
+        --native-inputs) native_inputs=$2; shift 2 ;;
         *) break ;;
     esac
 done
@@ -917,48 +919,174 @@ record_reuse() {
     fi
 }
 
-record_native_ready() {
-    local ready hashes
-    if [ -n "$revision" ]; then
-        if [ -s "$mode_directory/.native-inputs" ] &&
-            [ ! -s "$mode_directory/.source-hashes" ]; then
-            hashes=$(snapshot_timestamps) || infra "cannot verify source timestamps"
-            printf '%s\n' "$hashes" > "$mode_directory/.source-hashes"
-        fi
-        ready="${receipt%/*}/.ready"
-        mkdir -p "$ready"
-        : > "$ready/${receipt##*/}"
-    fi
+file_second() {
+    stat -c %Y -- "$1" 2>/dev/null || stat -f %m "$1"
 }
 
-snapshot_timestamps() {
-    local path stamp digest
-    local hash=(sha256sum)
-    if ! command -v sha256sum >/dev/null 2>&1; then hash=(shasum -a 256); fi
-    while IFS= read -r path; do
-        path="./$path"
-        stamp=$(stat -c %Y -- "$path" 2>/dev/null || stat -f %m "$path") || return 1
+snapshot_native() {
+    local line path directory stamp digest physical source=0
+    local hash=(sha1sum)
+    if ! command -v sha1sum >/dev/null 2>&1; then hash=(shasum -a 1); fi
+    while IFS= read -r line; do
+        if [ -z "$line" ]; then source=1; continue; fi
+        path="./${line#*$'\t'}"
+        [ -f "$path" ] && [ ! -L "$path" ] || return 1
+        if [ "$source" -eq 1 ]; then
+            directory=${path%/*}
+            physical=$(cd -P -- "$directory" && pwd -P) || return 1
+            [ "$physical" = "$root${directory#.}" ] || return 1
+        fi
         digest=$("${hash[@]}" < "$path") || return 1
-        printf '%s %s\n' "$stamp" "${digest%% *}"
-    done < "$mode_directory/.native-inputs"
+        [ "${digest%% *}" = "${line%%$'\t'*}" ] || {
+            printf 'Input fingerprint mismatch: %s\n' "$path" >&2
+            return 1
+        }
+        if [ "$source" -eq 1 ] && [ "${1:-}" != verify ]; then
+            stamp=$(file_second "$path") || return 1
+            printf '%s\t%s\t%s\n' "${digest%% *}" "$stamp" "${path#./}"
+        fi
+    done < "$native_inputs"
 }
 
-prepare_timestamps() {
-    if [ -n "$revision" ] && [ -s "$mode_directory/.native-inputs" ]; then
-        source_hashes=$(snapshot_timestamps) || infra "cannot verify source timestamps"
-        if [ "$keep_native" -eq 1 ] && ! timestamps_safe; then
-            keep_native=0
+native_ready=0
+native_watermark=0
+native_snapshot=
+native_delta=
+native_reason=
+native_action=cold
+touched=()
+native_state="$mode_directory/.native-state"
+
+prepare_native() {
+    local now previous previous_fingerprint sync_changes
+    [ -n "$revision" ] || return 0
+    if [ -n "$native_inputs" ]; then
+        native_snapshot=$(snapshot_native) || infra "B inputs differ from the generated plan"
+    fi
+    if [ "$force_rebuild" -eq 1 ]; then
+        native_reason="forced rebuild"
+    elif [ -n "$reuse_warning" ]; then
+        native_reason="unverified inputs"
+    elif [ -z "$native_inputs" ] || [ ! -r "$native_state" ]; then
+        native_reason="no successful native build"
+    else
+        read -r previous < "$native_state" || previous=
+        previous_fingerprint=$(sed -n '2s/^fingerprint=//p' "$native_state")
+        if [[ ! $previous =~ ^watermark=([0-9]+)$ ]] ||
+            [ -z "$previous_fingerprint" ] ||
+            ! content_ready "$mode_directory" "$previous_fingerprint"; then
+            native_reason="invalid native state"
+            return 0
         fi
+        native_watermark=${BASH_REMATCH[1]}
+        now=$(date +%s)
+        if [ "$now" -lt "$native_watermark" ]; then
+            native_reason="B clock moved backward"
+            return 0
+        fi
+        sync_changes="${native_inputs%%/native-inputs/*}/native-sync-changes"
+        [ -r "$sync_changes" ] || sync_changes=/dev/null
+        if ! native_delta=$(awk -F '\t' '
+            FILENAME == ARGV[1] {
+                if ($1 == "input") {
+                    path = substr($0, length($1) + length($2) + length($3) + 4)
+                    paths[++count] = path
+                    hashes[path] = $2
+                    stamps[path] = $3
+                }
+                next
+            }
+            FILENAME == ARGV[2] {
+                path = substr($0, length($1) + 2)
+                if ($1 == "deleted") deleted[path] = 1
+                if ($1 == "transferred") transferred[path] = 1
+                next
+            }
+            {
+                path = substr($0, length($1) + length($2) + 3)
+                if (path != paths[++seen] || deleted[path]) exit 1
+                if (hashes[path] != $1 || transferred[path]) print stamps[path] "\t" path
+            }
+            END { if (seen != count) exit 1 }
+        ' "$native_state" "$sync_changes" <(if [ -n "$native_snapshot" ]; then
+            printf '%s\n' "$native_snapshot"
+        fi)); then
+            native_reason="source list changed (addition, removal, rename or reordering)"
+            return 0
+        fi
+        native_ready=1
     fi
 }
 
-timestamps_safe() {
-    [ -s "$mode_directory/.source-hashes" ] &&
-        awk '
-            NR == FNR { stamps[FNR] = $1; hashes[FNR] = $2; count = FNR; next }
-            !(FNR in hashes) || ($2 != hashes[FNR] && $1 <= stamps[FNR]) { exit 1 }
-            END { if (FNR != count) exit 1 }
-        ' "$mode_directory/.source-hashes" <(printf '%s\n' "$source_hashes")
+touch_native() {
+    local stamp line path previous
+    [ "$keep_native" -eq 1 ] || return 0
+    if [ -z "$native_delta" ]; then
+        keep_native=0
+        native_reason="changed revision has no verified source delta"
+        return 0
+    fi
+    stamp=$(date +%s)
+    if [ "$stamp" -lt "$native_watermark" ]; then
+        keep_native=0
+        native_reason="B clock moved backward"
+        return 0
+    fi
+    if [ "$stamp" -eq "$native_watermark" ]; then stamp=$((native_watermark + 1)); fi
+    while IFS= read -r line; do
+        previous=${line%%$'\t'*}
+        if [ "$stamp" -le "$previous" ]; then
+            keep_native=0
+            native_reason="input timestamp exceeds the safe touch time"
+            return 0
+        fi
+    done <<< "$native_delta"
+    while IFS= read -r line; do
+        path="./${line#*$'\t'}"
+        if ! touch -m -d "@$stamp" -- "$path" 2>/dev/null; then
+            TZ=UTC touch -m -t "$(date -ur "$stamp" +%Y%m%d%H%M.%S)" "$path"
+        fi
+        [ "$(file_second "$path")" = "$stamp" ] || infra "cannot align input timestamp: $path"
+        touched+=("${path#./}")
+    done <<< "$native_delta"
+    native_snapshot=$(snapshot_native) || infra "cannot verify touched inputs"
+    native_action=incremental
+}
+
+write_native_facts() {
+    local target=$1 temporary="$1.$$" path line
+    {
+        printf 'watermark=%s\nfingerprint=%s\naction=%s\n' \
+            "$native_watermark" "$revision" "$native_action"
+        if [ -n "$native_reason" ]; then printf 'reason=%s\n' "$native_reason"; fi
+        for path in ${touched[@]+"${touched[@]}"}; do printf 'touched\t%s\n' "$path"; done
+        if [ -n "$native_snapshot" ]; then
+            while IFS= read -r line; do printf 'input\t%s\n' "$line"; done <<< "$native_snapshot"
+        fi
+    } > "$temporary"
+    mv -f "$temporary" "$target"
+}
+
+record_native_ready() {
+    local facts ready
+    [ -n "$revision" ] || return 0
+    if [ "$native_action" != reuse ]; then
+        if [ -n "$native_inputs" ] && ! snapshot_native verify; then
+            rm -f "$mode_directory/.ok"
+            infra "B inputs changed during compilation"
+        fi
+        native_watermark=$(date +%s)
+        write_native_facts "$native_state"
+        printf '%s\n' "$revision" > "$mode_directory/.content-key.$$"
+        mv -f "$mode_directory/.content-key.$$" "$mode_directory/.content-key"
+    fi
+    facts="${receipt%/*}/.native"
+    ready="${receipt%/*}/.ready"
+    mkdir -p "$facts" "$ready"
+    if [ "$native_action" != reuse ] || [ ! -f "$facts/${receipt##*/}" ]; then
+        write_native_facts "$facts/${receipt##*/}"
+    fi
+    : > "$ready/${receipt##*/}"
 }
 
 for dependency in ${dependencies[@]+"${dependencies[@]}"}; do
@@ -1009,51 +1137,58 @@ requires_libraries ${dependencies[@]+"${dependencies[@]}"} || infra "dependency 
 if [ "$rebuild_once" -eq 1 ] && [ ! -f "$rebuilt" ]; then
     force_rebuild=1
 fi
+prepare_native
 
 keep_native=0
+allow_hit=0
+if [ "$force_rebuild" -eq 0 ] && { [ -z "$revision" ] || [ "$native_ready" -eq 1 ]; }; then
+    allow_hit=1
+fi
 if [ "$mode" = library ]; then
     signatures=$(library_signatures ${dependencies[@]+"${dependencies[@]}"} )
-    if [ "$force_rebuild" -eq 0 ] && lib_ready "$mode_directory" &&
+    if [ "$allow_hit" -eq 1 ] && lib_ready "$mode_directory" &&
         [ -r "$mode_directory/.work/.lib-refs" ] &&
         [ "$(cat "$mode_directory/.work/.lib-refs")" = "$signatures" ]; then
         if content_ready "$mode_directory" "$revision"; then
             record_reuse
+            native_action=reuse
             record_native_ready
             exit 0
         fi
         if [ -s "$mode_directory/.content-key" ]; then keep_native=1; fi
     fi
     [ -r "$mode_directory/filelist.f" ] || infra "missing filelist.f"
-    prepare_timestamps
     wait_for_users "$mode_directory"
     rm -f "$mode_directory/.ok"
+    touch_native
     if [ "$keep_native" -eq 0 ]; then
         rm -rf "$mode_directory/.work"
     fi
     rm -f "$mode_directory/job.facts"
     mkdir -p "$mode_directory/.work" || infra "cannot create library work directory"
     printf '%s\n' "$signatures" > "$mode_directory/.work/.lib-refs"
-elif [ "$force_rebuild" -eq 0 ] &&
+elif [ "$allow_hit" -eq 1 ] &&
     main_ready "$mode_directory" ${dependencies[@]+"${dependencies[@]}"}; then
     record_reuse
+    native_action=reuse
     record_native_ready
     exit 0
 else
     if [ -n "$revision" ] && [ -s "$mode_directory/.content-key" ] &&
-        [ "$force_rebuild" -eq 0 ] &&
+        [ "$native_ready" -eq 1 ] &&
         ( revision=; main_ready "$mode_directory" ${dependencies[@]+"${dependencies[@]}"} ); then
         keep_native=1
     fi
-    prepare_timestamps
     if [ "$reuse" -eq 1 ]; then
         wait_for_users "$mode_directory"
     fi
     rm -f "$mode_directory/.ok"
+    touch_native
     if [ "$reuse" -eq 1 ] && [ "$keep_native" -eq 0 ]; then
         shopt -s nullglob dotglob
         for entry in "$mode_directory"/*; do
             case "${entry##*/}" in
-                .b-root|.users|.native-inputs|filelist*.f|filelist.f.README|synopsys_sim.setup) ;;
+                .b-root|.users|filelist*.f|filelist.f.README|synopsys_sim.setup) ;;
                 *) rm -rf -- "$entry" ;;
             esac
         done
@@ -1069,10 +1204,8 @@ if [ "$reuse" -eq 1 ]; then
 fi
 if [ -n "$revision" ]; then
     rm -f -- "${receipt%/*}/.ready/${receipt##*/}"
-    printf '%s\n' "$revision" > "$mode_directory/.content-key"
-    if [ -n "${source_hashes:-}" ]; then
-        printf '%s\n' "$source_hashes" > "$mode_directory/.source-hashes"
-    fi
+    rm -f "$mode_directory/.content-key" "$native_state"
+    printf '[native] %s%s\n' "$native_action" "${native_reason:+ ($native_reason)}"
     export SOLOUVM_NATIVE_REBUILD=$((rebuild_once * force_rebuild))
 fi
 "$@"

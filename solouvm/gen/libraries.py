@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from solouvm.backends import BACKENDS
 from solouvm.backends.vcs import option_groups
-from solouvm.gen.filelist import NATIVE_INPUTS, render_library_filelist, render_native_inputs
+from solouvm.gen.filelist import render_library_filelist
 from solouvm.gen.pkg import PkgFileList
 from solouvm.gen.scripts import FAKE_LIB_SH, LIB_JOB_SH, LIB_READY_SH, VCS_LIB_SH
 from solouvm.paths import build_path, lib_build_path
@@ -148,10 +148,6 @@ def library_artifacts(
         uvm_entry = _vcs_uvm_entry(plan, backend, mode, b_root, directories, uvm_keys.get(mode))
         uvm_prefix = {uvm_entry[0]: uvm_entry[1]} if uvm_entry is not None else {}
         for name, directory in directories.items():
-            if mode in plan.build_contents and backend.family == "vcs":
-                artifacts[f"{directory}/{NATIVE_INPUTS}"] = (
-                    render_native_inputs(config.root, files.compile_unit(name)) if render else ""
-                )
             artifacts[f"{directory}/filelist.f"] = (
                 render_library_filelist(
                     config.root, directory, files.compile_unit(name), config, mode
@@ -187,8 +183,6 @@ def recorded_library_artifacts(plan: Plan, backend: Backend) -> list[str]:
         dirs = library_dirs(plan, mode)
         for name, directory in dirs.items():
             paths.append(f"{directory}/filelist.f")
-            if mode in plan.build_contents and backend.family == "vcs":
-                paths.append(f"{directory}/{NATIVE_INPUTS}")
             if backend.lib_setup_files:
                 paths.extend(
                     f"{directory}/{filename}" for filename in backend.lib_setup_files(name, {})

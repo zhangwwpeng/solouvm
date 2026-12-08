@@ -104,6 +104,7 @@ class BuildKeyResult:
     unverified: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     native_keys: dict[str, str] = field(default_factory=dict)
     native_lib_keys: dict[str, dict[str, str]] = field(default_factory=dict)
+    sync_fingerprints: dict[str, str] = field(default_factory=dict)
 
 
 class _HashCache:
@@ -114,6 +115,7 @@ class _HashCache:
         self.resolved_root = self.root.resolve()
         self.path = self.root / _CACHE_REL
         self.entries: dict[str, dict[str, object]] = {}
+        self.fingerprints: dict[str, str] = {}
         self.package_trees: dict[tuple[Path, frozenset[Path]], tuple[str, str, list[str]]] = {}
         self.dirty = False
         self._load()
@@ -161,16 +163,19 @@ class _HashCache:
             and cached["size"] == st.st_size
             and cached["ino"] == st.st_ino
         ):
-            return str(cached["sha1"])
-        digest = _sha1_file(target)
-        self.entries[key] = {
-            "mtime_ns": st.st_mtime_ns,
-            "ctime_ns": st.st_ctime_ns,
-            "size": st.st_size,
-            "ino": st.st_ino,
-            "sha1": digest,
-        }
-        self.dirty = True
+            digest = str(cached["sha1"])
+        else:
+            digest = _sha1_file(target)
+            self.entries[key] = {
+                "mtime_ns": st.st_mtime_ns,
+                "ctime_ns": st.st_ctime_ns,
+                "size": st.st_size,
+                "ino": st.st_ino,
+                "sha1": digest,
+            }
+            self.dirty = True
+        if not Path(key).is_absolute() and not target.is_symlink():
+            self.fingerprints[key] = digest
         return digest
 
     def save(self) -> None:
@@ -237,7 +242,7 @@ def _feed(hasher: hashlib._Hash | _InputHash, *parts: object) -> None:
 class _InputHash:
     def __init__(self, root: Path, sources: Iterable[Path], *, incremental: bool) -> None:
         self.content = hashlib.sha1()
-        self.native = hashlib.sha1(b"native-incremental-v1\n") if incremental else None
+        self.native = hashlib.sha1(b"native-incremental-v2\n") if incremental else None
         self.sources = frozenset(
             path
             for path in sources
@@ -255,9 +260,9 @@ class _InputHash:
             _feed(self.native, *parts, native_digest)
 
     def feed_file(self, path: Path, *parts: object, digest: str) -> None:
-        self.feed_split(
-            *parts, digest=digest, native_digest=None if path in self.sources else digest
-        )
+        _feed(self.content, *parts, digest)
+        if self.native is not None and path not in self.sources:
+            _feed(self.native, *parts, digest)
 
 
 def _resolve_path(root: Path, resolved_root: Path, raw: str) -> tuple[Path, bool]:
@@ -734,7 +739,7 @@ def _library_unit_key(
                     "library package tree", pkg.name, commit, digest=tree, native_digest=native_tree
                 )
                 reasons.extend(tree_reasons)
-            _hash_b_package_tree(config, hasher, reasons, pkg, b_library_trees)
+            _hash_b_package_tree(config, hasher, reasons, pkg, b_library_trees, b_root=b_root)
     incdirs: list[Path] = []
     for raw in project_incdirs:
         incdir = (root / raw).resolve()
@@ -843,15 +848,28 @@ def _hash_b_package_tree(
     reasons: list[str],
     pkg: Pkg,
     trees: dict[str, str] | None,
+    *,
+    b_root: str,
 ) -> None:
     if trees is not None and pkg.name in trees:
         _feed(hasher, "B package tree", pkg.name, trees[pkg.name])
         return
     provider = config.providers.get(config.effective_provider)
+    shared_local = (
+        isinstance(hasher, _InputHash)
+        and hasher.native is not None
+        and provider is not None
+        and provider.transport.kind == "local"
+        and Path(b_root) == config.root.resolve()
+    )
     if (
         pkg.b_path
         or pkg.git
-        or (provider is not None and (provider.sync.kind == "none" or not provider.sync.delete))
+        or (
+            provider is not None
+            and not shared_local
+            and (provider.sync.kind == "none" or not provider.sync.delete)
+        )
     ):
         reasons.append(f"unverified B tree for package {pkg.name}")
 
@@ -938,7 +956,6 @@ def _compute_library_keys(
             config.top,
             backend.simv,
             backend.build_with_libs,
-            list(keys.items()),
         )
         result.keys[mode], native, reasons = _library_unit_key(
             config,
@@ -946,13 +963,13 @@ def _compute_library_keys(
             units[None],
             mode,
             cache,
-            (*main_metadata, link_hasher.content.hexdigest()),
+            (*main_metadata, list(keys.items()), link_hasher.content.hexdigest()),
             run_id,
             b_root=b_root,
             library=None,
             link_reasons=[*tool_reasons, *link_reasons],
             native_metadata=(
-                (*main_metadata, link_hasher.native.hexdigest())
+                (*main_metadata, list(native_libraries.items()), link_hasher.native.hexdigest())
                 if link_hasher.native is not None
                 else None
             ),
@@ -1072,6 +1089,8 @@ def compute_build_keys(
                 }
             if save_cache:
                 cache.save()
+            if result.native_keys:
+                result.sync_fingerprints = cache.fingerprints
             return result
         pkg_order = {source.pkg.name: index for index, source in enumerate(resolution.sources)}
         inputs = sorted(
@@ -1096,8 +1115,9 @@ def compute_build_keys(
                 *parts,
                 digest=full,
                 native_digest=[
-                    (relative, None if file in hasher.sources else digest)
+                    (relative, digest)
                     for relative, file, digest in entries
+                    if file not in hasher.sources
                 ],
             )
 
@@ -1146,7 +1166,9 @@ def compute_build_keys(
                 if source.pkg.external:
                     _feed(hasher, "b_path", source.pkg.name, str(source.pkg.b_path))
                 if build_cfg.reuse_enabled:
-                    _hash_b_package_tree(config, hasher, reasons, source.pkg, b_library_trees)
+                    _hash_b_package_tree(
+                        config, hasher, reasons, source.pkg, b_library_trees, b_root=b_root
+                    )
             try:
                 for raw in dict.fromkeys([*config.incdirs, *build_cfg.incdirs]):
                     path = (root / raw).resolve()
@@ -1248,7 +1270,11 @@ def compute_build_keys(
         if save_cache:
             cache.save()
         return BuildKeyResult(
-            keys=keys, non_reusable=non_reusable, unverified=unverified, native_keys=native_keys
+            keys=keys,
+            non_reusable=non_reusable,
+            unverified=unverified,
+            native_keys=native_keys,
+            sync_fingerprints=cache.fingerprints if native_keys else {},
         )
 
     all_groups = list(GROUPS) + sorted(set(files.groups) - set(GROUPS))
@@ -1310,15 +1336,19 @@ def compute_build_keys(
         _hash_option_inputs(config, backend, files, mode, cache, hasher, reasons, b_root=b_root)
 
         for group in all_groups:
-            _feed(
-                hasher,
+            group_files = files.groups.get(group, [])
+            group_args = (
                 "filelist_group",
                 group,
-                files.groups.get(group, []),
+                group_files,
                 files.incdirs.get(group, []),
                 files.defines.get(group, []),
                 files.libs.get(group, []),
             )
+            _feed(hasher.content, *group_args)
+            if hasher.native is not None:
+                remaining = [raw for raw in group_files if root / raw not in hasher.sources]
+                _feed(hasher.native, *group_args[:2], remaining, *group_args[3:])
 
         for raw_file in files.files:
             if "$" in raw_file:
@@ -1451,7 +1481,11 @@ def compute_build_keys(
     if save_cache:
         cache.save()
     return BuildKeyResult(
-        keys=keys, non_reusable=non_reusable, unverified=unverified, native_keys=native_keys
+        keys=keys,
+        non_reusable=non_reusable,
+        unverified=unverified,
+        native_keys=native_keys,
+        sync_fingerprints=cache.fingerprints if native_keys else {},
     )
 
 

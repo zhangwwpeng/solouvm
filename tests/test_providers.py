@@ -647,6 +647,37 @@ def test_rsync_sync_two_step_push(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     ]
 
 
+def test_rsync_merges_transfers_deletions_and_forced_fingerprint_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outputs = iter(
+        [
+            ">fcst....|rtl/a.sv\n*deleting  |rtl/removed.sv\n*deleting  spaced.v\n",
+            ">f+++++++++|.solouvm/filelist.f\n>fcst......|rtl/a.sv\n.f..t......|rtl/unchanged.sv\n",
+            ">f.........|rtl/same-second.sv\n",
+        ]
+    )
+    calls = []
+
+    def run(argv, *, input, **kwargs):
+        calls.append((argv, input))
+        return subprocess.CompletedProcess(argv, 0, next(outputs), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    sync = RsyncSync(host="box", remote_workdir="/w")
+    changes = sync.push(
+        LocalTransport(),
+        str(tmp_path),
+        [".solouvm/filelist.f"],
+        changed_fingerprints=["rtl/a.sv", "rtl/same-second.sv", ".solouvm/filelist.f"],
+    )
+    assert changes.transferred == {"rtl/a.sv", "rtl/same-second.sv", ".solouvm/filelist.f"}
+    assert changes.deleted == {"rtl/removed.sv", " spaced.v"}
+    assert all("--itemize-changes" in argv for argv, _ in calls)
+    assert "--files-from=-" in calls[2][0] and "--ignore-times" in calls[2][0]
+    assert calls[2][1] == "rtl/same-second.sv\n"
+
+
 @pytest.mark.parametrize("sync_class", [RsyncSync, GitSync])
 def test_sync_deadline_reports_provider_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sync_class: type

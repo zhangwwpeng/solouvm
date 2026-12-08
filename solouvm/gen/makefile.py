@@ -309,7 +309,13 @@ def _reuse_args(
         warning = f"build_reused_unverified=true for {mode}/{unit} ({detail})"
     prefix = ("--rebuild",) if rebuild else ()
     if mode in plan.build_contents:
-        prefix = (*prefix, "--content-key", plan.build_contents[mode][unit])
+        prefix = (
+            *prefix,
+            "--content-key",
+            plan.build_contents[mode][unit],
+            "--native-inputs",
+            f".solouvm/runs/{plan.run_id}/native-inputs/{mode}/{unit}",
+        )
     return (
         *prefix,
         "--reuse",

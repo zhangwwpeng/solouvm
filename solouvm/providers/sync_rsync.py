@@ -3,17 +3,47 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 import time
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from solouvm.errors import InfraError
 from solouvm.gen.shell import check_no_newlines
 from solouvm.providers.base import Transport, log_command
 
-__all__ = ["RsyncSync"]
+__all__ = ["RsyncChanges", "RsyncSync"]
+
+
+@dataclass(frozen=True)
+class RsyncChanges:
+    transferred: frozenset[str] = frozenset()
+    deleted: frozenset[str] = frozenset()
+
+    def __or__(self, other: RsyncChanges) -> RsyncChanges:
+        return RsyncChanges(self.transferred | other.transferred, self.deleted | other.deleted)
+
+
+def _itemized_changes(output: str) -> RsyncChanges:
+    transferred: set[str] = set()
+    deleted: set[str] = set()
+    for line in output.split("\n"):
+        item, separator, name = line.partition("|")
+        if separator and item.rstrip() == "*deleting":
+            deleted.add(_decode_name(name.rstrip("/")))
+        elif line.startswith("*deleting "):
+            deleted.add(_decode_name(line.removeprefix("*deleting ").rstrip("/")))
+        elif separator and len(item) in (9, 11) and item[0] in "<>ch" and item[1] in "fLDS":
+            transferred.add(_decode_name(name))
+    return RsyncChanges(frozenset(transferred), frozenset(deleted))
+
+
+def _decode_name(name: str) -> str:
+    raw = re.sub(rb"\\#([0-3][0-7]{2})", lambda match: bytes([int(match[1], 8)]), os.fsencode(name))
+    return os.fsdecode(raw).removeprefix("./")
 
 
 def _normalize_manifest(tree: Path, files: Iterable[str]) -> list[str]:
@@ -101,7 +131,7 @@ class RsyncSync:
 
     def _run_rsync(
         self, cmd: list[str], *, input_text: str | None = None, timeout: float | None = None
-    ) -> None:
+    ) -> RsyncChanges:
         log_command(cmd)
         try:
             proc = subprocess.run(
@@ -110,7 +140,7 @@ class RsyncSync:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                errors="replace",
+                errors="surrogateescape",
                 check=False,
                 timeout=timeout,
             )
@@ -124,6 +154,7 @@ class RsyncSync:
             if detail:
                 msg += f": {detail}"
             raise InfraError(msg, code="PROVIDER_FAILED")
+        return _itemized_changes(proc.stdout)
 
     def push(
         self,
@@ -133,14 +164,18 @@ class RsyncSync:
         *,
         timeout: float | None = None,
         sources: bool = True,
-    ) -> None:
-        """Push source tree (step 1) and explicit generated files (step 2) via ``rsync``."""
+        changed_fingerprints: Iterable[str] = (),
+        previous: RsyncChanges | None = None,
+    ) -> RsyncChanges:
+        """Push sources and generated files, forcing fingerprint changes missed by quick checks."""
         tree_path = Path(tree)
         manifest = _normalize_manifest(tree_path, files)
+        changed = _normalize_manifest(tree_path, changed_fingerprints)
         src = f"{str(tree_path).rstrip('/')}/"
         dest, rsh_args = self._dest_and_rsh(transport)
 
-        tree_cmd = ["rsync", "-a", "--checksum", *rsh_args]
+        base = ["rsync", "-a", "--itemize-changes", "--out-format=%i|%n", *rsh_args]
+        tree_cmd = [*base, "--checksum"]
         if self.delete:
             tree_cmd.append("--delete")
         tree_cmd.extend(["--exclude=.git/", "--exclude=.solouvm/"])
@@ -148,12 +183,20 @@ class RsyncSync:
             tree_cmd.append(f"--exclude={pat}")
         tree_cmd.extend([src, dest])
         deadline = time.monotonic() + timeout if timeout is not None else None
+        changes = previous or RsyncChanges()
         if sources:
-            self._run_rsync(tree_cmd, timeout=timeout)
+            changes |= self._run_rsync(tree_cmd, timeout=timeout)
 
-        if manifest:
+        def push_files(paths: list[str], check_mode: str) -> RsyncChanges:
             remaining = deadline - time.monotonic() if deadline is not None else None
             if remaining is not None and remaining <= 0:
                 raise InfraError("rsync timed out during sync", code="PROVIDER_FAILED")
-            files_cmd = ["rsync", "-a", "--checksum", *rsh_args, "--files-from=-", src, dest]
-            self._run_rsync(files_cmd, input_text="\n".join(manifest) + "\n", timeout=remaining)
+            files_cmd = [*base, check_mode, "--files-from=-", src, dest]
+            return self._run_rsync(files_cmd, input_text="\n".join(paths) + "\n", timeout=remaining)
+
+        if manifest:
+            changes |= push_files(manifest, "--checksum")
+        missed = [path for path in changed if path not in changes.transferred]
+        if missed:
+            changes |= push_files(missed, "--ignore-times")
+        return changes

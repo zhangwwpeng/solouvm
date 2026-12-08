@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from solouvm.backends import fake_sim_source
-from solouvm.gen.filelist import write_filelists
-from solouvm.gen.libraries import FAKE_LIB, LIB_JOB, library_artifacts
+from solouvm.gen.filelist import render_native_inputs, write_filelists
+from solouvm.gen.libraries import FAKE_LIB, LIB_JOB, library_artifacts, library_dirs
 from solouvm.gen.makefile import (
     PLACEHOLDERS,
     expand_template,
@@ -15,7 +16,7 @@ from solouvm.gen.makefile import (
     render_root_makefile,
     render_run_mk,
 )
-from solouvm.gen.pkg import PkgFileList, package_files
+from solouvm.gen.pkg import PkgFileList, external_packages, package_files
 from solouvm.gen.scripts import LAUNCH_SH, LIB_JOB_SH, RUN_JOB_SH, render_launch, render_run_job
 from solouvm.gen.shell import make_escape, relpath, sh_quote
 from solouvm.packages import package_sync_files
@@ -64,6 +65,8 @@ def write_generated_project_files(
     b_root: str | None = None,
     uvm_keys: dict[str, str] | None = None,
     unverified: dict[str, dict[str, list[str]]] | None = None,
+    sync_fingerprints: dict[str, str] | None = None,
+    untracked_hook: bool = False,
     rebuild: bool = False,
 ) -> list[str]:
     """Write all generated B-side files and return sorted root-relative push manifest paths."""
@@ -124,6 +127,45 @@ def write_generated_project_files(
         _write_text(root / LIB_JOB, LIB_JOB_SH, mode=0o755)
         manifest.append(LIB_JOB)
 
+    reasons = {
+        mode: {unit: list(items) for unit, items in units.items()}
+        for mode, units in (unverified or {}).items()
+    }
+    fingerprints = sync_fingerprints or {}
+    resolved_root = root.resolve()
+    for mode in plan.build_contents:
+        units = {"main": (build_dirs[mode], files)}
+        if plan.lib_builds:
+            assert isinstance(files, PkgFileList)
+            units = {"main": (build_dirs[mode], files.compile_unit(None))}
+            units.update(
+                {
+                    f"lib-{name}": (directory, files.compile_unit(name))
+                    for name, directory in library_dirs(plan, mode).items()
+                }
+            )
+        for unit, (directory, sources) in units.items():
+            unit_reasons = reasons.setdefault(mode, {}).setdefault(unit, [])
+            if untracked_hook:
+                unit_reasons.append("pre-build hook outputs are undeclared")
+            if external_packages(sources):
+                unit_reasons.append("inputs are outside the synced project")
+            checks = []
+            for name in ("filelist.f", "synopsys_sim.setup"):
+                path = root / directory / name
+                if path.is_file():
+                    digest = hashlib.sha1(path.read_bytes()).hexdigest()
+                    checks.append(f"{digest}\t{directory}/{name}\n")
+            inputs = []
+            for path in render_native_inputs(root, sources).splitlines():
+                if path in fingerprints and (root / path).resolve() == resolved_root / path:
+                    inputs.append(f"{fingerprints[path]}\t{path}\n")
+                else:
+                    unit_reasons.append(f"unverified native input: {path}")
+            rel = f".solouvm/runs/{plan.run_id}/native-inputs/{mode}/{unit}"
+            _write_text(root / rel, "".join([*checks, "\n", *inputs]))
+            manifest.append(rel)
+
     run_mk_rel = f".solouvm/runs/{plan.run_id}/run.mk"
     run_mk_text = render_run_mk(
         plan=plan,
@@ -134,7 +176,7 @@ def write_generated_project_files(
         version=version,
         provider_setup=provider_setup,
         b_root=b_root,
-        unverified=unverified,
+        unverified=reasons,
         rebuild=rebuild,
     )
     _write_text(root / run_mk_rel, run_mk_text)
