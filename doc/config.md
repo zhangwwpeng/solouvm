@@ -155,12 +155,12 @@ CFG = {
 
 指纹不完整时仍使用可计算部分生成跨轮次稳定的键。命中时会输出包含原因的警告，`results.json` 和报告会标记 `build_reused_unverified=true`。例如，宏展开的 include 或无法探测的工具版本可能导致部分改动无法触发重编。开启复用时，`--rebuild` 等待消费者释放缓存并在稳定键目录重编，后续普通运行可直接复用新产物。关闭复用时，`--rebuild` 使用新目录。
 
-设置 `builds.<模式>.incremental = True` 即启用复用。已声明的项目 `.sv`、`.v` 源文件内容变化时，仍校验完整内容键，并在原目录运行增量编译。工具版本、编译参数、源文件清单、已识别头文件或外部依赖变化时使用新目录。构建失败后会清除残留编译状态，再尝试构建。
+设置 `builds.<模式>.incremental = True` 即启用复用。B 端按编译单元记录上次成功构建的输入路径、SHA-256、整秒 mtime 和 B 时钟水位。已声明的项目 `.sv` 和 `.v` 内容变化时，推进变更文件的 mtime 后在原目录增量编译。源文件清单或头文件解析结果变化时，冷编受影响的单元和依赖它的产物。构建失败后，下次编译会清理该单元的残留状态。
 
-VCS 和 Questa 都会检查已声明项目源文件的内容和修改时间。内容变化但修改时间未推进时，会清空旧编译状态。
+项目根包 `{"path": "."}` 的输入范围由文件清单、已知 include 目录及编译选项确定。普通复用和原生增量同时存在时，`--rebuild` 也将同一配置的另一类构建作废。温编和复用保留未经核验的警告，报告与 gate 读取运行结果中的同一事实。
 
-- VCS 保留 `vlogan -incr_vlogan` 的分析状态以及 `vcs -Mdir=<构建目录>/csrc -Mupdate` 的对象。`--rebuild` 清除旧 `csrc` 并使用 `-noIncrComp`，分析阶段也关闭增量。
-- Questa qrun 使用稳定的 `qrun.out` 和默认增量。`--rebuild` 使用 `-noincr`。`-mfcu` 下单个文件变化可能触发整个编译单元的分析。
+- VCS 保留 `vlogan -incr_vlogan` 的分析状态以及 `vcs -Mdir=<构建目录>/csrc -Mupdate` 的对象。编译进程只收到工具、许可和系统所需的环境变量。站点专用变量可在 provider 的 `setup` 中通过 `SOLOUVM_VCS_ENV` 以空白分隔列出。`--rebuild` 清除旧 `csrc` 并使用 `-noIncrComp`，分析阶段也关闭增量。
+- Questa qrun 使用稳定的 `qrun.out` 和默认增量。内置仿真命令在每次 job 尝试的目录中使用私有的 `qrun.out` 副本。`--rebuild` 使用 `-noincr`。`-mfcu` 下单个文件变化可能触发整个编译单元的分析。
 - xezim 通过 `--cache --cache-dir xezim.cache` 复用内容寻址的 elaboration 缓存。源码变化会产生新条目并重新 elaboration。`--rebuild` 清空该目录，下一次仿真可重新填充。
 - Verilator 的 `--Mdir` 指定输出位置，`--build-jobs` 调整并行度。Verilator 维持 `incremental = False`。
 

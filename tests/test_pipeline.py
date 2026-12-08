@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import pty
@@ -17,7 +18,6 @@ import subprocess
 import sys
 import termios
 import textwrap
-import threading
 import time
 from pathlib import Path
 
@@ -27,6 +27,7 @@ from solouvm import ui
 from solouvm.collect import collect_cases, collect_files, load_filelist
 from solouvm.config import load_config
 from solouvm.errors import BuildError, ConfigError, InfraError
+from solouvm.gen.scripts import LIB_JOB_SH
 from solouvm.history import resolve_run_id, run_dir
 from solouvm.init import init_project
 from solouvm.paths import build_path
@@ -312,6 +313,8 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
     cold = argv.read_text()
     assert "action=cold" in facts(first)
     assert f"watermark={second}\n" in state.read_text()
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    assert f"input\t{digest}\t{second}\trtl/observed.v\n" in state.read_text()
     if builtin == "vcs":
         assert f"-Mdir={directory}/csrc -Mupdate" in cold
     else:
@@ -406,6 +409,126 @@ def test_incremental_colds_on_unverified_inputs(tmp_path: Path, unverified: str)
     state = root / build_path("default", "vcs", second.builds["default"]) / ".native-state"
     assert "action=cold\n" in state.read_text()
     assert "touched\t" not in state.read_text()
+
+
+def test_vcs_compiler_environment_matches_across_ssh_sessions(tmp_path: Path) -> None:
+    wrapper = _write(tmp_path / "lib_job.sh", LIB_JOB_SH)
+    clean = {
+        "PATH": os.environ["PATH"],
+        "SNPSLMD_LICENSE_FILE": "12345@license",
+        "VCS_HOME": "/opt/vcs",
+        "SOLOUVM_VCS_ENV": "SITE_INCLUDE",
+        "SITE_INCLUDE": "/opt/includes",
+    }
+    noisy = {
+        **clean,
+        "XDG_SESSION_ID": "different",
+        "SSH_CLIENT": "a new connection",
+        "SSH_AUTH_SOCK": "/tmp/session",
+        "TERM": "xterm",
+        "TERM_PROGRAM": "terminal",
+        "OLDPWD": "/tmp",
+        "UNRELATED_ENV": "discard",
+    }
+    command = ["bash", str(wrapper), "native-tool", "vcs", "bash", "-c", "env | sort", "_"]
+    outputs = [
+        subprocess.check_output(command, cwd=tmp_path, env=env, text=True) for env in (clean, noisy)
+    ]
+    assert outputs[0] == outputs[1]
+    for name in ("SNPSLMD_LICENSE_FILE", "VCS_HOME", "SITE_INCLUDE"):
+        assert f"{name}={clean[name]}" in outputs[0]
+
+
+def test_native_snapshot_detects_shadowing_and_failed_retry(tmp_path: Path) -> None:
+    root = _setup_project(tmp_path / "proj")
+    _write(root / "rtl/top.sv", '`include "value.svh"\nmodule tb_top; endmodule\n')
+    higher = _write(root / "higher/value.svh", "`define VALUE 1\n")
+    lower = _write(root / "lower/value.svh", "`define VALUE 2\n")
+    source = root / "rtl/top.sv"
+    _write(root / "filelist.py", 'FILES = {"top": ["rtl/top.sv"]}\n')
+    compiler = _write(
+        root / "compile.sh",
+        """
+        if [ -f csrc/previous ]; then echo warm; fi
+        mkdir -p csrc
+        touch csrc/previous
+        if [ -f "$SOLOUVM_ROOT/fail" ]; then exit 1; fi
+        printf '#!/bin/sh\\necho SOLOUVM_DONE status=pass\\n' > simv
+        chmod +x simv
+        """,
+    )
+    config_path = _write(
+        root / "solouvm.conf.py",
+        f"""
+        CFG = {{
+            "simulators": [{{
+                "name": "vcs", "builtin": "vcs",
+                "overrides": {{"build": "bash {compiler}", "version": "echo mock-version"}},
+            }}],
+            "top": "tb_top",
+            "incdirs": ["higher", "lower"],
+            "gates": {{"strict": {{"max_unverified_build_reuse": 0}}}},
+            "builds": {{"default": {{"incremental": True}}}},
+        }}
+        """,
+    )
+    native_config = config_path.read_text()
+
+    def compile_run(run_id, *, rebuild=False, expected=0):
+        cfg, files, plan, provider = _make_plan(root, run_id)
+        gen(config=cfg, files=files, plan=plan, provider=provider, rebuild=rebuild)
+        run_path = run_dir(root, run_id)
+        result = subprocess.run(
+            ["make", "-f", str(run_path / "run.mk"), "build"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (result.returncode == 0) == (expected == 0), result.stdout + result.stderr
+        return root / build_path("default", "vcs", plan.builds["default"])
+
+    config_path.write_text(native_config.replace('"incremental": True', '"reuse": True'))
+    stable = compile_run("stable")
+    config_path.write_text(native_config)
+    directory = compile_run("initial")
+    assert stable != directory and (stable / ".ok").exists()
+    stable_mtime = lower.stat().st_mtime_ns
+    higher.unlink()
+    assert compile_run("exposed") == directory
+    state = directory / ".native-state"
+    assert "reason=include, search or generated input changed" in state.read_text()
+    assert "warm" not in (directory / "build.log").read_text()
+    assert lower.stat().st_mtime_ns == stable_mtime
+
+    previous = source.stat()
+    source.write_text(source.read_text() + "// changed after a successful snapshot\n")
+    os.utime(source, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    failure = _write(root / "fail", "")
+    assert compile_run("failure", expected=2) == directory
+    assert not (directory / ".ok").exists() and not state.exists()
+    failure.unlink()
+    assert compile_run("retry") == directory
+    assert "reason=no successful native build" in state.read_text()
+    assert "warm" not in (directory / "build.log").read_text()
+
+    warning = "build_reused_unverified=true for default/main (earlier unchecked input)"
+    _write(directory / ".reuse-unverified", warning + "\n")
+    with source.open("a") as stream:
+        stream.write("// verified edit\n")
+    assert compile_run("warm-edit") == directory
+    assert "action=incremental" in state.read_text()
+    assert warning in next(run_dir(root, "warm-edit").glob("build-reuse-*/main")).read_text()
+    assert compile_run("warm-hit") == directory
+    assert warning in next(run_dir(root, "warm-hit").glob("build-reuse-*/main")).read_text()
+
+    higher.write_text("`define VALUE 1\n")
+    source.write_text(source.read_text().split("// changed after a successful snapshot")[0])
+    assert compile_run("rebuild", rebuild=True) == directory
+    assert not (stable / ".ok").exists()
+    config_path.write_text(native_config.replace('"incremental": True', '"reuse": True'))
+    assert compile_run("stable-rebuild", rebuild=True) == stable
+    assert not (directory / ".ok").exists() and not state.exists()
 
 
 @pytest.mark.parametrize("json_mode", [False, True])

@@ -105,6 +105,7 @@ class BuildKeyResult:
     native_keys: dict[str, str] = field(default_factory=dict)
     native_lib_keys: dict[str, dict[str, str]] = field(default_factory=dict)
     sync_fingerprints: dict[str, str] = field(default_factory=dict)
+    native_checks: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
 
 
 class _HashCache:
@@ -242,12 +243,14 @@ def _feed(hasher: hashlib._Hash | _InputHash, *parts: object) -> None:
 class _InputHash:
     def __init__(self, root: Path, sources: Iterable[Path], *, incremental: bool) -> None:
         self.content = hashlib.sha1()
-        self.native = hashlib.sha1(b"native-incremental-v2\n") if incremental else None
+        self.native = hashlib.sha1(b"native-incremental-v3\n") if incremental else None
         self.sources = frozenset(
             path
             for path in sources
             if incremental and path.is_relative_to(root) and path.suffix.lower() in {".sv", ".v"}
         )
+        self.root = root
+        self.checks: dict[str, str] = {}
 
     def update(self, data: bytes) -> None:
         self.content.update(data)
@@ -263,6 +266,14 @@ class _InputHash:
         _feed(self.content, *parts, digest)
         if self.native is not None and path not in self.sources:
             _feed(self.native, *parts, digest)
+
+    def verify_file(self, path: Path, digest: str) -> bool:
+        if self.native is None or not path.is_relative_to(self.root):
+            return False
+        if path.resolve() != path:
+            return False
+        self.checks[path.relative_to(self.root).as_posix()] = digest
+        return True
 
 
 def _resolve_path(root: Path, resolved_root: Path, raw: str) -> tuple[Path, bool]:
@@ -337,7 +348,10 @@ def _hash_directory(
             reasons.append(f"unreadable file in {label} on A ({rel}: {exc})")
             continue
         if isinstance(hasher, _InputHash):
-            hasher.feed_file(full, tag, label, rel, digest=digest)
+            if hasher.verify_file(full, digest):
+                _feed(hasher.content, tag, label, rel, digest)
+            else:
+                hasher.feed_file(full, tag, label, rel, digest=digest)
         else:
             _feed(hasher, tag, label, rel, digest)
 
@@ -407,19 +421,36 @@ def _dedupe_preserve(items: Iterable[str]) -> list[str]:
     return out
 
 
+def _include_candidates(
+    inc_name: str,
+    including_file: Path,
+    incdir_paths: list[Path],
+    root: Path,
+) -> Iterable[Path]:
+    if os.path.isabs(inc_name):
+        yield Path(os.path.normpath(inc_name))
+    else:
+        for base in (including_file.parent, *incdir_paths, root):
+            yield Path(os.path.normpath(base / inc_name))
+
+
 def _resolve_include(
     inc_name: str,
     including_file: Path,
     incdir_paths: list[Path],
     root: Path,
+    *,
+    hasher: _InputHash | None = None,
 ) -> Path | None:
-    if os.path.isabs(inc_name):
-        cand = Path(os.path.normpath(inc_name))
-        return cand if cand.is_file() else None
-    for base in (including_file.parent, *incdir_paths, root):
-        cand = Path(os.path.normpath(base / inc_name))
-        if cand.is_file():
-            return cand
+    absent = []
+    for candidate in _include_candidates(inc_name, including_file, incdir_paths, root):
+        if candidate.is_file():
+            if hasher is not None:
+                for path in absent:
+                    hasher.verify_file(path, "-")
+            return candidate
+        if hasher is not None and not candidate.exists() and not candidate.is_symlink():
+            absent.append(candidate)
     return None
 
 
@@ -522,7 +553,15 @@ def _hash_option_inputs(
         try:
             if not path.is_file():
                 return False
-            _feed(hasher, tag, cache._cache_key(path), cache.file_sha1(path))
+            digest = cache.file_sha1(path)
+            _feed(
+                hasher.content
+                if isinstance(hasher, _InputHash) and hasher.verify_file(path, digest)
+                else hasher,
+                tag,
+                cache._cache_key(path),
+                digest,
+            )
         except OSError:
             return False
         return True
@@ -683,7 +722,7 @@ def _library_unit_key(
     native_metadata: object = None,
     package_commits: dict[str, object] | None = None,
     b_library_trees: dict[str, str] | None = None,
-) -> tuple[str, str | None, list[str]]:
+) -> tuple[str, str | None, list[str], dict[str, str]]:
     resolution = files.resolution
     assert resolution is not None
     root = config.root.resolve()
@@ -726,7 +765,9 @@ def _library_unit_key(
             )
         for source in resolution.sources:
             pkg = source.pkg
-            if source.lib_name is not None:
+            if source.lib_name is not None and (
+                pkg.git or pkg.b_path or (pkg.root != root and not build.incremental)
+            ):
                 tree, native_tree, tree_reasons = _package_tree(
                     cache,
                     pkg.root,
@@ -816,20 +857,26 @@ def _library_unit_key(
             if "$" in name:
                 reasons.append(f"include path uses B-side env var: {name}")
                 continue
-            header = _resolve_include(name, path, incdirs, path.parent)
+            header = _resolve_include(name, path, incdirs, path.parent, hasher=hasher)
             if header is None:
                 if build.reuse_enabled:
                     reasons.append(f"include not found on A in {path.name}: {name}")
                 continue
             try:
-                header = header.resolve()
-                if not any(header.is_relative_to(allowed) for allowed in include_roots):
+                physical = header.resolve()
+                if not any(physical.is_relative_to(allowed) for allowed in include_roots):
                     reasons.append(f"included file is outside project and package roots: {name}")
                 digest = cache.file_sha1(header)
             except OSError as exc:
                 reasons.append(f"unreadable included file on A ({name}: {exc})")
                 continue
-            _feed(hasher, "resolved include", name, cache._cache_key(header), digest)
+            _feed(
+                hasher.content if hasher.verify_file(header, digest) else hasher,
+                "resolved include",
+                name,
+                cache._cache_key(header),
+                digest,
+            )
             if header not in seen:
                 seen.add(header)
                 inputs.append(header)
@@ -839,6 +886,7 @@ def _library_unit_key(
         hasher.content.hexdigest()[:BUILDKEY_LEN],
         hasher.native.hexdigest()[:BUILDKEY_LEN] if hasher.native is not None else None,
         _dedupe_preserve(reasons),
+        hasher.checks,
     )
 
 
@@ -908,7 +956,7 @@ def _compute_library_keys(
         mode_reasons: list[str] = []
         unit_reasons: dict[str, list[str]] = {}
         for name, deps in graph.items():
-            keys[name], native, reasons = _library_unit_key(
+            keys[name], native, reasons, checks = _library_unit_key(
                 config,
                 backend,
                 units[name],
@@ -924,6 +972,7 @@ def _compute_library_keys(
             )
             if native is not None:
                 native_libraries[name] = native
+                result.native_checks.setdefault(mode, {})[f"lib-{name}"] = checks
             unit_reasons[f"lib-{name}"] = reasons
             mode_reasons.extend(f"library {name}: {item}" for item in reasons)
         result.lib_keys[mode] = keys
@@ -957,7 +1006,7 @@ def _compute_library_keys(
             backend.simv,
             backend.build_with_libs,
         )
-        result.keys[mode], native, reasons = _library_unit_key(
+        result.keys[mode], native, reasons, checks = _library_unit_key(
             config,
             backend,
             units[None],
@@ -977,6 +1026,7 @@ def _compute_library_keys(
         )
         if native is not None:
             result.native_keys[mode] = native
+            result.native_checks.setdefault(mode, {})["main"] = {**link_hasher.checks, **checks}
         if reuse:
             unit_reasons["main"] = _dedupe_preserve([*reasons, *mode_reasons])
             incomplete = {unit: why for unit, why in unit_reasons.items() if why}
@@ -1099,6 +1149,7 @@ def compute_build_keys(
         )
         keys = {}
         native_keys = {}
+        native_checks = {}
         non_reusable = {}
         unverified = {}
         abi = tool_abi or f"{platform.system()} {platform.machine()}"
@@ -1117,7 +1168,7 @@ def compute_build_keys(
                 native_digest=[
                     (relative, digest)
                     for relative, file, digest in entries
-                    if file not in hasher.sources
+                    if file not in hasher.sources and not hasher.verify_file(file, digest)
                 ],
             )
 
@@ -1226,12 +1277,13 @@ def compute_build_keys(
                             included = (
                                 None
                                 if "$" in name
-                                else _resolve_include(name, path, include_dirs, path.parent)
+                                else _resolve_include(
+                                    name, path, include_dirs, path.parent, hasher=hasher
+                                )
                             )
                             if included is None:
                                 reasons.append(f"unverified include in {path.name}: {name}")
                                 continue
-                            included = included.resolve()
                         else:
                             included = (path.parent / name).resolve()
                         pair = (pkg, included)
@@ -1246,14 +1298,15 @@ def compute_build_keys(
                             reasons.append(f"include escapes known roots: {name}")
                         seen.add(pair)
                         pending.append(pair)
+                        digest = fingerprint(included)
                         _feed(
-                            hasher,
+                            hasher.content if hasher.verify_file(included, digest) else hasher,
                             "adjacent_header",
                             pkg.name,
                             cache._cache_key(included)
                             if build_cfg.reuse_enabled
                             else included.relative_to(pkg.root).as_posix(),
-                            fingerprint(included),
+                            digest,
                         )
             except OSError as exc:
                 raise ConfigError(f"cannot fingerprint unified package input: {exc}") from exc
@@ -1267,6 +1320,7 @@ def compute_build_keys(
             keys[mode] = hasher.content.hexdigest()[:BUILDKEY_LEN]
             if hasher.native is not None:
                 native_keys[mode] = hasher.native.hexdigest()[:BUILDKEY_LEN]
+                native_checks[mode] = {"main": hasher.checks}
         if save_cache:
             cache.save()
         return BuildKeyResult(
@@ -1275,6 +1329,7 @@ def compute_build_keys(
             unverified=unverified,
             native_keys=native_keys,
             sync_fingerprints=cache.fingerprints if native_keys else {},
+            native_checks=native_checks,
         )
 
     all_groups = list(GROUPS) + sorted(set(files.groups) - set(GROUPS))
@@ -1283,6 +1338,7 @@ def compute_build_keys(
 
     keys: dict[str, str] = {}
     native_keys: dict[str, str] = {}
+    native_checks = {}
     non_reusable: dict[str, list[str]] = {}
     unverified: dict[str, dict[str, list[str]]] = {}
     includes_cache: dict[Path, list[str]] = {}
@@ -1433,7 +1489,7 @@ def compute_build_keys(
         # Recursively hash SV `include "..." headers referenced by source files
         seen_includes: set[Path] = set()
         queue: list[Path] = list(source_paths)
-        resolved_inc_digests: list[tuple[str, str]] = []
+        resolved_inc_digests: list[tuple[str, Path, str]] = []
         while queue:
             src_file = queue.pop(0)
             names = (
@@ -1445,7 +1501,7 @@ def compute_build_keys(
                 if "$" in inc_name:
                     reasons.append(f"include path uses B-side env var: {inc_name}")
                     continue
-                inc_full = _resolve_include(inc_name, src_file, incdir_paths, root)
+                inc_full = _resolve_include(inc_name, src_file, incdir_paths, root, hasher=hasher)
                 if inc_full is None:
                     if build_cfg.reuse_enabled:
                         reasons.append(f"include not found on A in {src_file.name}: {inc_name}")
@@ -1462,9 +1518,14 @@ def compute_build_keys(
                 except OSError as exc:
                     reasons.append(f"unreadable included file on A ({inc_name}: {exc})")
                     continue
-                resolved_inc_digests.append((cache._cache_key(inc_full), digest))
-        for inc_key, digest in sorted(resolved_inc_digests):
-            _feed(hasher, "include_file", inc_key, digest)
+                resolved_inc_digests.append((cache._cache_key(inc_full), inc_full, digest))
+        for inc_key, inc_path, digest in sorted(resolved_inc_digests):
+            _feed(
+                hasher.content if hasher.verify_file(inc_path, digest) else hasher,
+                "include_file",
+                inc_key,
+                digest,
+            )
 
         if reasons:
             unique_reasons = _dedupe_preserve(reasons)
@@ -1477,6 +1538,7 @@ def compute_build_keys(
         keys[mode] = hasher.content.hexdigest()[:BUILDKEY_LEN]
         if hasher.native is not None:
             native_keys[mode] = hasher.native.hexdigest()[:BUILDKEY_LEN]
+            native_checks[mode] = {"main": hasher.checks}
 
     if save_cache:
         cache.save()
@@ -1486,6 +1548,7 @@ def compute_build_keys(
         unverified=unverified,
         native_keys=native_keys,
         sync_fingerprints=cache.fingerprints if native_keys else {},
+        native_checks=native_checks,
     )
 
 

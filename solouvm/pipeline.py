@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import select
 import shlex
 import shutil
 import socket
@@ -47,6 +48,7 @@ from solouvm.gen.libraries import (
 )
 from solouvm.gen.makefile import backend_for_version_probe, generation_absolute_root
 from solouvm.gen.pkg import PkgFileList, check_external_packages, package_files
+from solouvm.gen.scripts import BUILD_LOCK_SH
 from solouvm.history import (
     capture_env,
     controller_is_active,
@@ -66,7 +68,7 @@ from solouvm.judge import judge_completed_attempt, judge_exit_code, judge_run, w
 from solouvm.judge.facts import FactsError, parse_facts
 from solouvm.model import Bug, Case, Facts, Job, Plan, Result
 from solouvm.packages import collect_project_files, package_snapshot, package_sync_files
-from solouvm.paths import build_path, root_build_key
+from solouvm.paths import build_path, lib_build_path, root_build_key
 from solouvm.plan import check_plan_packages, enforce_job_limit, read_plan, write_plan
 from solouvm.providers import get_provider
 from solouvm.providers.sync_git import GitSync
@@ -238,6 +240,7 @@ in_use() {
 """
 _REMOVE_BUILD_CACHE_SH = (
     _CACHE_IN_USE_SH
+    + BUILD_LOCK_SH
     + r"""
 directory=$1
 guard="$directory.guard.lock"
@@ -246,11 +249,15 @@ guard="$directory.guard.lock"
 for path in "$@"; do
     [ ! -L "$path" ] || exit 3
 done
-mkdir "$guard" || exit 3
-trap 'rmdir "$guard"' EXIT
+guard_owner="$guard/owner.$$.$RANDOM"
+acquire_build_lock "$guard" "$guard_owner" || exit 3
+guard_heartbeat=$lock_heartbeat_pid
+trap 'release_build_lock "$guard" "$guard_owner" "$guard_heartbeat"' EXIT
 in_use "$directory" && exit 3
-mkdir "$directory.lock" || exit 3
-trap 'rmdir "$directory.lock" "$guard"' EXIT
+worker_owner="$directory.lock/owner.$$.$RANDOM"
+acquire_build_lock "$directory.lock" "$worker_owner" || exit 3
+trap 'release_build_lock "$directory.lock" "$worker_owner" "$lock_heartbeat_pid";
+      release_build_lock "$guard" "$guard_owner" "$guard_heartbeat"' EXIT
 case "$directory" in
     .solouvm/build/libs/uvm/*|.solouvm/build/libs/_solouvm_uvm/*)
         if [ ! -f "$directory/filelist.f" ]; then
@@ -265,35 +272,41 @@ esac
 rm -rf -- "$directory"
 """
 )
-_CLEAN_STALE_LOCKS_SH = r"""
+_CLEAN_STALE_LOCKS_SH = (
+    BUILD_LOCK_SH
+    + r"""
 set -e -o pipefail
-host=$(hostname -s 2>/dev/null || hostname)
-host=${host%%.*}
 [ -d .solouvm ] || exit 0
 find .solouvm \( -type d -name '*.lock' -prune -print0 \) -o \
     \( -type f -path '*/.users/*' -print0 \) |
     while IFS= read -r -d '' entry; do
-        record=$entry
-        [ ! -d "$entry" ] || record="$entry/owner"
-        owner_host= owner_pid= expires=
-        if [ -f "$record" ]; then
-            read -r owner_host owner_pid expires _ < "$record" || true
-        fi
-        [ "$record" = "$entry" ] || expires=
-        if [ "${owner_host%%.*}" = "$host" ] && [[ $owner_pid =~ ^[1-9][0-9]*$ ]]; then
-            if kill -0 "$owner_pid" 2>/dev/null; then continue; fi
-        elif [[ $expires =~ ^[1-9][0-9]*$ ]]; then
-            [ "$(date +%s)" -ge "$expires" ] || continue
+        if [ -d "$entry" ]; then
+            reap_stale_lock "$entry" || continue
         else
-            [ -n "$(find "$entry" -prune -mtime +6 -print)" ] || continue
+            lock_owner_dead "$entry" && rm "$entry" 2>/dev/null || continue
         fi
-        expired="$entry.stale.$$"
-        if mv "$entry" "$expired" 2>/dev/null; then
-            rm -rf -- "$expired"
-            printf '%s\n' "$entry"
-        fi
+        printf '%s\n' "$entry"
     done
 """
+)
+
+_BUILD_SESSION_LOCK_SH = (
+    BUILD_LOCK_SH
+    + r"""
+set -e
+guard=$1
+mkdir -p "${guard%/*}"
+record="$guard/owner.$$.$RANDOM"
+until acquire_build_lock "$guard" "$record"; do
+    [ "$?" -eq 1 ] || exit 2
+    reap_stale_lock "$guard" || { printf 'busy\n'; exit 3; }
+done
+trap 'release_build_lock "$guard" "$record" "$lock_heartbeat_pid"' EXIT
+trap 'exit 130' HUP INT TERM
+printf 'ready\n'
+cat >/dev/null
+"""
+)
 
 
 def _probe_stdout(
@@ -850,11 +863,9 @@ def gen(
                 eff_provider.sync.push_files(
                     eff_provider.transport, str(root), package_inputs, timeout=300
                 )
-        bk = compute_build_keys(
-            config=config,
+        key_options = dict(
             files=files,
             backend=backend,
-            modes=used_modes,
             run_id=plan.run_id,
             sim_version=key_sim_version,
             solouvm_version=solouvm_version,
@@ -867,8 +878,38 @@ def gen(
                 config, eff_provider, files, reuse=bool(plan.build_reuse), b_root=b_root
             ),
         )
+        bk = compute_build_keys(config=config, modes=used_modes, **key_options)
         rebuild_salt = uuid4().hex if rebuild else None
         _set_plan_builds(config, eff_provider, plan, bk, b_root, rebuild_salt=rebuild_salt)
+        invalidated_builds = {}
+        if rebuild and plan.build_reuse and backend.family in {"vcs", "questa", "xezim"}:
+            assert b_root is not None
+            alternate_config = replace(
+                config,
+                builds={
+                    mode: replace(build, reuse=True, incremental=not build.incremental)
+                    for mode, build in config.builds.items()
+                },
+            )
+            alternate = compute_build_keys(
+                config=alternate_config, modes=plan.build_reuse, save_cache=False, **key_options
+            )
+            main_keys = _pkg_build_keys(
+                config, eff_provider, plan, {**alternate.keys, **alternate.native_keys}, b_root
+            )
+            library_keys = {**alternate.lib_keys, **alternate.native_lib_keys}
+            invalidated_builds = {
+                mode: {
+                    "main": build_path(mode, plan.simulator, key),
+                    **{
+                        f"lib-{name}": lib_build_path(
+                            name, mode, plan.simulator, root_build_key(library_key, b_root)
+                        )
+                        for name, library_key in library_keys.get(mode, {}).items()
+                    },
+                }
+                for mode, key in main_keys.items()
+            }
 
         for mode, reasons in bk.non_reusable.items():
             if reasons and mode not in plan.build_reuse:
@@ -895,6 +936,8 @@ def gen(
             ),
             unverified=bk.unverified,
             sync_fingerprints=bk.sync_fingerprints,
+            native_checks=bk.native_checks,
+            invalidated_builds=invalidated_builds,
             untracked_hook=(
                 hooks.is_enabled() and hooks.find_hook(root, "pre", "build") is not None
             ),
@@ -1705,15 +1748,51 @@ def _protect_build_hook(operation):
     @wraps(operation)
     def guarded(**kwargs):
         config, provider = kwargs["config"], kwargs["provider"]
-        if kwargs.get("dry_run") or hooks.find_hook(config.root, "pre", "build") is None:
+        transport = provider.transport
+        has_hook = hooks.is_enabled() and hooks.find_hook(config.root, "pre", "build") is not None
+        native = any(
+            mode in config.builds and config.builds[mode].incremental
+            for mode in kwargs.get("modes") or kwargs["plan"].builds
+        )
+        session_transport = isinstance(transport, (LocalTransport, SshTransport))
+        protect_native = native and not kwargs.get("detach") and session_transport
+        if kwargs.get("dry_run") or not (has_hook or protect_native):
             return operation(**kwargs)
-        if kwargs.get("detach"):
+        if has_hook and kwargs.get("detach"):
             raise ConfigError(
                 "detached runs do not support a pre:build hook that can change shared inputs",
                 hint="run in the foreground",
             )
-        transport = provider.transport
         guard = f"{_b_root(config, provider, timeout=30)}/.solouvm/build/.pre-build-hook.guard.lock"
+        if isinstance(transport, (LocalTransport, SshTransport)):
+            process = transport.spawn(
+                ["bash", "-c", _BUILD_SESSION_LOCK_SH, "solouvm", guard],
+                cwd="/",
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            assert process.stdin is not None and process.stdout is not None
+            try:
+                readable, _, _ = select.select([process.stdout], [], [], 30)
+                state = process.stdout.readline().strip() if readable else b""
+                if state == b"busy":
+                    raise RunActiveError("another operation holds the shared build input lock on B")
+                if state != b"ready":
+                    raise InfraError("could not acquire the shared build input lock on B")
+                return operation(**kwargs)
+            finally:
+                process.stdin.close()
+                process.stdout.close()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
         identity = f"{socket.gethostname().split('.')[0]} {os.getpid()} {uuid4().hex}"
         rc = transport.exec(
             [

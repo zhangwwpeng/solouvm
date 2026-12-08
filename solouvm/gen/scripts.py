@@ -26,6 +26,145 @@ build_output_ready() {
 }
 """
 
+VCS_ENV_SH = r"""
+vcs_environment() {
+    local name
+    local environment=()
+    local site_variables=()
+    read -r -a site_variables <<< "${SOLOUVM_VCS_ENV:-}"
+    for name in PATH HOME USER LOGNAME SHELL TMPDIR TMP TEMP \
+        LD_LIBRARY_PATH LD_PRELOAD LIBRARY_PATH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH \
+        CC CXX CFLAGS CXXFLAGS LDFLAGS \
+        VCS_HOME VCS_ARCH_OVERRIDE VCS_TARGET_ARCH VCS_ARCH VCS_CC VCS_CXX VCS_LD \
+        VCS_MODE VCS_PLATFORM VCS_UVM_HOME UVM_HOME VIP_HOME VERDI_HOME NOVAS_HOME \
+        SYNOPSYS SYNOPSYS_HOME SYNOPSYS_SIM_SETUP SNPSLMD_LICENSE_FILE LM_LICENSE_FILE \
+        SNPSLMD_QUEUE CDS_LIC_FILE SOLOUVM_ROOT SOLOUVM_OUTDIR \
+        ${site_variables[@]+"${site_variables[@]}"}; do
+        [[ $name =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || continue
+        if [ "${!name+x}" = x ]; then environment+=("$name=${!name}"); fi
+    done
+    env -i LC_ALL=C TZ=UTC "${environment[@]}" "$@"
+}
+"""
+
+BUILD_LOCK_SH = r"""
+lock_host() {
+    hostname
+}
+
+lock_boot() {
+    local boot
+    if [ -r /proc/sys/kernel/random/boot_id ] &&
+        read -r boot < /proc/sys/kernel/random/boot_id; then
+        printf '%s\n' "$boot"
+    else
+        boot=$(LC_ALL=C TZ=UTC /usr/sbin/sysctl -n kern.boottime 2>/dev/null) || return 1
+        printf '%s\n' "${boot%%\}*}" | tr -d '[:space:]'
+    fi
+}
+
+lock_start_time() {
+    local pid=$1 stat
+    local fields=()
+    if [ -d /proc/self ]; then
+        read -r stat 2>/dev/null < "/proc/$pid/stat" || return 1
+        read -r -a fields <<< "${stat##*) }"
+        [ "${fields[0]-}" != Z ] && [ -n "${fields[19]-}" ] || return 1
+        printf '%s\n' "${fields[19]}"
+    else
+        stat=$(LC_ALL=C TZ=UTC command -p ps -p "$pid" -o state= -o lstart=) || return 1
+        read -r -a fields <<< "$stat"
+        [[ ${fields[0]-} != Z* ]] && [ "${#fields[@]}" -gt 1 ] || return 1
+        printf '%s\n' "${fields[*]:1}" | tr ' ' '-'
+    fi
+}
+
+write_lock_owner() {
+    local record=$1 pid=$2 boot start
+    boot=$(lock_boot) && [ -n "$boot" ] || return 1
+    start=$(lock_start_time "$pid") || return 1
+    printf 'v2 %s %s %s %s\n' "$(lock_host)" "$boot" "$pid" "$start" > "$record"
+}
+
+lock_owner_dead() {
+    local record=$1 version owner_host boot pid start expires current
+    if [ ! -f "$record" ]; then return 1; fi
+    read -r version owner_host boot pid start 2>/dev/null < "$record" || return 1
+    current=$(lock_host)
+    if [ "$version" = v2 ]; then
+        [ "$owner_host" = "$current" ] && [[ $pid =~ ^[1-9][0-9]*$ ]] &&
+            [ -n "$boot" ] && [ -n "$start" ] || return 1
+        current=$(lock_boot)
+        [ -n "$current" ] || return 1
+        [ "$boot" = "$current" ] || return 0
+        if current=$(lock_start_time "$pid"); then
+            [ "$start" != "$current" ]
+        else
+            current=$(LC_ALL=C command -p ps -p "$pid" -o stat= 2>/dev/null) || current=
+            read -r current _ <<< "$current"
+            [[ $current == Z* ]] || { [ -z "$current" ] && ! kill -0 "$pid" 2>/dev/null; }
+        fi
+    else
+        expires=$boot
+        pid=$owner_host
+        if [ "${version%%.*}" = "${current%%.*}" ] && [[ $pid =~ ^[1-9][0-9]*$ ]]; then
+            ! kill -0 "$pid" 2>/dev/null
+        elif [[ $record == */.users/* && $expires =~ ^[1-9][0-9]*$ ]]; then
+            [ "$(date +%s)" -ge "$expires" ]
+        else
+            return 1
+        fi
+    fi
+}
+
+start_lock_heartbeat() {
+    local record=$1
+    (
+        while sleep 5 && [ -f "$record" ] && ! lock_owner_dead "$record"; do
+            touch -c "$record" || exit
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    lock_heartbeat_pid=$!
+}
+
+acquire_build_lock() {
+    local directory=$1 record=$2
+    if ! mkdir "$directory" 2>/dev/null; then return 1; fi
+    if ! write_lock_owner "$record" "$$"; then
+        rm -f "$record"
+        command -p rmdir "$directory"
+        return 2
+    fi
+    start_lock_heartbeat "$record"
+}
+
+release_build_lock() {
+    local directory=$1 record=$2 heartbeat=$3
+    kill "$heartbeat" 2>/dev/null || true
+    if rm "$record" 2>/dev/null; then command -p rmdir "$directory" 2>/dev/null || true; fi
+}
+
+reap_stale_lock() {
+    local directory=$1 record found=0
+    [ -d "$directory" ] && [ ! -L "$directory" ] || return 1
+    for record in "$directory"/owner.* "$directory"/owner; do
+        [ -f "$record" ] || continue
+        lock_owner_dead "$record" || return 1
+    done
+    for record in "$directory"/owner.* "$directory"/owner; do
+        [ -f "$record" ] || continue
+        lock_owner_dead "$record" && rm "$record" 2>/dev/null || return 1
+        found=1
+    done
+    if [ "$found" -eq 1 ] ||
+        [ -n "$(command -p find "$directory" -prune -mmin +1 -print)" ]; then
+        command -p rmdir "$directory" 2>/dev/null
+    else
+        return 1
+    fi
+}
+"""
+
 RUN_JOB_SH = (
     r"""#!/usr/bin/env bash
 # generated by solouvm __SOLOUVM_VERSION__ -- do not edit
@@ -49,11 +188,15 @@ pre_cmd=""
 post_cmd=""
 mem_limit=""
 env_items=()
+vcs_env=0
+questa_session=""
 output_kind=none
 build_output=""
 
 """
     + BUILD_OUTPUT_READY_SH
+    + VCS_ENV_SH
+    + BUILD_LOCK_SH
     + r"""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -107,6 +250,10 @@ while [ $# -gt 0 ]; do
             hang_s="$2"; shift 2 ;;
         --lock)
             lock=1; shift ;;
+        --vcs-env)
+            vcs_env=1; shift ;;
+        --questa-session)
+            questa_session=$2; shift 2 ;;
         --build-output)
             if [ $# -lt 3 ]; then
                 echo "[error] option $1 requires a kind and a path" >&2
@@ -275,6 +422,8 @@ fi
 host=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo unknown)
 lock_dir="${abs_dir}.lock"
 lock_held=0
+lock_record="$lock_dir/owner.$$.$RANDOM"
+child_lock_record="$lock_record.child"
 tmp_dir=""
 child_pid=""
 timeout_wd_pid=""
@@ -359,7 +508,8 @@ cleanup_resources() {
         rm -rf "$tmp_dir" 2>/dev/null || true
     fi
     if [ "${lock_held:-0}" -eq 1 ]; then
-        rm -rf "$lock_dir" 2>/dev/null || true
+        rm -f "$child_lock_record"
+        release_build_lock "$lock_dir" "$lock_record" "$lock_heartbeat_pid"
         lock_held=0
     fi
 }
@@ -408,25 +558,9 @@ trap 'cleanup_resources' EXIT
 
 if [ "$lock" -eq 1 ]; then
     lock_start=$(date +%s)
-    while ! mkdir "$lock_dir" 2>/dev/null; do
-        owner_file="$lock_dir/owner"
-        if [ ! -f "$owner_file" ]; then
-            sleep 0.1
-        fi
-        if [ -f "$owner_file" ]; then
-            owner_host=""
-            owner_pid=""
-            read -r owner_host owner_pid _ < "$owner_file" 2>/dev/null || true
-            if [ -n "$owner_host" ] && [ "${owner_host%%.*}" = "${host%%.*}" ] \
-                && [ -n "$owner_pid" ] && [[ "$owner_pid" =~ ^[0-9]+$ ]] \
-                && ! kill -0 "$owner_pid" 2>/dev/null; then
-                stale_dir="${lock_dir}.stale.$$"
-                if mv "$lock_dir" "$stale_dir" 2>/dev/null; then
-                    rm -rf "$stale_dir" 2>/dev/null || true
-                    continue
-                fi
-            fi
-        fi
+    until acquire_build_lock "$lock_dir" "$lock_record"; do
+        [ "$?" -ne 2 ] || exit 2
+        if reap_stale_lock "$lock_dir"; then continue; fi
         if [ -n "$timeout_s" ]; then
             now_s=$(date +%s)
             if LC_ALL=C awk "BEGIN {exit !(($now_s - $lock_start) >= $timeout_s)}"; then
@@ -437,7 +571,6 @@ if [ "$lock" -eq 1 ]; then
         sleep 1
     done
     lock_held=1
-    printf '%s %s %s\n' "$host" "$$" "$run_id" > "$lock_dir/owner"
     if [ -n "$b_root" ]; then
         stamp="$abs_dir/.b-root"
         if [ -e "$stamp" ] || [ -L "$stamp" ]; then
@@ -487,6 +620,13 @@ cd "$abs_dir" || {
 : > "$log_path"
 
 hook_rc=0
+if [ -n "$questa_session" ]; then
+    if ! (mkdir qrun.out && cp -R "$SOLOUVM_ROOT/$questa_session/." qrun.out/); then
+        echo "[error] cannot prepare Questa session in $abs_dir" >&2
+        echo "[error] cannot prepare Questa session in $abs_dir" >> "$log_path"
+        hook_rc=2
+    fi
+fi
 if [ -n "$setup_cmd" ]; then
     eval "$setup_cmd" >>"$log_path" 2>&1 || hook_rc=$?
 fi
@@ -512,6 +652,10 @@ signal_name=""
 if [ "$hook_rc" -ne 0 ]; then
     rc="$hook_rc"
 else
+    if [ "$vcs_env" -eq 1 ]; then
+        vcs_normalized=$(declare -f vcs_environment)
+        cmd=(bash -c "$vcs_normalized"$'\n''vcs_environment "$@"' _ "${cmd[@]}")
+    fi
     if [ -n "$mem_limit" ]; then
         mem_kb=$(LC_ALL=C awk -v v="$mem_limit" 'BEGIN {
             s = toupper(v);
@@ -550,6 +694,9 @@ else
         "${cmd[@]}" </dev/null >>"$log_path" 2>&1 &
         child_pid=$!
         set +m
+    fi
+    if [ "$lock_held" -eq 1 ]; then
+        write_lock_owner "$child_lock_record" "$child_pid" || rm -f "$child_lock_record"
     fi
 
     if [ "$timeout_active" -eq 1 ] && [ "$timeout_impl" = "builtin" ]; then
@@ -744,26 +891,17 @@ main_ready() {
 """
 )
 
-REAP_STALE_LOCK_SH = r"""
-reap_stale_lock() {
-    local candidate=$1 owner_host owner_pid
-    [ -r "$candidate/owner" ] || return 1
-    read -r owner_host owner_pid _ < "$candidate/owner" || return 1
-    [ "${owner_host%%.*}" = "$host" ] && [[ $owner_pid =~ ^[1-9][0-9]*$ ]] &&
-        ! kill -0 "$owner_pid" 2>/dev/null &&
-        mv "$candidate" "$candidate.stale.$$" 2>/dev/null || return 1
-    rm -rf "$candidate.stale.$$"
-}
-"""
-
 LIB_JOB_SH = (
     "#!/usr/bin/env bash\nset -eu\nmode=$1\nshift\n"
+    + VCS_ENV_SH
     + r"""
 reuse=0
 force_rebuild=0
 rebuild_once=0
 revision=
 native_inputs=
+invalidate_directory=
+reuse_warning=
 if [ "$mode" = native-tool ]; then
     tool=$1
     shift
@@ -775,12 +913,17 @@ if [ "$mode" = native-tool ]; then
         xezim:1) flags=(--no-cache) ;;
         xezim:*) flags=(--cache --cache-dir "$PWD/xezim.cache") ;;
     esac
+    if [ "$tool" = vcs ]; then
+        vcs_environment "$@" ${flags[@]+"${flags[@]}"}
+        exit
+    fi
     exec "$@" ${flags[@]+"${flags[@]}"}
 fi
 while :; do
     case "${1:-}" in
         --rebuild) rebuild_once=1; shift ;;
         --rebuild-now) force_rebuild=1; shift ;;
+        --invalidate-build) invalidate_directory=$2; shift 2 ;;
         --content-key) revision=$2; shift 2 ;;
         --native-inputs) native_inputs=$2; shift 2 ;;
         *) break ;;
@@ -797,7 +940,7 @@ if [ "${1:-}" = --reuse ]; then
 fi
 """
     + LIB_READY_SH
-    + REAP_STALE_LOCK_SH
+    + BUILD_LOCK_SH
     + r"""
 mode_directory=$1
 shift
@@ -841,15 +984,15 @@ host=${host%%.*}
 deadline=$((SECONDS + limit))
 guard=
 users=()
+user_heartbeats=()
 lock_build() {
-    local candidate="$1.guard.lock" failure
-    while ! failure=$(LC_ALL=C mkdir -- "$candidate" 2>&1); do
-        case "$failure" in
-            *": File exists") ;;
-            *) infra "cannot create build guard $candidate: $failure" ;;
-        esac
-        if [ -L "$candidate" ] || [ -f "$candidate" ]; then
-            infra "invalid build guard $candidate"
+    local candidate="$1.guard.lock" record
+    record="$candidate/owner.$$.$RANDOM"
+    until acquire_build_lock "$candidate" "$record"; do
+        [ "$?" -eq 1 ] && [ ! -L "$candidate" ] ||
+            infra "cannot create build guard $candidate"
+        if [ ! -d "$candidate" ] && [ ! -w "${candidate%/*}" ]; then
+            infra "cannot create build guard $candidate"
         fi
         if reap_stale_lock "$candidate"; then
             continue
@@ -858,19 +1001,22 @@ lock_build() {
         sleep 0.1
     done
     guard=$candidate
-    printf '%s %s\n' "$host" "$$" > "$guard/owner"
+    guard_record=$record
+    guard_heartbeat=$lock_heartbeat_pid
 }
 
 unlock_build() {
     if [ -n "$guard" ]; then
-        rm -f "$guard/owner"
-        rmdir "$guard"
+        release_build_lock "$guard" "$guard_record" "$guard_heartbeat"
         guard=
     fi
 }
 
 cleanup() {
-    local user
+    local user heartbeat
+    for heartbeat in ${user_heartbeats[@]+"${user_heartbeats[@]}"}; do
+        kill "$heartbeat" 2>/dev/null || true
+    done
     for user in ${users[@]+"${users[@]}"}; do
         rm -f "$user"
     done
@@ -880,24 +1026,24 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 register_user() {
-    local directory=$1 user expires
+    local directory=$1 user
     mkdir -p "$directory/.users"
-    user="$directory/.users/$host.$$"
-    expires=$(($(date +%s) + limit + 604800))
-    printf '%s %s %s\n' "$host" "$$" "$expires" > "$user"
+    user="$directory/.users/$host.$$.$RANDOM"
+    write_lock_owner "$user" "$$" || infra "cannot register build user"
+    start_lock_heartbeat "$user"
+    user_heartbeats+=("$lock_heartbeat_pid")
     users+=("$user")
 }
 
 wait_for_users() {
-    local directory=$1 user owner_host owner_pid
+    local directory=$1 user
     while compgen -G "$directory/.users/*" >/dev/null; do
         for user in "$directory"/.users/*; do
-            if [ -f "$user" ] && read -r owner_host owner_pid _ < "$user" &&
-                [ "${owner_host%%.*}" = "$host" ] && [[ $owner_pid =~ ^[1-9][0-9]*$ ]] &&
-                ! kill -0 "$owner_pid" 2>/dev/null; then
+            if lock_owner_dead "$user"; then
                 rm -f -- "$user"
             fi
         done
+        compgen -G "$directory/.users/*" >/dev/null || break
         [ "$SECONDS" -lt "$deadline" ] || infra "build still in use"
         sleep 0.1
     done
@@ -906,7 +1052,7 @@ wait_for_users() {
 record_reuse() {
     local temporary
     [ "$reuse" -eq 1 ] && [ ! -f "$receipt" ] || return 0
-    if [ -r "$mode_directory/.reuse-built" ] &&
+    if [ "${1:-}" != warm ] && [ -r "$mode_directory/.reuse-built" ] &&
         [ "$(cat "$mode_directory/.reuse-built")" = "$receipt" ]; then
         return 0
     fi
@@ -919,32 +1065,58 @@ record_reuse() {
     fi
 }
 
+read_reuse_warning() {
+    local previous=
+    if [ -f "$warning_file" ]; then
+        previous=$(cat "$warning_file")
+    fi
+    if [ -n "$previous" ] && [ "$previous" != "$reuse_warning" ]; then
+        reuse_warning="$previous${reuse_warning:+ // $reuse_warning}"
+    fi
+}
+
+persist_reuse_warning() {
+    if [ -n "$reuse_warning" ]; then
+        printf '%s\n' "$reuse_warning" > "$warning_file.$$"
+        mv -f "$warning_file.$$" "$warning_file"
+    else
+        rm -f "$warning_file"
+    fi
+}
+
 file_second() {
     stat -c %Y -- "$1" 2>/dev/null || stat -f %m "$1"
 }
 
 snapshot_native() {
-    local line path directory stamp digest physical source=0
+    local line path directory stamp digest physical kind=check
     local hash=(sha1sum)
+    local snapshot_hash=(sha256sum)
     if ! command -v sha1sum >/dev/null 2>&1; then hash=(shasum -a 1); fi
+    if ! command -v sha256sum >/dev/null 2>&1; then snapshot_hash=(shasum -a 256); fi
     while IFS= read -r line; do
-        if [ -z "$line" ]; then source=1; continue; fi
+        if [ -z "$line" ]; then kind=input; continue; fi
         path="./${line#*$'\t'}"
-        [ -f "$path" ] && [ ! -L "$path" ] || return 1
-        if [ "$source" -eq 1 ]; then
-            directory=${path%/*}
-            physical=$(cd -P -- "$directory" && pwd -P) || return 1
-            [ "$physical" = "$root${directory#.}" ] || return 1
+        if [[ $line == "-"$'\t'* ]]; then
+            if [ -e "$path" ] || [ -L "$path" ]; then
+                printf 'Unexpected input on B: %s\n' "$path" >&2
+                return 1
+            fi
+            printf 'check\t-\t-\t%s\n' "${path#./}"
+            continue
         fi
+        [ -f "$path" ] && [ ! -L "$path" ] || return 1
+        directory=${path%/*}
+        physical=$(cd -P -- "$directory" && pwd -P) || return 1
+        [ "$physical" = "$root${directory#.}" ] || return 1
         digest=$("${hash[@]}" < "$path") || return 1
         [ "${digest%% *}" = "${line%%$'\t'*}" ] || {
             printf 'Input fingerprint mismatch: %s\n' "$path" >&2
             return 1
         }
-        if [ "$source" -eq 1 ] && [ "${1:-}" != verify ]; then
-            stamp=$(file_second "$path") || return 1
-            printf '%s\t%s\t%s\n' "${digest%% *}" "$stamp" "${path#./}"
-        fi
+        digest=$("${snapshot_hash[@]}" < "$path") || return 1
+        stamp=$(file_second "$path") || return 1
+        printf '%s\t%s\t%s\t%s\n' "$kind" "${digest%% *}" "$stamp" "${path#./}"
     done < "$native_inputs"
 }
 
@@ -956,12 +1128,16 @@ native_reason=
 native_action=cold
 touched=()
 native_state="$mode_directory/.native-state"
+warning_file="$mode_directory/.reuse-unverified"
 
 prepare_native() {
-    local now previous previous_fingerprint sync_changes
+    local now previous previous_fingerprint sync_changes status=0
     [ -n "$revision" ] || return 0
     if [ -n "$native_inputs" ]; then
-        native_snapshot=$(snapshot_native) || infra "B inputs differ from the generated plan"
+        if ! native_snapshot=$(snapshot_native); then
+            rm -f "$mode_directory/.ok" "${receipt%/*}/.ready/${receipt##*/}"
+            infra "B inputs differ from the generated plan"
+        fi
     fi
     if [ "$force_rebuild" -eq 1 ]; then
         native_reason="forced rebuild"
@@ -973,6 +1149,7 @@ prepare_native() {
         read -r previous < "$native_state" || previous=
         previous_fingerprint=$(sed -n '2s/^fingerprint=//p' "$native_state")
         if [[ ! $previous =~ ^watermark=([0-9]+)$ ]] ||
+            ! grep -Fxq 'snapshot=sha256' "$native_state" ||
             [ -z "$previous_fingerprint" ] ||
             ! content_ready "$mode_directory" "$previous_fingerprint"; then
             native_reason="invalid native state"
@@ -986,13 +1163,18 @@ prepare_native() {
         fi
         sync_changes="${native_inputs%%/native-inputs/*}/native-sync-changes"
         [ -r "$sync_changes" ] || sync_changes=/dev/null
-        if ! native_delta=$(awk -F '\t' '
+        native_delta=$(awk -F '\t' '
             FILENAME == ARGV[1] {
-                if ($1 == "input") {
+                if ($1 == "input" || $1 == "check") {
                     path = substr($0, length($1) + length($2) + length($3) + 4)
-                    paths[++count] = path
-                    hashes[path] = $2
-                    stamps[path] = $3
+                    if ($1 == "input") {
+                        paths[++count] = path
+                        hashes[path] = $2
+                        stamps[path] = $3
+                    } else {
+                        checks[path] = $2
+                        ++check_count
+                    }
                 }
                 next
             }
@@ -1003,17 +1185,30 @@ prepare_native() {
                 next
             }
             {
-                path = substr($0, length($1) + length($2) + 3)
-                if (path != paths[++seen] || deleted[path]) exit 1
-                if (hashes[path] != $1 || transferred[path]) print stamps[path] "\t" path
+                path = substr($0, length($1) + length($2) + length($3) + 4)
+                if ($1 == "check") {
+                    if (!(path in checks) || checks[path] != $2 || deleted[path]) changed_check = 1
+                    ++checks_seen
+                    next
+                }
+                if (path != paths[++seen] || deleted[path]) changed_list = 1
+                if (hashes[path] != $2 || stamps[path] != $3 || transferred[path])
+                    print stamps[path] "\t" path
             }
-            END { if (seen != count) exit 1 }
+            END {
+                if (changed_list || seen != count) exit 1
+                if (changed_check || checks_seen != check_count) exit 2
+            }
         ' "$native_state" "$sync_changes" <(if [ -n "$native_snapshot" ]; then
             printf '%s\n' "$native_snapshot"
-        fi)); then
-            native_reason="source list changed (addition, removal, rename or reordering)"
-            return 0
-        fi
+        fi)) || status=$?
+        case $status in
+            0) ;;
+            1) native_reason="source list changed (addition, removal, rename or reordering)"
+               return 0 ;;
+            2) native_reason="include, search or generated input changed"; return 0 ;;
+            *) infra "cannot compare native build snapshots" ;;
+        esac
         native_ready=1
     fi
 }
@@ -1054,26 +1249,27 @@ touch_native() {
 }
 
 write_native_facts() {
-    local target=$1 temporary="$1.$$" path line
+    local target=$1 temporary="$1.$$" path
     {
         printf 'watermark=%s\nfingerprint=%s\naction=%s\n' \
             "$native_watermark" "$revision" "$native_action"
         if [ -n "$native_reason" ]; then printf 'reason=%s\n' "$native_reason"; fi
         for path in ${touched[@]+"${touched[@]}"}; do printf 'touched\t%s\n' "$path"; done
-        if [ -n "$native_snapshot" ]; then
-            while IFS= read -r line; do printf 'input\t%s\n' "$line"; done <<< "$native_snapshot"
-        fi
+        printf 'snapshot=sha256\n'
+        if [ -n "$native_snapshot" ]; then printf '%s\n' "$native_snapshot"; fi
     } > "$temporary"
     mv -f "$temporary" "$target"
 }
 
 record_native_ready() {
-    local facts ready
+    local facts ready current
     [ -n "$revision" ] || return 0
     if [ "$native_action" != reuse ]; then
-        if [ -n "$native_inputs" ] && ! snapshot_native verify; then
-            rm -f "$mode_directory/.ok"
-            infra "B inputs changed during compilation"
+        if [ -n "$native_inputs" ]; then
+            if ! current=$(snapshot_native) || [ "$current" != "$native_snapshot" ]; then
+                rm -f "$mode_directory/.ok"
+                infra "B inputs changed during compilation"
+            fi
         fi
         native_watermark=$(date +%s)
         write_native_facts "$native_state"
@@ -1108,20 +1304,31 @@ if [ "$mode" = consume ]; then
     "$@"
     exit
 fi
-lock_build "$mode_directory"
-if [ "$reuse" -eq 1 ]; then
-    worker_lock="$mode_directory.lock"
-    while [ -d "$worker_lock" ]; do
-        if [ -r "$worker_lock/owner" ] && read -r owner_host owner_pid _ < "$worker_lock/owner" &&
-            [ "${owner_host%%.*}" = "$host" ] && [[ $owner_pid =~ ^[1-9][0-9]*$ ]] &&
-            ! kill -0 "$owner_pid" 2>/dev/null; then
-            mv "$worker_lock" "$worker_lock.stale.$$"
-            rm -rf -- "$worker_lock.stale.$$"
+wait_for_worker() {
+    local worker_lock="$1.lock"
+    while [ -e "$worker_lock" ] || [ -L "$worker_lock" ]; do
+        if reap_stale_lock "$worker_lock"; then
             continue
         fi
         [ "$SECONDS" -lt "$deadline" ] || infra "build worker still locked"
         sleep 0.1
     done
+}
+
+if [ -n "$invalidate_directory" ] && [ "$invalidate_directory" != "$mode_directory" ] &&
+    [ ! -f "$rebuilt" ] && [ -d "$invalidate_directory" ]; then
+    lock_build "$invalidate_directory"
+    wait_for_worker "$invalidate_directory"
+    wait_for_users "$invalidate_directory"
+    if [ ! -f "$invalidate_directory/.b-root" ] ||
+        [ "$(cat "$invalidate_directory/.b-root")" = "$root" ]; then
+        rm -f "$invalidate_directory"/{.ok,.content-key,.native-state}
+    fi
+    unlock_build
+fi
+lock_build "$mode_directory"
+if [ "$reuse" -eq 1 ]; then
+    wait_for_worker "$mode_directory"
 fi
 if [ "$mode" = clean ]; then
     [ ! -e "$mode_directory.lock" ] || infra "build still locked"
@@ -1150,6 +1357,8 @@ if [ "$mode" = library ]; then
         [ -r "$mode_directory/.work/.lib-refs" ] &&
         [ "$(cat "$mode_directory/.work/.lib-refs")" = "$signatures" ]; then
         if content_ready "$mode_directory" "$revision"; then
+            read_reuse_warning
+            persist_reuse_warning
             record_reuse
             native_action=reuse
             record_native_ready
@@ -1169,6 +1378,8 @@ if [ "$mode" = library ]; then
     printf '%s\n' "$signatures" > "$mode_directory/.work/.lib-refs"
 elif [ "$allow_hit" -eq 1 ] &&
     main_ready "$mode_directory" ${dependencies[@]+"${dependencies[@]}"}; then
+    read_reuse_warning
+    persist_reuse_warning
     record_reuse
     native_action=reuse
     record_native_ready
@@ -1209,7 +1420,16 @@ if [ -n "$revision" ]; then
     export SOLOUVM_NATIVE_REBUILD=$((rebuild_once * force_rebuild))
 fi
 "$@"
+if [ "$reuse" -eq 1 ]; then
+    if [ "$keep_native" -eq 1 ]; then
+        read_reuse_warning
+    fi
+    persist_reuse_warning
+fi
 record_native_ready
+if [ "$keep_native" -eq 1 ] && [ -n "$reuse_warning" ]; then
+    record_reuse warm
+fi
 if [ "$rebuild_once" -eq 1 ] && [ "$force_rebuild" -eq 1 ]; then
     mkdir -p "${rebuilt%/*}"
     : > "$rebuilt"
@@ -1318,13 +1538,13 @@ if [ "$native" -eq 1 ]; then
     fi
 fi
 """
-    + REAP_STALE_LOCK_SH
+    + VCS_ENV_SH
+    + BUILD_LOCK_SH
     + r"""
 uvm_lock=""
 cleanup_uvm_lock() {
     if [ -n "$uvm_lock" ]; then
-        rm -f "$uvm_lock/owner"
-        rmdir "$uvm_lock" 2>/dev/null || true
+        release_build_lock "$uvm_lock" "$uvm_record" "$uvm_heartbeat"
         uvm_lock=""
     fi
 }
@@ -1332,7 +1552,7 @@ trap cleanup_uvm_lock EXIT
 trap 'exit 130' INT TERM
 
 ensure_uvm_lib() {
-    local setup_file=$1 line uvm_lib uvm_compiled uvm_root deadline index value host
+    local setup_file=$1 line uvm_lib uvm_compiled uvm_root deadline index value
     local builtin_uvm=false
     for ((index = 0; index < ${#ntb_opts[@]}; index++)); do
         case "${ntb_opts[$index]}" in
@@ -1362,10 +1582,10 @@ ensure_uvm_lib() {
         return 0
     fi
     mkdir -p "$(dirname "$uvm_root")"
-    host=$(hostname -s 2>/dev/null || hostname)
-    host=${host%%.*}
     deadline=$((SECONDS + 300))
-    while ! mkdir "$uvm_root.lock" 2>/dev/null; do
+    uvm_record="$uvm_root.lock/owner.$$.$RANDOM"
+    until acquire_build_lock "$uvm_root.lock" "$uvm_record"; do
+        [ "$?" -ne 2 ] || return 2
         if reap_stale_lock "$uvm_root.lock"; then
             continue
         fi
@@ -1376,7 +1596,7 @@ ensure_uvm_lib() {
         sleep 0.1
     done
     uvm_lock="$uvm_root.lock"
-    printf '%s %s\n' "$host" "$$" > "$uvm_lock/owner"
+    uvm_heartbeat=$lock_heartbeat_pid
     if [ ! -f "$uvm_root/.ok" ] || [ ! -d "$uvm_compiled" ]; then
         rm -rf "$uvm_root/.work" "$uvm_root/.ok"
         mkdir -p "$uvm_root/.work"
@@ -1385,7 +1605,7 @@ ensure_uvm_lib() {
             "${ntb_opts[*]}" "$uvm_lib"
         (
             cd "$uvm_root/.work"
-            env SYNOPSYS_SIM_SETUP=../synopsys_sim.setup \
+            SYNOPSYS_SIM_SETUP=../synopsys_sim.setup vcs_environment \
                 vlogan -full64 -sverilog -kdb -timescale=1ns/1ps \
                 "${ntb_opts[@]}" -work "$uvm_lib" \
                 ${uvm_args[@]+"${uvm_args[@]}"}
@@ -1403,12 +1623,13 @@ if [ "$kind" = library ]; then
     ensure_uvm_lib ../synopsys_sim.setup
     printf '+ vlogan -full64 -sverilog -kdb -timescale=1ns/1ps %s %s -work %s -f %s\n' \
         "${analysis_flags[*]-}" "${ntb_opts[*]-}" "$lib" "$filelist"
-    exec env SYNOPSYS_SIM_SETUP=../synopsys_sim.setup \
+    SYNOPSYS_SIM_SETUP=../synopsys_sim.setup vcs_environment \
         vlogan -full64 -sverilog -kdb -timescale=1ns/1ps \
         ${analysis_flags[@]+"${analysis_flags[@]}"} \
         ${ntb_opts[@]+"${ntb_opts[@]}"} \
         -work "$lib" -f "$filelist" \
         ${extra[@]+"${extra[@]}"}
+    exit
 fi
 
 if [ "$kind" = main ]; then
@@ -1445,7 +1666,7 @@ if [ "$kind" = main ]; then
     done
     printf '+ vlogan -full64 -sverilog -kdb -timescale=1ns/1ps %s %s -f %s\n' \
         "${analysis_flags[*]-}" "${ntb_opts[*]-}" "$filelist"
-    env SYNOPSYS_SIM_SETUP=./synopsys_sim.setup \
+    SYNOPSYS_SIM_SETUP=./synopsys_sim.setup vcs_environment \
         vlogan -full64 -sverilog -kdb -timescale=1ns/1ps \
         ${analysis_flags[@]+"${analysis_flags[@]}"} \
         ${ntb_opts[@]+"${ntb_opts[@]}"} \
@@ -1453,12 +1674,13 @@ if [ "$kind" = main ]; then
         -f "$filelist"
     printf '+ vcs -full64 -kdb -debug_access+all -timescale=1ns/1ps %s %s %s -o %s\n' \
         "${link_flags[*]-}" "${ntb_opts[*]-}" "$top" "$simv"
-    exec env SYNOPSYS_SIM_SETUP=./synopsys_sim.setup \
+    SYNOPSYS_SIM_SETUP=./synopsys_sim.setup vcs_environment \
         vcs -full64 -kdb -debug_access+all -timescale=1ns/1ps \
         ${link_flags[@]+"${link_flags[@]}"} \
         ${ntb_opts[@]+"${ntb_opts[@]}"} \
         "$top" -o "$simv" \
         ${vcs_extra[@]+"${vcs_extra[@]}"}
+    exit
 fi
 
 echo "VCS-LIB-ERROR: unknown mode $kind" >&2

@@ -185,6 +185,7 @@ class LocalTransport:
         argv: Sequence[str],
         *,
         cwd: str = ".",
+        stdin: int = subprocess.DEVNULL,
         stdout: int | None = None,
         stderr: int | None = None,
     ) -> Process:
@@ -198,7 +199,7 @@ class LocalTransport:
             return subprocess.Popen(
                 cmd,
                 cwd=work_dir,
-                stdin=subprocess.DEVNULL,
+                stdin=stdin,
                 stdout=stdout,
                 stderr=stderr,
                 start_new_session=True,

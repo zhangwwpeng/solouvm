@@ -18,7 +18,7 @@ from solouvm.gen.makefile import (
 )
 from solouvm.gen.pkg import PkgFileList, external_packages, package_files
 from solouvm.gen.scripts import LAUNCH_SH, LIB_JOB_SH, RUN_JOB_SH, render_launch, render_run_job
-from solouvm.gen.shell import make_escape, relpath, sh_quote
+from solouvm.gen.shell import check_no_newlines, make_escape, relpath, sh_quote
 from solouvm.packages import package_sync_files
 from solouvm.report.json import atomic_write_text
 
@@ -66,6 +66,8 @@ def write_generated_project_files(
     uvm_keys: dict[str, str] | None = None,
     unverified: dict[str, dict[str, list[str]]] | None = None,
     sync_fingerprints: dict[str, str] | None = None,
+    native_checks: dict[str, dict[str, dict[str, str]]] | None = None,
+    invalidated_builds: dict[str, dict[str, str]] | None = None,
     untracked_hook: bool = False,
     rebuild: bool = False,
 ) -> list[str]:
@@ -132,6 +134,7 @@ def write_generated_project_files(
         for mode, units in (unverified or {}).items()
     }
     fingerprints = sync_fingerprints or {}
+    all_checks = native_checks or {}
     resolved_root = root.resolve()
     for mode in plan.build_contents:
         units = {"main": (build_dirs[mode], files)}
@@ -162,6 +165,11 @@ def write_generated_project_files(
                     inputs.append(f"{fingerprints[path]}\t{path}\n")
                 else:
                     unit_reasons.append(f"unverified native input: {path}")
+            source_paths = {line.rstrip("\n").partition("\t")[2] for line in inputs}
+            for path, digest in sorted(all_checks.get(mode, {}).get(unit, {}).items()):
+                if path not in source_paths:
+                    check_no_newlines(path, field="native input path")
+                    checks.append(f"{digest}\t{path}\n")
             rel = f".solouvm/runs/{plan.run_id}/native-inputs/{mode}/{unit}"
             _write_text(root / rel, "".join([*checks, "\n", *inputs]))
             manifest.append(rel)
@@ -178,6 +186,7 @@ def write_generated_project_files(
         b_root=b_root,
         unverified=reasons,
         rebuild=rebuild,
+        invalidated_builds=invalidated_builds,
     )
     _write_text(root / run_mk_rel, run_mk_text)
     manifest.append(run_mk_rel)

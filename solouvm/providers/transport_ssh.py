@@ -276,6 +276,7 @@ class SshTransport:
         argv: Sequence[str],
         *,
         cwd: str = ".",
+        stdin: int = subprocess.DEVNULL,
         stdout: int | None = None,
         stderr: int | None = None,
     ) -> Process:
@@ -285,7 +286,7 @@ class SshTransport:
         try:
             return subprocess.Popen(
                 full_argv,
-                stdin=subprocess.DEVNULL,
+                stdin=stdin,
                 stdout=stdout,
                 stderr=stderr,
                 start_new_session=True,

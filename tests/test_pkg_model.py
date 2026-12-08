@@ -21,6 +21,7 @@ from solouvm.cli import main
 from solouvm.config import load_config
 from solouvm.errors import ConfigError, RunActiveError
 from solouvm.gen.pkg import check_external_packages, package_files, package_options
+from solouvm.gen.scripts import BUILD_LOCK_SH
 from solouvm.model import Plan
 from solouvm.paths import build_path, lib_build_path, root_build_key
 from solouvm.pipeline import _b_root, _build_ready, build, clean_project, gen, status_run
@@ -1278,6 +1279,39 @@ def test_clean_locks_removes_dead_and_expired_users_but_preserves_live(tmp_path,
         path.relative_to(tmp_path).as_posix() for path in (stale, dead)
     )
     assert live.is_file() and recent.is_file()
+
+
+def test_clean_locks_checks_boot_pid_start_and_ignores_old_live_heartbeat(tmp_path, capsys):
+    _project(tmp_path, "")
+    directory = tmp_path / ".solouvm" / "build"
+    live = directory / "live.lock" / "owner.fixture"
+    _write(live)
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            BUILD_LOCK_SH + '\nwrite_lock_owner "$1" "$2"',
+            "_",
+            str(live),
+            str(os.getpid()),
+        ],
+        check=True,
+    )
+    version, host, boot, pid, start = live.read_text().split()
+    wrong_boot = directory / "previous-boot.lock" / "owner.fixture"
+    recycled_pid = directory / "recycled-pid.lock" / "owner.fixture"
+    foreign_host = directory / "foreign-host.lock" / "owner.fixture"
+    _write(wrong_boot, f"{version} {host} previous-boot {pid} {start}\n")
+    _write(recycled_pid, f"{version} {host} {boot} {pid} previous-process\n")
+    _write(foreign_host, f"{version} other-host {boot} {pid} {start}\n")
+    for owner in (live, foreign_host):
+        os.utime(owner, (1, 1))
+    cleaned = _run(tmp_path, capsys, "clean", "--locks")
+    assert cleaned["removed"] == [
+        ".solouvm/build/previous-boot.lock",
+        ".solouvm/build/recycled-pid.lock",
+    ]
+    assert live.is_file() and foreign_host.is_file()
 
 
 def test_rebuild_main_recovers_full_hostname_worker_lock(tmp_path, capsys) -> None:

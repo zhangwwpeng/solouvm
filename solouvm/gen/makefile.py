@@ -10,6 +10,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from solouvm.backends import TEMPLATE_PLACEHOLDER_RE, with_absolute_fields
+from solouvm.backends.questa import QUESTA
 from solouvm.backends.vcs import split_link_options, uses_builtin_uvm
 from solouvm.errors import ConfigError
 from solouvm.gen.libraries import (
@@ -299,6 +300,7 @@ def _reuse_args(
     reasons: list[str],
     *,
     rebuild: bool = False,
+    invalidate_dir: str = "",
 ) -> tuple[str, ...]:
     if mode not in plan.build_reuse:
         return ()
@@ -308,11 +310,14 @@ def _reuse_args(
         detail = " // ".join(" ".join(reason.splitlines()) for reason in reasons)
         warning = f"build_reused_unverified=true for {mode}/{unit} ({detail})"
     prefix = ("--rebuild",) if rebuild else ()
+    if rebuild and invalidate_dir:
+        prefix = (*prefix, "--invalidate-build", invalidate_dir)
     if mode in plan.build_contents:
+        revision = plan.build_contents[mode][unit]
         prefix = (
             *prefix,
             "--content-key",
-            plan.build_contents[mode][unit],
+            revision,
             "--native-inputs",
             f".solouvm/runs/{plan.run_id}/native-inputs/{mode}/{unit}",
         )
@@ -338,6 +343,7 @@ def _render_library_rules(
     variables: dict[str, str],
     unverified: dict[str, list[str]],
     rebuild: bool,
+    invalidated_builds: dict[str, str],
 ) -> list[str]:
     assert files.resolution is not None
     directories = library_dirs(plan, mode)
@@ -404,6 +410,7 @@ def _render_library_rules(
                 f"lib-{name}",
                 unverified.get(f"lib-{name}", []),
                 rebuild=rebuild,
+                invalidate_dir=invalidated_builds.get(f"lib-{name}", ""),
             ),
         )
         runner = [
@@ -583,6 +590,8 @@ def _render_build_recipe(
         "--timeout",
         timeout_s,
     ]
+    if backend.family == "vcs" and not libraries and not contents:
+        job_args.append("--vcs-env")
     if provider_setup:
         job_args.extend(["--setup", make_escape(provider_setup, field="provider.setup")])
     target = f"$(B_{mode})/.ok:"
@@ -692,6 +701,9 @@ def _render_job_recipe(
         b_root=b_root,
         run_dir=absolute_run_dir,
     )
+    isolated_questa = backend.family == "questa" and backend.run == QUESTA.run
+    if isolated_questa:
+        cmd_tokens[cmd_tokens.index("-outdir") + 1] = "qrun.out"
     if contents and backend.family == "xezim":
         build_ctx = build_placeholders(
             rel_build_dir=rel_build_dir, run_dir=rel_build_dir, config=config, backend=backend
@@ -809,6 +821,10 @@ def _render_job_recipe(
     ]
     if job.hang_s is not None:
         job_args.extend(["--hang", _fmt_seconds(job.hang_s)])
+    if isolated_questa:
+        job_args.extend(
+            ["--questa-session", make_escape(f"{rel_build_dir}/qrun.out", field="Questa session")]
+        )
     if provider_setup:
         job_args.extend(["--setup", make_escape(provider_setup, field="provider.setup")])
     if config.job.pre:
@@ -886,6 +902,7 @@ def render_run_mk(
     b_root: str | None = None,
     unverified: dict[str, dict[str, list[str]]] | None = None,
     rebuild: bool = False,
+    invalidated_builds: dict[str, dict[str, str]] | None = None,
 ) -> str:
     """Render the self-contained per-run ``run.mk`` deterministically (N-11)."""
     files = package_files(config, files)
@@ -956,6 +973,7 @@ def render_run_mk(
     if plan.build_reuse:
         phony_targets.append("force-build-check")
     mode_reasons = unverified or {}
+    invalidated_builds = invalidated_builds or {}
     library_vars: dict[str, dict[str, str]] = {}
     if plan.lib_builds:
         phony_targets.append("force-lib-check")
@@ -1011,6 +1029,7 @@ def render_run_mk(
                     variables=library_vars[mode],
                     unverified=mode_reasons.get(mode, {}),
                     rebuild=rebuild,
+                    invalidated_builds=invalidated_builds.get(mode, {}),
                 )
             )
     mode_pkg_options = {}
@@ -1057,6 +1076,7 @@ def render_run_mk(
                     "main",
                     mode_reasons.get(mode, {}).get("main", []),
                     rebuild=rebuild,
+                    invalidate_dir=invalidated_builds.get(mode, {}).get("main", ""),
                 ),
                 contents=plan.build_contents.get(mode),
             )
