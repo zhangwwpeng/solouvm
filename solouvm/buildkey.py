@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from solouvm.backends.base import Backend
     from solouvm.collect.files import FileList
     from solouvm.config.pkg import Pkg
-    from solouvm.config.schema import Config
+    from solouvm.config.schema import BuildConfig, Config
 
 __all__ = [
     "BUILDKEY_LEN",
@@ -102,6 +102,8 @@ class BuildKeyResult:
     lib_keys: dict[str, dict[str, str]] = field(default_factory=dict)
     uvm_keys: dict[str, str] = field(default_factory=dict)
     unverified: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    native_keys: dict[str, str] = field(default_factory=dict)
+    native_lib_keys: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 class _HashCache:
@@ -112,7 +114,7 @@ class _HashCache:
         self.resolved_root = self.root.resolve()
         self.path = self.root / _CACHE_REL
         self.entries: dict[str, dict[str, object]] = {}
-        self.package_trees: dict[Path, tuple[str, list[str]]] = {}
+        self.package_trees: dict[tuple[Path, frozenset[Path]], tuple[str, str, list[str]]] = {}
         self.dirty = False
         self._load()
 
@@ -227,9 +229,35 @@ def _sha1_file(path: Path) -> str:
     return hasher.hexdigest()
 
 
-def _feed(hasher: hashlib._Hash, *parts: object) -> None:
+def _feed(hasher: hashlib._Hash | _InputHash, *parts: object) -> None:
     line = json.dumps(parts, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     hasher.update(line.encode("utf-8") + b"\n")
+
+
+class _InputHash:
+    def __init__(self, root: Path, sources: Iterable[Path], *, incremental: bool) -> None:
+        self.content = hashlib.sha1()
+        self.native = hashlib.sha1(b"native-incremental-v1\n") if incremental else None
+        self.sources = frozenset(
+            path
+            for path in sources
+            if incremental and path.is_relative_to(root) and path.suffix.lower() in {".sv", ".v"}
+        )
+
+    def update(self, data: bytes) -> None:
+        self.content.update(data)
+        if self.native is not None:
+            self.native.update(data)
+
+    def feed_split(self, *parts: object, digest: object, native_digest: object) -> None:
+        _feed(self.content, *parts, digest)
+        if self.native is not None:
+            _feed(self.native, *parts, native_digest)
+
+    def feed_file(self, path: Path, *parts: object, digest: str) -> None:
+        self.feed_split(
+            *parts, digest=digest, native_digest=None if path in self.sources else digest
+        )
 
 
 def _resolve_path(root: Path, resolved_root: Path, raw: str) -> tuple[Path, bool]:
@@ -281,7 +309,7 @@ def _iter_dir_files(
 
 
 def _hash_directory(
-    hasher: hashlib._Hash,
+    hasher: hashlib._Hash | _InputHash,
     cache: _HashCache,
     reasons: list[str],
     *,
@@ -303,14 +331,20 @@ def _hash_directory(
         except OSError as exc:
             reasons.append(f"unreadable file in {label} on A ({rel}: {exc})")
             continue
-        _feed(hasher, tag, label, rel, digest)
+        if isinstance(hasher, _InputHash):
+            hasher.feed_file(full, tag, label, rel, digest=digest)
+        else:
+            _feed(hasher, tag, label, rel, digest)
 
 
-def _package_tree(cache: _HashCache, root: Path) -> tuple[str, list[str]]:
-    if root in cache.package_trees:
-        return cache.package_trees[root]
+def _package_tree(
+    cache: _HashCache, root: Path, sources: frozenset[Path]
+) -> tuple[str, str, list[str]]:
+    key = root, sources
+    if key in cache.package_trees:
+        return cache.package_trees[key]
 
-    digest = hashlib.sha1()
+    digest = _InputHash(root, sources, incremental=bool(sources))
     reasons: list[str] = []
     visited: set[Path] = set()
     try:
@@ -331,13 +365,14 @@ def _package_tree(cache: _HashCache, root: Path) -> tuple[str, list[str]]:
                 if entry.is_file():
                     if _generated_makefile(entry):
                         continue
-                    _feed(digest, "file", relative, cache.file_sha1(entry))
+                    digest.feed_file(entry, "file", relative, digest=cache.file_sha1(entry))
                 elif entry.is_dir():
                     _feed(digest, "directory", relative)
     except (OSError, RuntimeError) as exc:
         reasons.append(f"unreadable package tree {root}: {exc}")
-    result = digest.hexdigest(), reasons
-    cache.package_trees[root] = result
+    full = digest.content.hexdigest()
+    result = full, digest.native.hexdigest() if digest.native is not None else full, reasons
+    cache.package_trees[key] = result
     return result
 
 
@@ -345,6 +380,16 @@ def _reuse_identity(sim_version: str | None, *, reuse: bool) -> tuple[str | None
     if reuse and (not sim_version or sim_version.startswith("unverified:")):
         return None, ["simulator version could not be verified on B"]
     return sim_version, []
+
+
+def _mode_tool_identity(
+    backend: Backend, build: BuildConfig, sim_version: str | None
+) -> tuple[str | None, list[str]]:
+    if build.incremental and backend.family == "questa" and sim_version:
+        sim_version = "\n".join(
+            line for line in sim_version.splitlines() if not line.startswith("Start time:")
+        )
+    return _reuse_identity(sim_version, reuse=build.reuse_enabled)
 
 
 def _dedupe_preserve(items: Iterable[str]) -> list[str]:
@@ -379,14 +424,14 @@ def _hash_option_inputs(
     files: FileList,
     mode: str,
     cache: _HashCache,
-    hasher: hashlib._Hash,
+    hasher: hashlib._Hash | _InputHash,
     reasons: list[str],
     *,
     b_root: str,
     libraries: Iterable[PkgFileList] = (),
     library: str | None = None,
 ) -> None:
-    reuse = config.builds[mode].reuse
+    reuse = config.builds[mode].reuse_enabled
     relative_build = (
         lib_build_path(library, mode, config.active_simulator, "_option_inputs")
         if library is not None
@@ -630,19 +675,22 @@ def _library_unit_key(
     b_root: str,
     library: str | None,
     link_reasons: Iterable[str] = (),
+    native_metadata: object = None,
     package_commits: dict[str, object] | None = None,
     b_library_trees: dict[str, str] | None = None,
-) -> tuple[str, list[str]]:
+) -> tuple[str, str | None, list[str]]:
     resolution = files.resolution
     assert resolution is not None
     root = config.root.resolve()
     build = config.builds[mode]
-    hasher = hashlib.sha1()
+    hasher = _InputHash(
+        root,
+        (item.path for item in resolution.entries if not (item.pkg.git or item.pkg.b_path)),
+        incremental=build.incremental,
+    )
     project_incdirs = [*config.incdirs, *build.incdirs]
     defines = [*config.defines, *build.defines]
-    _feed(
-        hasher,
-        "unified-lib-v1",
+    build_metadata = (
         metadata,
         mode,
         build.coverage,
@@ -651,10 +699,13 @@ def _library_unit_key(
         build.compile_opts,
         package_options(files),
     )
+    _feed(hasher.content, "unified-lib-v1", *build_metadata)
+    if hasher.native is not None:
+        _feed(hasher.native, "unified-lib-v1", native_metadata or metadata, *build_metadata[1:])
     for source in resolution.sources:
         _feed(hasher, "package", source.pkg.name, str(source.pkg.b_path or ""))
     reasons = list(link_reasons)
-    if build.reuse:
+    if build.reuse_enabled:
         _feed(hasher, "reuse-v1")
         if library is not None:
             _hash_option_inputs(
@@ -671,11 +722,17 @@ def _library_unit_key(
         for source in resolution.sources:
             pkg = source.pkg
             if source.lib_name is not None:
-                tree, tree_reasons = _package_tree(cache, pkg.root)
+                tree, native_tree, tree_reasons = _package_tree(
+                    cache,
+                    pkg.root,
+                    frozenset(path for path in hasher.sources if path.is_relative_to(pkg.root)),
+                )
                 commit = (package_commits or {}).get(pkg.name)
                 if pkg.git and commit is None:
                     reasons.append(f"unverified commit for library package {pkg.name}")
-                _feed(hasher, "library package tree", pkg.name, commit, tree)
+                hasher.feed_split(
+                    "library package tree", pkg.name, commit, digest=tree, native_digest=native_tree
+                )
                 reasons.extend(tree_reasons)
             _hash_b_package_tree(config, hasher, reasons, pkg, b_library_trees)
     incdirs: list[Path] = []
@@ -683,14 +740,14 @@ def _library_unit_key(
         incdir = (root / raw).resolve()
         if "$" in raw or "~" in raw or not incdir.is_relative_to(root) or not incdir.is_dir():
             reasons.append(f"unverified project include directory {raw}")
-        elif build.reuse:
+        elif build.reuse_enabled:
             _hash_directory(hasher, cache, reasons, tag="incdir_file", label=raw, directory=incdir)
         incdirs.append(incdir)
     for item in resolution.directives["incdirs"]:
         assert item.path is not None
         _feed(hasher, "incdir", item.pkg, item.path.pkg_path, str(item.path.pkg.b_path or ""))
         incdirs.append(item.path.path)
-        if build.reuse:
+        if build.reuse_enabled:
             _hash_directory(
                 hasher,
                 cache,
@@ -713,13 +770,13 @@ def _library_unit_key(
             key=lambda item: group_rank[item.group],
         )
         for item in entries:
-            _feed(
-                hasher,
+            hasher.feed_file(
+                item.path,
                 "source",
                 item.pkg.name,
                 item.group,
                 item.pkg_path,
-                cache.file_sha1(item.path),
+                digest=cache.file_sha1(item.path),
             )
             inputs.append(item.path)
         for item in resolution.directives["libs"]:
@@ -742,7 +799,7 @@ def _library_unit_key(
         try:
             text = strip_sv_comments(path.read_text(encoding="utf-8", errors="replace"))
         except OSError as exc:
-            if not build.reuse:
+            if not build.reuse_enabled:
                 raise
             reasons.append(f"unreadable include source on A ({path}: {exc})")
             continue
@@ -756,7 +813,7 @@ def _library_unit_key(
                 continue
             header = _resolve_include(name, path, incdirs, path.parent)
             if header is None:
-                if build.reuse:
+                if build.reuse_enabled:
                     reasons.append(f"include not found on A in {path.name}: {name}")
                 continue
             try:
@@ -771,14 +828,18 @@ def _library_unit_key(
             if header not in seen:
                 seen.add(header)
                 inputs.append(header)
-    if reasons and not build.reuse:
+    if reasons and not build.reuse_enabled:
         _feed(hasher, "non_reusable_run_id", run_id)
-    return hasher.hexdigest()[:BUILDKEY_LEN], _dedupe_preserve(reasons)
+    return (
+        hasher.content.hexdigest()[:BUILDKEY_LEN],
+        hasher.native.hexdigest()[:BUILDKEY_LEN] if hasher.native is not None else None,
+        _dedupe_preserve(reasons),
+    )
 
 
 def _hash_b_package_tree(
     config: Config,
-    hasher: hashlib._Hash,
+    hasher: hashlib._Hash | _InputHash,
     reasons: list[str],
     pkg: Pkg,
     trees: dict[str, str] | None,
@@ -813,7 +874,7 @@ def _compute_library_keys(
     units = {name: files.compile_unit(name) for name in (*graph, None)}
     result = BuildKeyResult({}, {})
     package_commits = {str(item["name"]): item.get("commit") for item in packages_snapshot or []}
-    if any(config.builds[mode].reuse for mode in modes):
+    if any(config.builds[mode].reuse_enabled for mode in modes):
         for source in files.resolution.sources:
             if source.lib_name is not None and source.pkg.name not in package_commits:
                 checkout = config.root / PACKAGES_DIR / source.pkg.name
@@ -821,14 +882,15 @@ def _compute_library_keys(
                     checkout if source.pkg.git else source.pkg.root, "rev-parse", "HEAD"
                 )
     for mode in modes:
-        reuse = config.builds[mode].reuse
-        _, tool_reasons = _reuse_identity(sim_version, reuse=reuse)
+        reuse = config.builds[mode].reuse_enabled
+        _, tool_reasons = _mode_tool_identity(backend, config.builds[mode], sim_version)
         unit_metadata = metadata[mode]
         keys: dict[str, str] = {}
+        native_libraries: dict[str, str] = {}
         mode_reasons: list[str] = []
         unit_reasons: dict[str, list[str]] = {}
         for name, deps in graph.items():
-            keys[name], reasons = _library_unit_key(
+            keys[name], native, reasons = _library_unit_key(
                 config,
                 backend,
                 units[name],
@@ -842,10 +904,23 @@ def _compute_library_keys(
                 package_commits=package_commits,
                 b_library_trees=b_library_trees,
             )
+            if native is not None:
+                native_libraries[name] = native
             unit_reasons[f"lib-{name}"] = reasons
             mode_reasons.extend(f"library {name}: {item}" for item in reasons)
         result.lib_keys[mode] = keys
-        link_hasher = hashlib.sha1()
+        if native_libraries:
+            result.native_lib_keys[mode] = native_libraries
+        build = config.builds[mode]
+        link_hasher = _InputHash(
+            config.root.resolve(),
+            (
+                item.path
+                for item in units[None].resolution.entries
+                if not (item.pkg.git or item.pkg.b_path)
+            ),
+            incremental=build.incremental,
+        )
         link_reasons: list[str] = []
         _hash_option_inputs(
             config,
@@ -858,26 +933,33 @@ def _compute_library_keys(
             b_root=b_root,
             libraries=(units[name] for name in graph) if backend.family == "vcs" else (),
         )
-        result.keys[mode], reasons = _library_unit_key(
+        main_metadata = (
+            unit_metadata,
+            config.top,
+            backend.simv,
+            backend.build_with_libs,
+            list(keys.items()),
+        )
+        result.keys[mode], native, reasons = _library_unit_key(
             config,
             backend,
             units[None],
             mode,
             cache,
-            (
-                unit_metadata,
-                config.top,
-                backend.simv,
-                backend.build_with_libs,
-                list(keys.items()),
-                link_hasher.hexdigest(),
-            ),
+            (*main_metadata, link_hasher.content.hexdigest()),
             run_id,
             b_root=b_root,
             library=None,
             link_reasons=[*tool_reasons, *link_reasons],
+            native_metadata=(
+                (*main_metadata, link_hasher.native.hexdigest())
+                if link_hasher.native is not None
+                else None
+            ),
             b_library_trees=b_library_trees,
         )
+        if native is not None:
+            result.native_keys[mode] = native
         if reuse:
             unit_reasons["main"] = _dedupe_preserve([*reasons, *mode_reasons])
             incomplete = {unit: why for unit, why in unit_reasons.items() if why}
@@ -917,7 +999,7 @@ def compute_build_keys(
     cache = _HashCache(root)
     hook = (
         hooks.find_hook(root, "pre", "build")
-        if hooks.is_enabled() and any(config.builds[mode].reuse for mode in mode_list)
+        if hooks.is_enabled() and any(config.builds[mode].reuse_enabled for mode in mode_list)
         else None
     )
     hook_identity = (str(hook.relative_to(root)), cache.file_sha1(hook)) if hook else ()
@@ -956,11 +1038,15 @@ def compute_build_keys(
                     backend.lib_outputs,
                     backend.cov_build,
                     eff_provider_setup,
-                    _reuse_identity(sim_version, reuse=config.builds[mode].reuse)[0],
+                    _mode_tool_identity(backend, config.builds[mode], sim_version)[0],
                     tool_abi or f"{platform.system()} {platform.machine()}",
                     solouvm_version,
                     *extra,
-                    *(("reuse-v1", b_root, hook_identity) if config.builds[mode].reuse else ()),
+                    *(
+                        ("reuse-v1", b_root, hook_identity)
+                        if config.builds[mode].reuse_enabled
+                        else ()
+                    ),
                 )
                 for mode in mode_list
             }
@@ -993,6 +1079,7 @@ def compute_build_keys(
             key=lambda item: (pkg_order[item.pkg.name], GROUPS.index(item.group)),
         )
         keys = {}
+        native_keys = {}
         non_reusable = {}
         unverified = {}
         abi = tool_abi or f"{platform.system()} {platform.machine()}"
@@ -1000,8 +1087,19 @@ def compute_build_keys(
         def fingerprint(path: Path) -> str:
             return cache.file_sha1(path)
 
-        def directory_fingerprint(path: Path) -> list[tuple[str, str]]:
-            return [(relative, fingerprint(file)) for relative, file in _iter_dir_files(path)]
+        def feed_directory(hasher: _InputHash, path: Path, *parts: object) -> None:
+            entries = [
+                (relative, file, fingerprint(file)) for relative, file in _iter_dir_files(path)
+            ]
+            full = [(relative, digest) for relative, _, digest in entries]
+            hasher.feed_split(
+                *parts,
+                digest=full,
+                native_digest=[
+                    (relative, None if file in hasher.sources else digest)
+                    for relative, file, digest in entries
+                ],
+            )
 
         def identity(item: PkgInput) -> tuple[str, str]:
             return item.pkg.name, item.pkg_path
@@ -1011,9 +1109,13 @@ def compute_build_keys(
             explicit_defines = {
                 value.split("=", 1)[0]: value for value in [*config.defines, *build_cfg.defines]
             }
-            hasher = hashlib.sha1()
-            version, reasons = _reuse_identity(sim_version, reuse=build_cfg.reuse)
-            if build_cfg.reuse:
+            hasher = _InputHash(
+                resolved_root,
+                (item.path for item in inputs if not (item.pkg.git or item.pkg.b_path)),
+                incremental=build_cfg.incremental,
+            )
+            version, reasons = _mode_tool_identity(backend, build_cfg, sim_version)
+            if build_cfg.reuse_enabled:
                 _feed(hasher, "reuse-v1", b_root, hook_identity)
             _feed(
                 hasher,
@@ -1043,7 +1145,7 @@ def compute_build_keys(
             for source in resolution.sources:
                 if source.pkg.external:
                     _feed(hasher, "b_path", source.pkg.name, str(source.pkg.b_path))
-                if build_cfg.reuse:
+                if build_cfg.reuse_enabled:
                     _hash_b_package_tree(config, hasher, reasons, source.pkg, b_library_trees)
             try:
                 for raw in dict.fromkeys([*config.incdirs, *build_cfg.incdirs]):
@@ -1051,11 +1153,11 @@ def compute_build_keys(
                     if "$" in raw or "~" in raw or not path.is_relative_to(resolved_root):
                         reasons.append("unresolved or external project include directory")
                         continue
-                    _feed(
+                    feed_directory(
                         hasher,
+                        path,
                         "project_incdir",
                         path.relative_to(resolved_root).as_posix(),
-                        directory_fingerprint(path),
                     )
                 for kind in ("defines", "incdirs", "libs"):
                     for item in resolution.directives[kind]:
@@ -1066,20 +1168,26 @@ def compute_build_keys(
                         if item.path is None:
                             _feed(hasher, kind, item.pkg, item.group, item.value)
                         else:
-                            digest = (
-                                directory_fingerprint(item.path.path)
-                                if kind == "incdirs"
-                                or (build_cfg.reuse and item.value.startswith("-y "))
-                                else fingerprint(item.path.path)
-                            )
-                            _feed(hasher, kind, item.group, identity(item.path), digest)
+                            parts = (kind, item.group, identity(item.path))
+                            if kind == "incdirs" or (
+                                build_cfg.reuse_enabled and item.value.startswith("-y ")
+                            ):
+                                feed_directory(hasher, item.path.path, *parts)
+                            else:
+                                _feed(hasher, *parts, fingerprint(item.path.path))
                 for item in inputs:
-                    _feed(hasher, "source", item.group, identity(item), fingerprint(item.path))
+                    hasher.feed_file(
+                        item.path,
+                        "source",
+                        item.group,
+                        identity(item),
+                        digest=fingerprint(item.path),
+                    )
                 pending = [(item.pkg, item.path) for item in inputs]
                 pending.extend(
                     (item.path.pkg, item.path.path)
                     for item in resolution.directives["libs"]
-                    if item.path and (not build_cfg.reuse or item.path.path.is_file())
+                    if item.path and (not build_cfg.reuse_enabled or item.path.path.is_file())
                 )
                 seen = set(pending)
                 include_dirs = [
@@ -1089,8 +1197,10 @@ def compute_build_keys(
                     item.path.path for item in resolution.directives["incdirs"] if item.path
                 )
                 for pkg, path in pending:
-                    for name in _scan_sv_includes(path, reasons if build_cfg.reuse else None):
-                        if build_cfg.reuse:
+                    for name in _scan_sv_includes(
+                        path, reasons if build_cfg.reuse_enabled else None
+                    ):
+                        if build_cfg.reuse_enabled:
                             included = (
                                 None
                                 if "$" in name
@@ -1106,7 +1216,7 @@ def compute_build_keys(
                         inside_pkg = included.is_relative_to(pkg.root)
                         if pair in seen or not included.is_file():
                             continue
-                        if not inside_pkg and not build_cfg.reuse:
+                        if not inside_pkg and not build_cfg.reuse_enabled:
                             continue
                         if not inside_pkg and not any(
                             included.is_relative_to(item) for item in include_dirs
@@ -1119,7 +1229,7 @@ def compute_build_keys(
                             "adjacent_header",
                             pkg.name,
                             cache._cache_key(included)
-                            if build_cfg.reuse
+                            if build_cfg.reuse_enabled
                             else included.relative_to(pkg.root).as_posix(),
                             fingerprint(included),
                         )
@@ -1127,21 +1237,26 @@ def compute_build_keys(
                 raise ConfigError(f"cannot fingerprint unified package input: {exc}") from exc
             if reasons:
                 unique_reasons = _dedupe_preserve(reasons)
-                if build_cfg.reuse:
+                if build_cfg.reuse_enabled:
                     unverified[mode] = {"main": unique_reasons}
                 else:
                     non_reusable[mode] = unique_reasons
                     _feed(hasher, "non_reusable_run_id", run_id)
-            keys[mode] = hasher.hexdigest()[:BUILDKEY_LEN]
+            keys[mode] = hasher.content.hexdigest()[:BUILDKEY_LEN]
+            if hasher.native is not None:
+                native_keys[mode] = hasher.native.hexdigest()[:BUILDKEY_LEN]
         if save_cache:
             cache.save()
-        return BuildKeyResult(keys=keys, non_reusable=non_reusable, unverified=unverified)
+        return BuildKeyResult(
+            keys=keys, non_reusable=non_reusable, unverified=unverified, native_keys=native_keys
+        )
 
     all_groups = list(GROUPS) + sorted(set(files.groups) - set(GROUPS))
     outside_map = {entry.path: entry.outside_root for entry in files.entries}
     packages = package_snapshot(config) if packages_snapshot is None else packages_snapshot
 
     keys: dict[str, str] = {}
+    native_keys: dict[str, str] = {}
     non_reusable: dict[str, list[str]] = {}
     unverified: dict[str, dict[str, list[str]]] = {}
     includes_cache: dict[Path, list[str]] = {}
@@ -1153,10 +1268,18 @@ def compute_build_keys(
 
     for mode in mode_list:
         build_cfg = config.builds[mode]
-        hasher = hashlib.sha1()
-        version, reasons = _reuse_identity(sim_version, reuse=build_cfg.reuse)
+        hasher = _InputHash(
+            root,
+            (
+                root / raw
+                for raw in files.files
+                if "$" not in raw and not outside_map.get(raw, False)
+            ),
+            incremental=build_cfg.incremental,
+        )
+        version, reasons = _mode_tool_identity(backend, build_cfg, sim_version)
         source_paths: list[Path] = []
-        if build_cfg.reuse:
+        if build_cfg.reuse_enabled:
             _feed(hasher, "reuse-v1", b_root, tool_abi, hook_identity)
 
         _feed(
@@ -1214,7 +1337,7 @@ def compute_build_keys(
                 continue
             source_paths.append(full)
             try:
-                _feed(hasher, "file", raw_file, cache.file_sha1(full))
+                hasher.feed_file(full, "file", raw_file, digest=cache.file_sha1(full))
             except OSError as exc:
                 reasons.append(f"unreadable file on A ({raw_file}: {exc})")
 
@@ -1284,7 +1407,9 @@ def compute_build_keys(
         while queue:
             src_file = queue.pop(0)
             names = (
-                _scan_sv_includes(src_file, reasons) if build_cfg.reuse else _includes_of(src_file)
+                _scan_sv_includes(src_file, reasons)
+                if build_cfg.reuse_enabled
+                else _includes_of(src_file)
             )
             for inc_name in names:
                 if "$" in inc_name:
@@ -1292,7 +1417,7 @@ def compute_build_keys(
                     continue
                 inc_full = _resolve_include(inc_name, src_file, incdir_paths, root)
                 if inc_full is None:
-                    if build_cfg.reuse:
+                    if build_cfg.reuse_enabled:
                         reasons.append(f"include not found on A in {src_file.name}: {inc_name}")
                     continue
                 if inc_full in seen_includes:
@@ -1313,17 +1438,21 @@ def compute_build_keys(
 
         if reasons:
             unique_reasons = _dedupe_preserve(reasons)
-            if build_cfg.reuse:
+            if build_cfg.reuse_enabled:
                 unverified[mode] = {"main": unique_reasons}
             else:
                 non_reusable[mode] = unique_reasons
                 _feed(hasher, "non_reusable_run_id", run_id)
 
-        keys[mode] = hasher.hexdigest()[:BUILDKEY_LEN]
+        keys[mode] = hasher.content.hexdigest()[:BUILDKEY_LEN]
+        if hasher.native is not None:
+            native_keys[mode] = hasher.native.hexdigest()[:BUILDKEY_LEN]
 
     if save_cache:
         cache.save()
-    return BuildKeyResult(keys=keys, non_reusable=non_reusable, unverified=unverified)
+    return BuildKeyResult(
+        keys=keys, non_reusable=non_reusable, unverified=unverified, native_keys=native_keys
+    )
 
 
 def compute_build_key(

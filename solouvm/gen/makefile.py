@@ -16,6 +16,7 @@ from solouvm.gen.libraries import (
     LIB_JOB,
     build_output,
     library_dirs,
+    library_requirements,
     reuse_receipt_dir,
     vcs_uvm_args,
 )
@@ -193,7 +194,7 @@ def generation_absolute_root(
     provider: Provider,
 ) -> str | None:
     modes = tuple(modes)
-    reuse = any(config.builds[mode].reuse for mode in modes)
+    reuse = any(config.builds[mode].reuse_enabled for mode in modes)
     if (
         reuse
         or has_absolute_template(backend.version)
@@ -291,7 +292,13 @@ def _library_wrapper(
 
 
 def _reuse_args(
-    plan: Plan, mode: str, backend: Backend, unit: str, reasons: list[str], *, rebuild: bool = False
+    plan: Plan,
+    mode: str,
+    backend: Backend,
+    unit: str,
+    reasons: list[str],
+    *,
+    rebuild: bool = False,
 ) -> tuple[str, ...]:
     if mode not in plan.build_reuse:
         return ()
@@ -301,7 +308,15 @@ def _reuse_args(
         detail = " // ".join(" ".join(reason.splitlines()) for reason in reasons)
         warning = f"build_reused_unverified=true for {mode}/{unit} ({detail})"
     prefix = ("--rebuild",) if rebuild else ()
-    return (*prefix, "--reuse", *build_output(backend), receipt, warning)
+    if mode in plan.build_contents:
+        prefix = (*prefix, "--content-key", plan.build_contents[mode][unit])
+    return (
+        *prefix,
+        "--reuse",
+        *build_output(backend, incremental=mode in plan.build_contents),
+        receipt,
+        warning,
+    )
 
 
 def _render_library_rules(
@@ -322,6 +337,7 @@ def _render_library_rules(
     directories = library_dirs(plan, mode)
     graph = files.resolution.library_deps
     build = config.builds[mode]
+    contents = plan.build_contents.get(mode, {})
     timeout = parse_duration(build.timeout)
     timeout_s = _fmt_seconds(timeout)
     lines = []
@@ -336,6 +352,8 @@ def _render_library_rules(
         command = _expand_tokens(
             backend.lib_build, ctx, where="lib_build", b_root=b_root, run_dir=work
         )
+        if contents and backend.family == "vcs":
+            command.insert(command.index("--ntb"), "--native-incremental")
         if backend.family == "vcs" and uses_builtin_uvm(backend.ntb_opts):
             for argument in vcs_uvm_args(config, mode):
                 command.extend(("--uvm-arg", argument))
@@ -371,7 +389,7 @@ def _render_library_rules(
             b_root,
             directory,
             str(int(timeout + 1)),
-            *visible.values(),
+            *library_requirements(visible, contents),
             "--",
             reuse=_reuse_args(
                 plan,
@@ -433,7 +451,7 @@ def _render_library_rules(
         backend,
         b_root,
         marker_path,
-        *directories.values(),
+        *library_requirements(directories, contents),
     )
     lines.extend([f"{marker}: {prereqs} force-lib-check", f"\t{' '.join(marker_args)}", ""])
     return lines
@@ -481,6 +499,7 @@ def _render_build_recipe(
     libraries: dict[str, str] | None = None,
     library_prereqs: tuple[str, ...] = (),
     reuse: tuple[str, ...] = (),
+    contents: dict[str, str] | None = None,
 ) -> list[str]:
     build_cfg = config.builds[mode]
     ctx = build_placeholders(
@@ -523,7 +542,21 @@ def _render_build_recipe(
     )
     if not cmd_tokens:
         raise ConfigError(f"build command for mode {mode!r} is empty", code="CFG_INVALID")
-    cmd_tokens = _wrap_shell_tokens(cmd_tokens, field=f"build[{mode!r}] cmd", append_args=False)
+    cmd_tokens = _wrap_shell_tokens(
+        cmd_tokens, field=f"build[{mode!r}] cmd", append_args=bool(contents)
+    )
+    if contents:
+        if libraries and backend.family == "vcs":
+            cmd_tokens.insert(cmd_tokens.index("--ntb"), "--native-incremental")
+        else:
+            assert b_root is not None
+            cmd_tokens = [
+                "bash",
+                posixpath.join(b_root, LIB_JOB),
+                "native-tool",
+                backend.family,
+                *cmd_tokens,
+            ]
 
     timeout_s = _fmt_seconds(parse_duration(build_cfg.timeout))
     build_job_id = f"build__{mode}__{key}"
@@ -554,7 +587,7 @@ def _render_build_recipe(
         assert b_root is not None
         target += f" {' '.join(library_prereqs)} $(B_{mode})/.libs-ready force-lib-check"
     if reuse:
-        output_kind, output = build_output(backend)
+        output_kind, output = build_output(backend, incremental=bool(contents))
         job_args.extend(["--build-output", output_kind, make_escape(output, field="build output")])
         target += " force-build-check"
     if libraries or reuse:
@@ -566,7 +599,7 @@ def _render_build_recipe(
                 b_root,
                 rel_build_dir,
                 str(int(parse_duration(build_cfg.timeout) + 1)),
-                *(libraries or {}).values(),
+                *library_requirements(libraries or {}, contents or {}),
                 "--",
                 reuse=reuse,
             ),
@@ -632,6 +665,8 @@ def _render_job_recipe(
     b_root: str | None = None,
     libraries: dict[str, str] | None = None,
     reuse: tuple[str, ...] = (),
+    contents: dict[str, str] | None = None,
+    pkg_options: tuple[str, ...] = (),
 ) -> list[str]:
     build_cfg = config.builds[job.build]
     try_dir = f"{job.dir}/try1"
@@ -651,6 +686,20 @@ def _render_job_recipe(
         b_root=b_root,
         run_dir=absolute_run_dir,
     )
+    if contents and backend.family == "xezim":
+        build_ctx = build_placeholders(
+            rel_build_dir=rel_build_dir, run_dir=rel_build_dir, config=config, backend=backend
+        )
+        cmd_tokens.extend(("--cache", "--cache-dir", "xezim.cache", *pkg_options))
+        cmd_tokens.extend(
+            expand_options(
+                build_cfg.compile_opts,
+                build_ctx,
+                where=f"builds.{job.build}.compile_opts",
+                b_root=b_root,
+                run_dir=rel_build_dir,
+            )
+        )
     if "{seed}" not in backend.run and backend.seed:
         cmd_tokens.extend(
             _expand_tokens(
@@ -784,7 +833,7 @@ def _render_job_recipe(
                 b_root,
                 rel_build_dir,
                 str(int(job.timeout_s + 1)),
-                *(libraries or {}).values(),
+                *library_requirements(libraries or {}, contents or {}),
                 "--",
                 reuse=reuse,
             ),
@@ -958,6 +1007,7 @@ def render_run_mk(
                     rebuild=rebuild,
                 )
             )
+    mode_pkg_options = {}
     for mode in modes:
         lines.append(f"build/{mode}: $(B_{mode})/.ok")
         lines.append("")
@@ -976,6 +1026,7 @@ def render_run_mk(
                     b_build_dir=posixpath.join(b_root, rel_build_dir),
                 )
                 pkg_options.extend(split_link_options(options)[1])
+        mode_pkg_options[mode] = tuple(pkg_options)
         lines.extend(
             _render_build_recipe(
                 mode=mode,
@@ -1001,6 +1052,7 @@ def render_run_mk(
                     mode_reasons.get(mode, {}).get("main", []),
                     rebuild=rebuild,
                 ),
+                contents=plan.build_contents.get(mode),
             )
         )
         lines.append("")
@@ -1021,6 +1073,8 @@ def render_run_mk(
                 b_root=b_root,
                 libraries=library_dirs(plan, job.build) if plan.lib_builds else None,
                 reuse=_reuse_args(plan, job.build, backend, "main", []),
+                contents=plan.build_contents.get(job.build),
+                pkg_options=mode_pkg_options[job.build],
             )
         )
         lines.append("")

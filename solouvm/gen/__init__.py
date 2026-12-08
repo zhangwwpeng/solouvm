@@ -109,9 +109,16 @@ def write_generated_project_files(
         for rel_path, content in library_artifacts(
             config, plan, files, backend, b_root, render=True, uvm_keys=uvm_keys or {}
         ).items():
-            _write_text(
-                root / rel_path, content, mode=0o755 if rel_path in {LIB_JOB, FAKE_LIB} else None
-            )
+            path = root / rel_path
+            if (
+                plan.build_contents
+                and rel_path.startswith(".solouvm/build/")
+                and path.is_file()
+                and path.read_bytes() == content.encode("utf-8")
+            ):
+                manifest.append(rel_path)
+                continue
+            _write_text(path, content, mode=0o755 if rel_path in {LIB_JOB, FAKE_LIB} else None)
             manifest.append(rel_path)
     elif plan.build_reuse:
         _write_text(root / LIB_JOB, LIB_JOB_SH, mode=0o755)

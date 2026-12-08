@@ -247,6 +247,77 @@ def test_reuse_repairs_artifact_and_rebuild_replaces_stable_output(
     assert not (failed_dir / ".ok").exists()
 
 
+@pytest.mark.parametrize("builtin", ["vcs", "questa"])
+def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
+    tmp_path: Path, builtin: str
+) -> None:
+    root = _setup_project(tmp_path / "proj")
+    output = "simv" if builtin == "vcs" else "qrun.out/work"
+    compiler = _write(
+        root / "compile.sh",
+        f"""
+        printf '%s\\n' "$*" >> argv
+        if [ -f csrc/state ]; then echo warm >> argv; fi
+        mkdir -p csrc "$(dirname {output})"
+        touch csrc/state
+        printf 'compiled\\n' > {output}
+        chmod +x {output}
+        """,
+    )
+    _write(
+        root / "solouvm.conf.py",
+        f"""
+        CFG = {{
+            "simulators": [{{
+                "name": "{builtin}", "builtin": "{builtin}",
+                "overrides": {{"build": "bash {compiler}", "version": "echo mock-version"}},
+            }}],
+            "top": "tb_top",
+            "builds": {{"default": {{"incremental": True}}}},
+        }}
+        """,
+    )
+    cfg, files, first, provider = _make_plan(root, "native-cold")
+    build(config=cfg, plan=first, provider=provider, files=files)
+    directory = root / build_path("default", builtin, first.builds["default"])
+    argv = directory / "argv"
+    cold = argv.read_text()
+    if builtin == "vcs":
+        assert f"-Mdir={directory}/csrc -Mupdate" in cold
+    else:
+        assert "-noincr" not in cold
+
+    _, _, hit, _ = _make_plan(root, "native-hit")
+    build(config=cfg, plan=hit, provider=provider, files=files)
+    assert hit.build_contents == first.build_contents
+    assert argv.read_text() == cold
+
+    source = root / files.entries[0].path
+    stamp = source.stat()
+    with source.open("a") as handle:
+        handle.write("// changed\n")
+    os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+    _, _, changed, _ = _make_plan(root, "native-changed")
+    build(config=cfg, plan=changed, provider=provider, files=files)
+    assert changed.builds == first.builds
+    assert changed.build_contents != first.build_contents
+    assert argv.read_text().endswith("warm\n")
+
+    stamp = source.stat()
+    source.write_text(source.read_text().replace("// changed", "// edited!"))
+    os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    _, _, stale_time, _ = _make_plan(root, "native-stale-mtime")
+    build(config=cfg, plan=stale_time, provider=provider, files=files)
+    assert stale_time.builds == first.builds
+    assert stale_time.build_contents != changed.build_contents
+    assert "warm" not in argv.read_text()
+
+    _, _, forced, _ = _make_plan(root, "native-forced")
+    build(config=cfg, plan=forced, provider=provider, files=files, rebuild=True)
+    assert forced.builds == first.builds
+    assert argv.read_text().strip() == ("-noIncrComp" if builtin == "vcs" else "-noincr")
+
+
 @pytest.mark.parametrize("json_mode", [False, True])
 def test_regress_mixed_build_failure_runs_healthy_mode_and_exits_2(
     tmp_path: Path,

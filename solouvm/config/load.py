@@ -617,6 +617,12 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         else:
             pkg_uses[profile.name] = global_use
         view_settings = _build_simulator_settings(entry, path, merged, baseline)
+        for mode, build in view_settings.builds.items():
+            if build.incremental and profile.backend.family not in {"vcs", "questa", "xezim"}:
+                raise ConfigError(
+                    f"{path}.builds.{mode}.incremental is unsupported for "
+                    f"{profile.backend.family!r}"
+                )
         if not implicit_project:
             for selection in pkg_uses[profile.name]:
                 pkg = pkgs[selection.name]

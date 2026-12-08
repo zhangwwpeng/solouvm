@@ -97,6 +97,7 @@ class _BuildStatus:
     facts: Facts | None
     build_key: str
     error_line: int | None
+    recorded: bool = False
 
 
 @dataclass
@@ -339,6 +340,15 @@ def _resolve_build_statuses(
         build_rel = build_path(mode, plan.simulator, key)
         build_key_label = build_rel.removeprefix(".solouvm/build/")
         ok_path = _transport_path(config, provider, f"{build_rel}/.ok")
+        if mode in plan.build_contents:
+            from solouvm.gen.libraries import reuse_receipt_dir
+
+            ready_path = f"{reuse_receipt_dir(plan, mode)}/.ready/main"
+            if provider.transport.exists(_transport_path(config, provider, ready_path)):
+                statuses[mode] = _BuildStatus(
+                    ok=True, facts=None, build_key=build_key_label, error_line=None, recorded=True
+                )
+                continue
         if mode in plan.lib_builds:
             from solouvm.gen.libraries import library_dirs
             from solouvm.pipeline import _mode_library_readiness
@@ -878,8 +888,11 @@ def judge_run(
     if not partial and not run_finished:
         if any(
             (status.facts is not None and status.facts.state == "running")
-            or provider.transport.exists(
-                _transport_path(config, provider, f".solouvm/build/{status.build_key}.lock")
+            or (
+                not status.recorded
+                and provider.transport.exists(
+                    _transport_path(config, provider, f".solouvm/build/{status.build_key}.lock")
+                )
             )
             for status in build_statuses.values()
         ):

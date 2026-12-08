@@ -147,12 +147,22 @@ CFG = {
 | `coverage` | bool | `False` | 打开后端定义的覆盖率编译、运行参数（V-01） |
 | `timeout` | str | `"2h"` | 编译超时 |
 | `reuse` | bool | `False` | 允许跨轮次复用指纹不完整的构建产物 |
+| `incremental` | bool | `False` | 启用构建复用，并保留 VCS、Questa qrun 或 xezim 的原生编译状态 |
 
 `default` 总是存在；case 不写 `build` 时使用它。
 
 用 `"builds": {"default": {"reuse": True}}` 为 `default` 模式显式启用复用。B 端检查成功标记和所需产物。命中时跳过编译，指纹变化或产物缺失时重新编译。包级库键还记录库包的 Git commit 和目录文件内容。
 
 指纹不完整时仍使用可计算部分生成跨轮次稳定的键。命中时会输出包含原因的警告，`results.json` 和报告会标记 `build_reused_unverified=true`。例如，宏展开的 include 或无法探测的工具版本可能导致部分改动无法触发重编。开启复用时，`--rebuild` 等待消费者释放缓存并在稳定键目录重编，后续普通运行可直接复用新产物。关闭复用时，`--rebuild` 使用新目录。
+
+设置 `builds.<模式>.incremental = True` 即启用复用。已声明的项目 `.sv`、`.v` 源文件内容变化时，仍校验完整内容键，并在原目录运行增量编译。工具版本、编译参数、源文件清单、已识别头文件或外部依赖变化时使用新目录。构建失败后会清除残留编译状态，再尝试构建。
+
+VCS 和 Questa 都会检查已声明项目源文件的内容和修改时间。内容变化但修改时间未推进时，会清空旧编译状态。
+
+- VCS 保留 `vlogan -incr_vlogan` 的分析状态以及 `vcs -Mdir=<构建目录>/csrc -Mupdate` 的对象。`--rebuild` 清除旧 `csrc` 并使用 `-noIncrComp`，分析阶段也关闭增量。
+- Questa qrun 使用稳定的 `qrun.out` 和默认增量。`--rebuild` 使用 `-noincr`。`-mfcu` 下单个文件变化可能触发整个编译单元的分析。
+- xezim 通过 `--cache --cache-dir xezim.cache` 复用内容寻址的 elaboration 缓存。源码变化会产生新条目并重新 elaboration。`--rebuild` 清空该目录，下一次仿真可重新填充。
+- Verilator 的 `--Mdir` 指定输出位置，`--build-jobs` 调整并行度。Verilator 维持 `incremental = False`。
 
 ### 2.4 `regress`
 

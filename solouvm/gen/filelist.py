@@ -22,6 +22,30 @@ __all__ = ["write_filelists"]
 
 FILELIST_README = "filelist.f.README"
 FILELIST_ARTIFACTS = ("filelist.f", *(f"filelist.{group}.f" for group in GROUPS), FILELIST_README)
+NATIVE_INPUTS = ".native-inputs"
+
+
+def render_native_inputs(root: Path, files: FileList) -> str:
+    resolved_root = root.resolve()
+    if isinstance(files, PkgFileList):
+        assert files.resolution is not None
+        sources = (
+            input_path(item, resolved_root)
+            for item in files.resolution.entries
+            if not (item.pkg.git or item.pkg.b_path)
+        )
+    else:
+        outside = {entry.path for entry in files.entries if entry.outside_root}
+        sources = (path for path in files.files if path not in outside)
+    paths = {}
+    for source in sources:
+        if "$" in source:
+            continue
+        relative, is_outside = _resolve_in_root(root, resolved_root, source)
+        if not is_outside and Path(relative).suffix.lower() in {".v", ".sv"}:
+            check_no_newlines(relative, field="native input path")
+            paths[relative] = None
+    return "".join(f"{path}\n" for path in paths)
 
 
 def write_filelist_readme(directory: Path) -> Path:
@@ -214,6 +238,8 @@ def _write_set(
     out_rel_dir: str,
     merged_lines: list[str],
     group_lines: dict[str, list[str]],
+    preserve_mtime: bool = False,
+    native_inputs: str | None = None,
 ) -> list[str]:
     out_dir = root / out_rel_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -222,9 +248,17 @@ def _write_set(
     targets = [("filelist.f", merged_lines)] + [
         (f"filelist.{group}.f", group_lines[group]) for group in GROUPS
     ]
+    if native_inputs is not None:
+        targets.append((NATIVE_INPUTS, native_inputs.splitlines()))
     for filename, lines in targets:
         text = "\n".join(lines) + "\n" if lines else ""
-        atomic_write_text(out_dir / filename, text)
+        target = out_dir / filename
+        if (
+            not preserve_mtime
+            or not target.is_file()
+            or (target.read_bytes() != text.encode("utf-8"))
+        ):
+            atomic_write_text(target, text)
         written.append(f"{out_rel_dir}/{filename}")
     written.append(f"{out_rel_dir}/{write_filelist_readme(out_dir).name}")
     return written
@@ -270,6 +304,14 @@ def write_filelists(
                 out_rel_dir=norm_build_rel,
                 merged_lines=merged_lines,
                 group_lines=group_lines,
+                preserve_mtime=bool(plan and mode in plan.build_contents),
+                native_inputs=(
+                    render_native_inputs(root_path, files)
+                    if plan
+                    and mode in plan.build_contents
+                    and plan.sim_builtin in {"vcs", "questa"}
+                    else None
+                ),
             )
         )
 

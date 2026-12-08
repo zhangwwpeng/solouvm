@@ -816,6 +816,7 @@ class Plan:
     packages: list[str] | None = None
     lib_builds: dict[str, dict[str, str]] = field(default_factory=dict)
     build_reuse: dict[str, str] = field(default_factory=dict)
+    build_contents: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
     def legacy(self) -> bool:

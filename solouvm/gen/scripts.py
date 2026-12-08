@@ -691,10 +691,16 @@ while [ "$outputs_count" -gt 0 ]; do
     outputs_count=$((outputs_count - 1))
 done
 
+content_ready() {
+    [ -z "${2:-}" ] || { [ -r "$1/.content-key" ] && [ "$(cat "$1/.content-key")" = "$2" ]; }
+}
+
 lib_ready() {
-    local directory=$1 output
+    local directory=${1%%=*} output expected=
+    if [[ $1 == *=* ]]; then expected=${1#*=}; fi
     [ -f "$directory/.ok" ] && [ -r "$directory/.b-root" ] &&
-        [ "$(cat "$directory/.b-root")" = "$root" ] || return 1
+        [ "$(cat "$directory/.b-root")" = "$root" ] &&
+        content_ready "$directory" "$expected" || return 1
     for output in ${outputs[@]+"${outputs[@]}"}; do
         [ -e "$directory/$output" ] || return 1
     done
@@ -711,6 +717,7 @@ library_signatures() {
     local directory
     for directory in "$@"; do
         printf '%s\t' "$directory"
+        directory=${directory%%=*}
         if [ -r "$directory/job.facts" ]; then
             cksum < "$directory/job.facts" || return 1
         else
@@ -723,7 +730,8 @@ main_ready() {
     local directory=$1 signatures
     shift
     [ -f "$directory/.ok" ] && [ -r "$directory/.b-root" ] &&
-        [ "$(cat "$directory/.b-root")" = "$root" ] || return 1
+        [ "$(cat "$directory/.b-root")" = "$root" ] &&
+        content_ready "$directory" "${revision:-}" || return 1
     if [ "${reuse:-0}" -eq 1 ]; then
         build_output_ready "$directory" "$output_kind" "$build_output" || return 1
         [ "$#" -ne 0 ] || return 0
@@ -754,10 +762,25 @@ LIB_JOB_SH = (
 reuse=0
 force_rebuild=0
 rebuild_once=0
+revision=
+if [ "$mode" = native-tool ]; then
+    tool=$1
+    shift
+    flags=()
+    case "$tool:${SOLOUVM_NATIVE_REBUILD:-0}" in
+        vcs:1) flags=(-noIncrComp) ;;
+        vcs:*) flags=("-Mdir=$PWD/csrc" -Mupdate) ;;
+        questa:1) flags=(-noincr) ;;
+        xezim:1) flags=(--no-cache) ;;
+        xezim:*) flags=(--cache --cache-dir "$PWD/xezim.cache") ;;
+    esac
+    exec "$@" ${flags[@]+"${flags[@]}"}
+fi
 while :; do
     case "${1:-}" in
         --rebuild) rebuild_once=1; shift ;;
         --rebuild-now) force_rebuild=1; shift ;;
+        --content-key) revision=$2; shift 2 ;;
         *) break ;;
     esac
 done
@@ -817,12 +840,17 @@ deadline=$((SECONDS + limit))
 guard=
 users=()
 lock_build() {
-    local candidate="$1.guard.lock"
-    while ! mkdir "$candidate" 2>/dev/null; do
+    local candidate="$1.guard.lock" failure
+    while ! failure=$(LC_ALL=C mkdir -- "$candidate" 2>&1); do
+        case "$failure" in
+            *": File exists") ;;
+            *) infra "cannot create build guard $candidate: $failure" ;;
+        esac
+        if [ -L "$candidate" ] || [ -f "$candidate" ]; then
+            infra "invalid build guard $candidate"
+        fi
         if reap_stale_lock "$candidate"; then
             continue
-        elif [ ! -d "$candidate" ]; then
-            infra "cannot create build guard $candidate"
         fi
         [ "$SECONDS" -lt "$deadline" ] || infra "build guard timed out: $candidate"
         sleep 0.1
@@ -889,10 +917,55 @@ record_reuse() {
     fi
 }
 
+record_native_ready() {
+    local ready hashes
+    if [ -n "$revision" ]; then
+        if [ -s "$mode_directory/.native-inputs" ] &&
+            [ ! -s "$mode_directory/.source-hashes" ]; then
+            hashes=$(snapshot_timestamps) || infra "cannot verify source timestamps"
+            printf '%s\n' "$hashes" > "$mode_directory/.source-hashes"
+        fi
+        ready="${receipt%/*}/.ready"
+        mkdir -p "$ready"
+        : > "$ready/${receipt##*/}"
+    fi
+}
+
+snapshot_timestamps() {
+    local path stamp digest
+    local hash=(sha256sum)
+    if ! command -v sha256sum >/dev/null 2>&1; then hash=(shasum -a 256); fi
+    while IFS= read -r path; do
+        path="./$path"
+        stamp=$(stat -c %Y -- "$path" 2>/dev/null || stat -f %m "$path") || return 1
+        digest=$("${hash[@]}" < "$path") || return 1
+        printf '%s %s\n' "$stamp" "${digest%% *}"
+    done < "$mode_directory/.native-inputs"
+}
+
+prepare_timestamps() {
+    if [ -n "$revision" ] && [ -s "$mode_directory/.native-inputs" ]; then
+        source_hashes=$(snapshot_timestamps) || infra "cannot verify source timestamps"
+        if [ "$keep_native" -eq 1 ] && ! timestamps_safe; then
+            keep_native=0
+        fi
+    fi
+}
+
+timestamps_safe() {
+    [ -s "$mode_directory/.source-hashes" ] &&
+        awk '
+            NR == FNR { stamps[FNR] = $1; hashes[FNR] = $2; count = FNR; next }
+            !(FNR in hashes) || ($2 != hashes[FNR] && $1 <= stamps[FNR]) { exit 1 }
+            END { if (FNR != count) exit 1 }
+        ' "$mode_directory/.source-hashes" <(printf '%s\n' "$source_hashes")
+}
+
 for dependency in ${dependencies[@]+"${dependencies[@]}"}; do
-    lock_build "$dependency"
+    directory=${dependency%%=*}
+    lock_build "$directory"
     lib_ready "$dependency" || infra "dependency missing: $dependency"
-    register_user "$dependency"
+    register_user "$directory"
     unlock_build
 done
 
@@ -937,34 +1010,50 @@ if [ "$rebuild_once" -eq 1 ] && [ ! -f "$rebuilt" ]; then
     force_rebuild=1
 fi
 
+keep_native=0
 if [ "$mode" = library ]; then
     signatures=$(library_signatures ${dependencies[@]+"${dependencies[@]}"} )
     if [ "$force_rebuild" -eq 0 ] && lib_ready "$mode_directory" &&
         [ -r "$mode_directory/.work/.lib-refs" ] &&
         [ "$(cat "$mode_directory/.work/.lib-refs")" = "$signatures" ]; then
-        record_reuse
-        exit 0
+        if content_ready "$mode_directory" "$revision"; then
+            record_reuse
+            record_native_ready
+            exit 0
+        fi
+        if [ -s "$mode_directory/.content-key" ]; then keep_native=1; fi
     fi
     [ -r "$mode_directory/filelist.f" ] || infra "missing filelist.f"
+    prepare_timestamps
     wait_for_users "$mode_directory"
     rm -f "$mode_directory/.ok"
-    rm -rf "$mode_directory/.work" "$mode_directory/job.facts"
-    mkdir "$mode_directory/.work" || infra "cannot create library work directory"
+    if [ "$keep_native" -eq 0 ]; then
+        rm -rf "$mode_directory/.work"
+    fi
+    rm -f "$mode_directory/job.facts"
+    mkdir -p "$mode_directory/.work" || infra "cannot create library work directory"
     printf '%s\n' "$signatures" > "$mode_directory/.work/.lib-refs"
 elif [ "$force_rebuild" -eq 0 ] &&
     main_ready "$mode_directory" ${dependencies[@]+"${dependencies[@]}"}; then
     record_reuse
+    record_native_ready
     exit 0
 else
+    if [ -n "$revision" ] && [ -s "$mode_directory/.content-key" ] &&
+        [ "$force_rebuild" -eq 0 ] &&
+        ( revision=; main_ready "$mode_directory" ${dependencies[@]+"${dependencies[@]}"} ); then
+        keep_native=1
+    fi
+    prepare_timestamps
     if [ "$reuse" -eq 1 ]; then
         wait_for_users "$mode_directory"
     fi
     rm -f "$mode_directory/.ok"
-    if [ "$reuse" -eq 1 ]; then
+    if [ "$reuse" -eq 1 ] && [ "$keep_native" -eq 0 ]; then
         shopt -s nullglob dotglob
         for entry in "$mode_directory"/*; do
             case "${entry##*/}" in
-                .b-root|.users|filelist*.f|filelist.f.README|synopsys_sim.setup) ;;
+                .b-root|.users|.native-inputs|filelist*.f|filelist.f.README|synopsys_sim.setup) ;;
                 *) rm -rf -- "$entry" ;;
             esac
         done
@@ -978,7 +1067,16 @@ if [ "$reuse" -eq 1 ]; then
     rm -f -- "$receipt"
     printf '%s\n' "$receipt" > "$mode_directory/.reuse-built"
 fi
+if [ -n "$revision" ]; then
+    rm -f -- "${receipt%/*}/.ready/${receipt##*/}"
+    printf '%s\n' "$revision" > "$mode_directory/.content-key"
+    if [ -n "${source_hashes:-}" ]; then
+        printf '%s\n' "$source_hashes" > "$mode_directory/.source-hashes"
+    fi
+    export SOLOUVM_NATIVE_REBUILD=$((rebuild_once * force_rebuild))
+fi
 "$@"
+record_native_ready
 if [ "$rebuild_once" -eq 1 ] && [ "$force_rebuild" -eq 1 ]; then
     mkdir -p "${rebuilt%/*}"
     : > "$rebuilt"
@@ -1047,6 +1145,7 @@ simv=""
 ntb_opts=()
 extra=()
 uvm_args=()
+native=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -1054,6 +1153,7 @@ while [ $# -gt 0 ]; do
         -f) filelist=$2; shift 2 ;;
         -top) top=$2; shift 2 ;;
         -o) simv=$2; shift 2 ;;
+        --native-incremental) native=1; shift ;;
         --ntb)
             shift
             while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -1074,6 +1174,16 @@ while [ $# -gt 0 ]; do
             exit 2 ;;
     esac
 done
+analysis_flags=()
+link_flags=()
+if [ "$native" -eq 1 ]; then
+    if [ "${SOLOUVM_NATIVE_REBUILD:-0}" -eq 1 ]; then
+        link_flags=(-noIncrComp)
+    else
+        analysis_flags=(-incr_vlogan)
+        link_flags=("-Mdir=$PWD/csrc" -Mupdate)
+    fi
+fi
 """
     + REAP_STALE_LOCK_SH
     + r"""
@@ -1158,10 +1268,11 @@ ensure_uvm_lib() {
 
 if [ "$kind" = library ]; then
     ensure_uvm_lib ../synopsys_sim.setup
-    printf '+ vlogan -full64 -sverilog -kdb -timescale=1ns/1ps %s -work %s -f %s\n' \
-        "${ntb_opts[*]-}" "$lib" "$filelist"
+    printf '+ vlogan -full64 -sverilog -kdb -timescale=1ns/1ps %s %s -work %s -f %s\n' \
+        "${analysis_flags[*]-}" "${ntb_opts[*]-}" "$lib" "$filelist"
     exec env SYNOPSYS_SIM_SETUP=../synopsys_sim.setup \
         vlogan -full64 -sverilog -kdb -timescale=1ns/1ps \
+        ${analysis_flags[@]+"${analysis_flags[@]}"} \
         ${ntb_opts[@]+"${ntb_opts[@]}"} \
         -work "$lib" -f "$filelist" \
         ${extra[@]+"${extra[@]}"}
@@ -1199,17 +1310,19 @@ if [ "$kind" = main ]; then
         esac
         i=$((i + 1))
     done
-    printf '+ vlogan -full64 -sverilog -kdb -timescale=1ns/1ps %s -f %s\n' \
-        "${ntb_opts[*]-}" "$filelist"
+    printf '+ vlogan -full64 -sverilog -kdb -timescale=1ns/1ps %s %s -f %s\n' \
+        "${analysis_flags[*]-}" "${ntb_opts[*]-}" "$filelist"
     env SYNOPSYS_SIM_SETUP=./synopsys_sim.setup \
         vlogan -full64 -sverilog -kdb -timescale=1ns/1ps \
+        ${analysis_flags[@]+"${analysis_flags[@]}"} \
         ${ntb_opts[@]+"${ntb_opts[@]}"} \
         ${vlogan_extra[@]+"${vlogan_extra[@]}"} \
         -f "$filelist"
-    printf '+ vcs -full64 -kdb -debug_access+all -timescale=1ns/1ps %s %s -o %s\n' \
-        "${ntb_opts[*]-}" "$top" "$simv"
+    printf '+ vcs -full64 -kdb -debug_access+all -timescale=1ns/1ps %s %s %s -o %s\n' \
+        "${link_flags[*]-}" "${ntb_opts[*]-}" "$top" "$simv"
     exec env SYNOPSYS_SIM_SETUP=./synopsys_sim.setup \
         vcs -full64 -kdb -debug_access+all -timescale=1ns/1ps \
+        ${link_flags[@]+"${link_flags[@]}"} \
         ${ntb_opts[@]+"${ntb_opts[@]}"} \
         "$top" -o "$simv" \
         ${vcs_extra[@]+"${vcs_extra[@]}"}

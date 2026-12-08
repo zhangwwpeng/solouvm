@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from solouvm.backends import BACKENDS
 from solouvm.backends.vcs import option_groups
-from solouvm.gen.filelist import render_library_filelist
+from solouvm.gen.filelist import NATIVE_INPUTS, render_library_filelist, render_native_inputs
 from solouvm.gen.pkg import PkgFileList
 from solouvm.gen.scripts import FAKE_LIB_SH, LIB_JOB_SH, LIB_READY_SH, VCS_LIB_SH
 from solouvm.paths import build_path, lib_build_path
@@ -28,10 +28,10 @@ VCS_LIB = ".solouvm/gen/bin/vcs_lib.sh"
 LIB_SUMMARY = ".solouvm/gen/libraries.json"
 
 
-def build_output(backend: Backend) -> tuple[str, str]:
+def build_output(backend: Backend, *, incremental: bool = False) -> tuple[str, str]:
     if backend.family == "questa":
         return "directory", "qrun.out"
-    if backend.family == "fake":
+    if backend.family == "fake" or (incremental and backend.family == "xezim"):
         return "none", ""
     if backend.family == "xrun":
         return "file", backend.simv
@@ -113,6 +113,13 @@ def library_dirs(plan: Plan, mode: str) -> dict[str, str]:
     }
 
 
+def library_requirements(directories: dict[str, str], contents: dict[str, str]) -> list[str]:
+    return [
+        f"{path}={contents[f'lib-{name}']}" if f"lib-{name}" in contents else path
+        for name, path in directories.items()
+    ]
+
+
 def recorded_library_backend(plan: Plan, backend: Backend) -> Backend:
     return BACKENDS.get(plan.sim_builtin, backend) if plan.sim_builtin else backend
 
@@ -141,6 +148,10 @@ def library_artifacts(
         uvm_entry = _vcs_uvm_entry(plan, backend, mode, b_root, directories, uvm_keys.get(mode))
         uvm_prefix = {uvm_entry[0]: uvm_entry[1]} if uvm_entry is not None else {}
         for name, directory in directories.items():
+            if mode in plan.build_contents and backend.family == "vcs":
+                artifacts[f"{directory}/{NATIVE_INPUTS}"] = (
+                    render_native_inputs(config.root, files.compile_unit(name)) if render else ""
+                )
             artifacts[f"{directory}/filelist.f"] = (
                 render_library_filelist(
                     config.root, directory, files.compile_unit(name), config, mode
@@ -176,6 +187,8 @@ def recorded_library_artifacts(plan: Plan, backend: Backend) -> list[str]:
         dirs = library_dirs(plan, mode)
         for name, directory in dirs.items():
             paths.append(f"{directory}/filelist.f")
+            if mode in plan.build_contents and backend.family == "vcs":
+                paths.append(f"{directory}/{NATIVE_INPUTS}")
             if backend.lib_setup_files:
                 paths.extend(
                     f"{directory}/{filename}" for filename in backend.lib_setup_files(name, {})
@@ -194,6 +207,7 @@ def library_readiness(
     library_paths: dict[str, str],
     main: str | None = None,
     reuse: bool = False,
+    contents: dict[str, str] | None = None,
 ) -> tuple[list[str], bool]:
     """Check the same B-side predicate used by Make and the library worker."""
     command = (
@@ -201,14 +215,15 @@ def library_readiness(
 reuse=$1
 output_kind=$2
 build_output=$3
-shift 3
+revision=$4
+shift 4
 """
         + LIB_READY_SH
         + r"""
 main=$1
 shift
 for directory in "$@"; do
-    if ! lib_ready "$directory"; then printf '%s\n' "$directory"; fi
+    if ! lib_ready "$directory"; then printf '%s\n' "${directory%%=*}"; fi
 done
 if [ -n "$main" ] && main_ready "$main" "$@"; then printf '\n'; fi
 """
@@ -220,12 +235,13 @@ if [ -n "$main" ] && main_ready "$main" "$@"; then printf '\n'; fi
             command,
             "solouvm",
             str(int(reuse)),
-            *build_output(backend),
+            *build_output(backend, incremental=bool(contents)),
+            (contents or {}).get("main", ""),
             b_root,
             str(len(backend.lib_outputs)),
             *backend.lib_outputs,
             main or "",
-            *library_paths.values(),
+            *library_requirements(library_paths, contents or {}),
         ],
         cwd=".",
         check=False,

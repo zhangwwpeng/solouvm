@@ -86,6 +86,7 @@ BUILD_DEFAULTS: dict[str, object] = {
     "coverage": False,
     "timeout": "2h",
     "reuse": False,
+    "incremental": False,
 }
 
 # 结果状态（verdict.md §2），retry_on 只能取这些值
@@ -241,6 +242,7 @@ BUILD_SPEC: dict[str, object] = {
     "coverage": v_bool,
     "timeout": v_duration,
     "reuse": v_bool,
+    "incremental": v_bool,
 }
 
 PROVIDER_SPEC: dict[str, object] = {
@@ -365,6 +367,11 @@ class BuildConfig:
     coverage: bool = False
     timeout: str | int = "2h"
     reuse: bool = False
+    incremental: bool = False
+
+    @property
+    def reuse_enabled(self) -> bool:
+        return self.reuse or self.incremental
 
 
 @dataclass

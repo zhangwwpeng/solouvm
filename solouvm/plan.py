@@ -504,6 +504,7 @@ def _plan_to_dict(plan: Plan) -> dict[str, object]:
         **({"packages": plan.packages} if plan.packages is not None and not plan.legacy else {}),
         **({"lib_builds": plan.lib_builds} if plan.lib_builds and not plan.legacy else {}),
         **({"build_reuse": plan.build_reuse} if plan.build_reuse else {}),
+        **({"build_contents": plan.build_contents} if plan.build_contents else {}),
         "selection": _ordered_selection(plan.selection),
         "builds": {k: plan.builds[k] for k in sorted(plan.builds)},
         "jobs": [_job_to_dict(job) for job in plan.jobs],
@@ -819,6 +820,18 @@ def read_plan(path: Path) -> Plan:
         for key in libraries.values():
             if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
                 raise ConfigError("invalid plan lib_builds: invalid library key", file=path)
+    build_contents = data.get("build_contents", {})
+    if not isinstance(build_contents, dict) or any(
+        mode not in build_reuse
+        or not isinstance(units, dict)
+        or set(units) != {"main", *(f"lib-{name}" for name in lib_builds.get(mode, {}))}
+        or any(
+            not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{12}", key)
+            for key in units.values()
+        )
+        for mode, units in build_contents.items()
+    ):
+        raise ConfigError("invalid plan build_contents", file=path)
     raw_jobs = data.get("jobs")
     if not isinstance(raw_jobs, list):
         raise ConfigError(
@@ -840,6 +853,7 @@ def read_plan(path: Path) -> Plan:
         packages=packages,
         lib_builds=lib_builds,
         build_reuse=build_reuse,
+        build_contents=build_contents,
     )
 
 
