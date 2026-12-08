@@ -644,3 +644,114 @@ def test_buildkey_reusable_and_sensitive_for_sibling_rtl(tmp_path: Path) -> None
         config=cfg, files=files, backend=backend, modes=["default"], run_id="r4"
     )
     assert r4.keys["default"] != r3.keys["default"]
+
+
+def test_vcs_audit_splits_ntb_incdir_and_accepts_ntb_vipext(tmp_path: Path) -> None:
+    inc_dirs = [
+        "dv",
+        "dv/hdl_interconnect",
+        "dv/vip/axi_svt/if",
+        "dv/vip/axi_svt/cfg",
+        "dv/vip/axi_svt/env",
+        "dv/vip/axi_svt/seq",
+    ]
+    for rel in inc_dirs:
+        (tmp_path / rel).mkdir(parents=True)
+    header = tmp_path / "dv/vip/axi_svt/seq/demo_seq.svh"
+    header.write_text("`define DEMO_SEQ 1\n", encoding="utf-8")
+    files = _make_files(tmp_path)
+
+    demo_compile_opts = [
+        "+define+DESIGNWARE_INCDIR={abs:root}/build/dw",
+        "-ntb_define",
+        "NTB",
+        "-ntb_vipext",
+        ".ov",
+        "-ntb_incdir",
+        "+".join(f"{{root}}/{rel}" for rel in inc_dirs),
+    ]
+    cfg = _make_config(
+        tmp_path,
+        builds={
+            "default": BuildConfig(
+                reuse=True,
+                incremental=True,
+                compile_opts=demo_compile_opts,
+            )
+        },
+    )
+    backend = get_backend("vcs")
+    b_root = str(tmp_path.resolve())
+
+    first = compute_build_keys(
+        config=cfg,
+        files=files,
+        backend=backend,
+        modes=["default"],
+        run_id="r1",
+        b_root=b_root,
+        sim_version="VCS X-2025.06-SP1",
+    )
+    assert first.unverified.get("default", {}).get("main", []) == []
+
+    # Modifying a file inside one of the '+'-separated -ntb_incdir directories changes the key.
+    header.write_text("`define DEMO_SEQ 2\n", encoding="utf-8")
+    second = compute_build_keys(
+        config=cfg,
+        files=files,
+        backend=backend,
+        modes=["default"],
+        run_id="r2",
+        b_root=b_root,
+        sim_version="VCS X-2025.06-SP1",
+    )
+    assert second.unverified.get("default", {}).get("main", []) == []
+    assert second.keys["default"] != first.keys["default"]
+    assert second.native_keys["default"] == first.native_keys["default"]
+    assert second.native_checks["default"]["main"] != first.native_checks["default"]["main"]
+
+    # Equal-sign forms (-ntb_incdir=a+b and -ntb_vipext=.ov) are also verified.
+    eq_cfg = _make_config(
+        tmp_path,
+        builds={
+            "default": BuildConfig(
+                reuse=True,
+                compile_opts=[
+                    "-ntb_vipext=.ov",
+                    "-ntb_incdir={root}/dv+{root}/dv/hdl_interconnect",
+                ],
+            )
+        },
+    )
+    eq_res = compute_build_keys(
+        config=eq_cfg,
+        files=files,
+        backend=backend,
+        modes=["default"],
+        run_id="r3",
+        b_root=b_root,
+        sim_version="VCS X-2025.06-SP1",
+    )
+    assert eq_res.unverified.get("default", {}).get("main", []) == []
+
+    # A missing directory in a '+'-separated -ntb_incdir list is still flagged unverified.
+    bad_cfg = _make_config(
+        tmp_path,
+        builds={
+            "default": BuildConfig(
+                reuse=True,
+                compile_opts=["-ntb_incdir", "{root}/dv+{root}/dv/missing_dir"],
+            )
+        },
+    )
+    bad_res = compute_build_keys(
+        config=bad_cfg,
+        files=files,
+        backend=backend,
+        modes=["default"],
+        run_id="r4",
+        b_root=b_root,
+        sim_version="VCS X-2025.06-SP1",
+    )
+    reasons = bad_res.unverified["default"]["main"]
+    assert any("missing_dir" in reason for reason in reasons)

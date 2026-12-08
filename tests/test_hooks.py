@@ -103,6 +103,52 @@ def test_reuse_pre_build_hook_preserves_output_and_rejects_detach(tmp_path, caps
     assert calls.read_text().splitlines() == ["called"] * 3
 
 
+def test_reuse_pre_build_hook_without_declared_output_never_skips(tmp_path) -> None:
+    project = _setup_proj(tmp_path / "project")
+    with (project / "solouvm.conf.py").open("a", encoding="utf-8") as stream:
+        stream.write('CFG["builds"] = {"default": {"reuse": True}}\n')
+    hook = _write(
+        project / "hooks/pre_build_hook.py",
+        """
+        def hook(ctx):
+            with (ctx.root / "hook-calls").open("a", encoding="utf-8") as calls:
+                calls.write("called\\n")
+        """,
+    )
+    args = ["-c", str(project)]
+    calls = project / "hook-calls"
+    stamp = project / ".solouvm/build/.pre-build-hook.json"
+
+    assert main([*args, "build"]) == 0
+    assert calls.read_text(encoding="utf-8").splitlines() == ["called"]
+    assert not stamp.exists()
+
+    # Second run must not skip hook when outputs are undeclared (no build/dw tree).
+    assert main([*args, "build"]) == 0
+    assert calls.read_text(encoding="utf-8").splitlines() == ["called"] * 2
+
+    # Even a pre-existing legacy stamp recording designware=null must not allow skipping.
+    import hashlib
+
+    run_dir = (project / ".solouvm/runs/latest").resolve()
+    plan_data = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
+    legacy = json.dumps(
+        {
+            "builds": plan_data["builds"],
+            "designware": None,
+            "hook": hashlib.sha256(hook.read_bytes()).hexdigest(),
+            "simulator": plan_data["simulator"],
+        },
+        sort_keys=True,
+    )
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(legacy + "\n", encoding="utf-8")
+
+    assert main([*args, "build"]) == 0
+    assert calls.read_text(encoding="utf-8").splitlines() == ["called"] * 3
+    assert not stamp.exists()
+
+
 def test_full_five_stage_and_hook_order_with_b_hooks(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -577,7 +577,9 @@ def _hash_option_inputs(
                 is_dir = flag in _SEARCH_DIR_FLAGS or token.startswith("+incdir+")
                 if token.startswith("+incdir+"):
                     operands = token[len("+incdir+") :].split("+")
-                elif flag in _SEARCH_DIR_FLAGS | _INPUT_FILE_FLAGS | {"-ntb_vipext"}:
+                elif flag == "-ntb_incdir":
+                    operands = (operand if equal else next(remaining, "")).split("+")
+                elif flag in _SEARCH_DIR_FLAGS | _INPUT_FILE_FLAGS:
                     operands = [operand if equal else next(remaining, "")]
                 elif token.startswith(("-I", "-L")):
                     flag, operands, is_dir = token[:2], [token[2:]], True
@@ -585,6 +587,7 @@ def _hash_option_inputs(
                     reasons.append(f"unverified file or search option: {token}")
                 elif flag in LINK_VALUE_FLAGS or flag in {
                     "-ntb_define",
+                    "-ntb_vipext",
                     "-timescale",
                     "--timescale",
                     "--timescale-override",

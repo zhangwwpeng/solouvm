@@ -2618,3 +2618,195 @@ def test_inline_pkg_rejects_invalid_paths_and_duplicates(
         "src.sv",
         "sub/more.sv",
     ]
+
+
+def test_questa_native_inputs_includes_modelsim_ini_and_custom_run_modelsimini(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import hashlib
+
+    def make_project(root: Path, overrides: str = "") -> None:
+        sim_entry = '{"name": "questa", "builtin": "questa"'
+        if overrides:
+            sim_entry += f', "overrides": {overrides}'
+        sim_entry += "}"
+        _write(
+            root / "solouvm.conf.py",
+            (
+                f'CFG = {{"top": "tb_top", "simulators": [{sim_entry}], '
+                '"builds": {"default": {"incremental": True}}, '
+                '"pkgs": {"uvm": {"path": "uvm"}, "tb": {"path": "tb"}}, '
+                '"use": [use("uvm", lib="uvm12"), use("tb")]}\n'
+            ),
+        )
+        _write(root / "case.py", 'from solouvm import Case\nCASES = [Case(name="smoke")]\n')
+        _pkg(root, "uvm")
+        _pkg(root, "tb", files='{"top": ["src.sv"]}')
+
+    # 1) native-inputs must include solouvm-modelsim.ini for both library and main units.
+    proj_default = tmp_path / "default_questa"
+    make_project(proj_default)
+    generated = _run(proj_default, capsys, "gen")
+    run_path = proj_default / ".solouvm/runs" / generated["run_id"]
+    lib_key = generated["lib_builds"]["default"]["uvm12"]
+    main_key = generated["builds"]["default"]
+    lib_ini_rel = f"{lib_build_path('uvm12', 'default', 'questa', lib_key)}/solouvm-modelsim.ini"
+    main_ini_rel = f"{build_path('default', 'questa', main_key)}/solouvm-modelsim.ini"
+    lib_digest = hashlib.sha1((proj_default / lib_ini_rel).read_bytes()).hexdigest()
+    main_digest = hashlib.sha1((proj_default / main_ini_rel).read_bytes()).hexdigest()
+    assert f"{lib_digest}\t{lib_ini_rel}\n" in (
+        run_path / "native-inputs/default/lib-uvm12"
+    ).read_text(encoding="utf-8")
+    assert f"{main_digest}\t{main_ini_rel}\n" in (
+        run_path / "native-inputs/default/main"
+    ).read_text(encoding="utf-8")
+
+    # 2) Custom qrun/vsim overrides.run automatically gets -modelsimini appended.
+    for name, override_run in [
+        ("custom_qrun", "qrun -64 -c -simulate -outdir {build_dir}/qrun.out -o {simv_name}"),
+        ("custom_vsim", "vsim -c {simv_name}"),
+    ]:
+        proj = tmp_path / name
+        make_project(proj, overrides=f'{{"run": {override_run!r}}}')
+        res = _run(proj, capsys, "gen")
+        mk = (proj / ".solouvm/runs" / res["run_id"] / "run.mk").read_text(encoding="utf-8")
+        main_dir = proj.resolve() / build_path("default", "questa", res["builds"]["default"])
+        assert f"-modelsimini {main_dir / 'solouvm-modelsim.ini'}" in mk
+
+    # 3) Non-qrun/vsim custom overrides.run without -modelsimini raises CFG_INVALID.
+    proj_bad = tmp_path / "custom_bad"
+    make_project(proj_bad, overrides='{"run": "bash custom_runner.sh {simv_name}"}')
+    err = _run(proj_bad, capsys, "gen", code=2)
+    assert err["code"] == "CFG_INVALID"
+    assert "-modelsimini" in err["message"]
+
+    # 4) Custom wrapper that explicitly passes -modelsimini is accepted.
+    proj_explicit = tmp_path / "custom_explicit"
+    make_project(
+        proj_explicit,
+        overrides='{"run": "bash custom_runner.sh -modelsimini {build_dir}/solouvm-modelsim.ini"}',
+    )
+    res_explicit = _run(proj_explicit, capsys, "gen")
+    mk_explicit = (
+        proj_explicit / ".solouvm/runs" / res_explicit["run_id"] / "run.mk"
+    ).read_text(encoding="utf-8")
+    assert "-modelsimini" in mk_explicit
+    assert "solouvm-modelsim.ini" in mk_explicit
+
+
+def test_vcs_uvm_lib_rebuilds_once_on_native_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solouvm.gen.scripts import LIB_JOB_SH, VCS_LIB_SH
+
+    uvm_calls = tmp_path / "uvm_vlogan.log"
+    vlogan = tmp_path / "bin" / "vlogan"
+    _write(
+        vlogan,
+        f"""#!/usr/bin/env bash
+set -eu
+for arg in "$@"; do
+    if [ "$arg" = uvm ]; then
+        printf 'uvm\\n' >> {shlex.quote(str(uvm_calls))}
+        mkdir -p compiled
+        printf 'built\\n' > compiled/marker
+        exit 0
+    fi
+done
+""",
+    )
+    vlogan.chmod(0o755)
+    vcs = tmp_path / "bin" / "vcs"
+    _write(vcs, "#!/usr/bin/env bash\nexit 0\n")
+    vcs.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{vlogan.parent}{os.pathsep}{os.environ['PATH']}")
+
+    work = tmp_path / "main"
+    uvm_root = tmp_path / "uvm_cache"
+    _write(work / "synopsys_sim.setup", f"uvm : {uvm_root}/.work/compiled\n")
+    _write(work / "filelist.f", "")
+    cmd = [
+        "bash",
+        "-c",
+        VCS_LIB_SH,
+        "vcs_lib.sh",
+        "main",
+        "-f",
+        "filelist.f",
+        "-top",
+        "tb_top",
+        "-o",
+        "simv",
+        "--ntb",
+        "-ntb_opts",
+        "uvm-1.2",
+        "--",
+    ]
+
+    # 1) Cold build compiles UVM once.
+    subprocess.run(cmd, cwd=work, check=True)
+    assert uvm_calls.read_text(encoding="utf-8").splitlines() == ["uvm"]
+    assert (uvm_root / ".ok").is_file()
+
+    # 2) Normal run hits UVM cache without recompiling.
+    subprocess.run(cmd, cwd=work, check=True)
+    assert uvm_calls.read_text(encoding="utf-8").splitlines() == ["uvm"]
+
+    # 3) SOLOUVM_NATIVE_REBUILD=1 wipes stale UVM work and rebuilds it.
+    stale = uvm_root / ".work" / "compiled" / "stale"
+    stale.write_text("stale\n", encoding="utf-8")
+    env_rebuild = {**os.environ, "SOLOUVM_NATIVE_REBUILD": "1"}
+    env_rebuild.pop("SOLOUVM_UVM_REBUILD_MARKER", None)
+    subprocess.run(cmd, cwd=work, env=env_rebuild, check=True)
+    assert uvm_calls.read_text(encoding="utf-8").splitlines() == ["uvm", "uvm"]
+    assert not stale.exists()
+
+    # 4) Shared SOLOUVM_UVM_REBUILD_MARKER rebuilds UVM once across parallel/subsequent units.
+    marker = tmp_path / "run_rebuilt" / ".uvm"
+    env_marked = {
+        **os.environ,
+        "SOLOUVM_NATIVE_REBUILD": "1",
+        "SOLOUVM_UVM_REBUILD_MARKER": str(marker),
+    }
+    subprocess.run(cmd, cwd=work, env=env_marked, check=True)
+    assert marker.is_file()
+    assert uvm_calls.read_text(encoding="utf-8").splitlines() == ["uvm", "uvm", "uvm"]
+    subprocess.run(cmd, cwd=work, env=env_marked, check=True)
+    assert uvm_calls.read_text(encoding="utf-8").splitlines() == ["uvm", "uvm", "uvm"]
+
+    # 5) LIB_JOB_SH exports SOLOUVM_NATIVE_REBUILD=1 on --rebuild even for pure reuse (no revision).
+    proj = tmp_path / "libjob_proj"
+    mode_dir = proj / ".solouvm/build/default/vcs/key1"
+    mode_dir.mkdir(parents=True)
+    env_dump = tmp_path / "libjob_env.txt"
+    wrapper = tmp_path / "lib_job.sh"
+    _write(wrapper, LIB_JOB_SH)
+    subprocess.run(
+        [
+            "bash",
+            str(wrapper),
+            "main",
+            "--rebuild",
+            "--reuse",
+            "none",
+            "",
+            ".solouvm/runs/r1/build-reuse-default/main",
+            "",
+            str(proj.resolve()),
+            "0",
+            ".solouvm/build/default/vcs/key1",
+            "30",
+            "--",
+            "bash",
+            "-c",
+            (
+                'printf "%s|%s\\n" "$SOLOUVM_NATIVE_REBUILD" "$SOLOUVM_UVM_REBUILD_MARKER" '
+                f"> {shlex.quote(str(env_dump))}"
+            ),
+        ],
+        cwd=proj,
+        check=True,
+    )
+    rebuilt_flag, exported_marker = env_dump.read_text(encoding="utf-8").strip().split("|", 1)
+    assert rebuilt_flag == "1"
+    assert exported_marker == f"{proj.resolve()}/.solouvm/runs/r1/build-reuse-default/.rebuilt/.uvm"

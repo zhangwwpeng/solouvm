@@ -1746,95 +1746,130 @@ def _run_gen_and_push_stages(
     return manifest
 
 
-def _protect_build_hook(operation):
-    @wraps(operation)
-    def guarded(**kwargs):
-        config, provider = kwargs["config"], kwargs["provider"]
-        transport = provider.transport
-        has_hook = hooks.is_enabled() and hooks.find_hook(config.root, "pre", "build") is not None
-        native = any(
-            mode in config.builds and config.builds[mode].incremental
-            for mode in kwargs.get("modes") or kwargs["plan"].builds
+def _check_detached_input_lock(*, config: Config, modes: Sequence[str]) -> None:
+    has_hook = hooks.is_enabled() and hooks.find_hook(config.root, "pre", "build") is not None
+    if has_hook:
+        raise ConfigError(
+            "detached runs do not support a pre:build hook that can change shared inputs",
+            hint="run in the foreground",
         )
-        session_transport = isinstance(transport, (LocalTransport, SshTransport))
-        protect_native = native and not kwargs.get("detach") and session_transport
-        if kwargs.get("dry_run") or not (has_hook or protect_native):
-            return operation(**kwargs)
-        if has_hook and kwargs.get("detach"):
-            raise ConfigError(
-                "detached runs do not support a pre:build hook that can change shared inputs",
-                hint="run in the foreground",
-            )
-        guard = f"{_b_root(config, provider, timeout=30)}/.solouvm/build/.pre-build-hook.guard.lock"
-        if isinstance(transport, (LocalTransport, SshTransport)):
-            process = transport.spawn(
-                ["bash", "-c", _BUILD_SESSION_LOCK_SH, "solouvm", guard],
-                cwd="/",
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            )
-            assert process.stdin is not None and process.stdout is not None
+    native = any(mode in config.builds and config.builds[mode].incremental for mode in modes)
+    if native:
+        raise ConfigError(
+            "detached runs do not support incremental builds because the shared build input lock "
+            "cannot be held after detaching",
+            code="CFG_INVALID",
+            hint="run in the foreground or disable builds.<mode>.incremental",
+        )
+
+
+@contextlib.contextmanager
+def _build_input_lock(
+    *,
+    config: Config,
+    provider: Provider,
+    modes: Sequence[str],
+    detach: bool = False,
+    dry_run: bool = False,
+):
+    if dry_run:
+        yield
+        return
+    if detach:
+        _check_detached_input_lock(config=config, modes=modes)
+    transport = provider.transport
+    has_hook = hooks.is_enabled() and hooks.find_hook(config.root, "pre", "build") is not None
+    native = any(mode in config.builds and config.builds[mode].incremental for mode in modes)
+    session_transport = isinstance(transport, (LocalTransport, SshTransport))
+    protect_native = native and session_transport
+    if not (has_hook or protect_native):
+        yield
+        return
+    guard = f"{_b_root(config, provider, timeout=30)}/.solouvm/build/.pre-build-hook.guard.lock"
+    if session_transport:
+        process = transport.spawn(
+            ["bash", "-c", _BUILD_SESSION_LOCK_SH, "solouvm", guard],
+            cwd="/",
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        assert process.stdin is not None and process.stdout is not None
+        try:
+            readable, _, _ = select.select([process.stdout], [], [], 30)
+            state = process.stdout.readline().strip() if readable else b""
+            if state == b"busy":
+                raise RunActiveError("another operation holds the shared build input lock on B")
+            if state != b"ready":
+                raise InfraError("could not acquire the shared build input lock on B")
+            yield
+        finally:
+            process.stdin.close()
+            process.stdout.close()
             try:
-                readable, _, _ = select.select([process.stdout], [], [], 30)
-                state = process.stdout.readline().strip() if readable else b""
-                if state == b"busy":
-                    raise RunActiveError("another operation holds the shared build input lock on B")
-                if state != b"ready":
-                    raise InfraError("could not acquire the shared build input lock on B")
-                return operation(**kwargs)
-            finally:
-                process.stdin.close()
-                process.stdout.close()
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.terminate()
                 try:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
-        identity = f"{socket.gethostname().split('.')[0]} {os.getpid()} {uuid4().hex}"
-        rc = transport.exec(
+                    process.kill()
+                    process.wait()
+        return
+    identity = f"{socket.gethostname().split('.')[0]} {os.getpid()} {uuid4().hex}"
+    rc = transport.exec(
+        [
+            "sh",
+            "-c",
+            'mkdir -p "${1%/*}" || exit 2; mkdir "$1" || exit 3; '
+            'printf "%s\\n" "$2" > "$1/owner" || { rmdir "$1"; exit 2; }',
+            "solouvm",
+            guard,
+            identity,
+        ],
+        cwd="/",
+        check=False,
+    )
+    if rc == 3:
+        raise RunActiveError("another operation holds the pre:build hook guard on B")
+    if rc:
+        raise InfraError("could not acquire the pre:build hook guard on B")
+    try:
+        yield
+    finally:
+        transport.exec(
             [
                 "sh",
                 "-c",
-                'mkdir -p "${1%/*}" || exit 2; mkdir "$1" || exit 3; '
-                'printf "%s\\n" "$2" > "$1/owner" || { rmdir "$1"; exit 2; }',
+                'if [ "$(cat "$1/owner" 2>/dev/null)" = "$2" ]; then '
+                'rm "$1/owner" && rmdir "$1"; fi',
                 "solouvm",
                 guard,
                 identity,
             ],
             cwd="/",
-            check=False,
         )
-        if rc == 3:
-            raise RunActiveError("another operation holds the pre:build hook guard on B")
-        if rc:
-            raise InfraError("could not acquire the pre:build hook guard on B")
-        try:
+
+
+def _protect_build_hook(operation):
+    @wraps(operation)
+    def guarded(**kwargs):
+        modes = list(kwargs.get("modes") or kwargs["plan"].builds)
+        with _build_input_lock(
+            config=kwargs["config"],
+            provider=kwargs["provider"],
+            modes=modes,
+            detach=bool(kwargs.get("detach")),
+            dry_run=bool(kwargs.get("dry_run")),
+        ):
             return operation(**kwargs)
-        finally:
-            transport.exec(
-                [
-                    "sh",
-                    "-c",
-                    'if [ "$(cat "$1/owner" 2>/dev/null)" = "$2" ]; then '
-                    'rm "$1/owner" && rmdir "$1"; fi',
-                    "solouvm",
-                    guard,
-                    identity,
-                ],
-                cwd="/",
-            )
 
     return guarded
 
 
 @dataclass(frozen=True)
 class _BuildHookStamp:
-    record: str
+    record: str | None
     force_rebuild: bool
 
 
@@ -1889,7 +1924,7 @@ def _prepare_build_hook(
         )
     ):
         tree = output_tree()
-        if tree != "" and previous == [(1, record(tree))]:
+        if bool(tree) and previous == [(1, record(tree))]:
             return None
     if has_stamp:
         transport.exec(["rm", "-f", "--", stamp], cwd=".")
@@ -1908,10 +1943,11 @@ def _prepare_build_hook(
     if not reused_modes:
         return None
     tree = output_tree()
+    if not tree:
+        return _BuildHookStamp(None, force_rebuild=True)
     current = record(tree)
     preserves_inputs = (
         not rebuild
-        and bool(tree)
         and all(mode in plan.build_contents for mode in modes)
         and previous == [(1, current)]
     )
@@ -2024,7 +2060,7 @@ def _run_build_phase(
                         local_only=False,
                     )
     reused = monitor.announce_reused() if not stopped_early else False
-    if hook_stamp is not None and rc == 0 and not stopped_early:
+    if hook_stamp is not None and hook_stamp.record is not None and rc == 0 and not stopped_early:
         provider.transport.put(
             ".solouvm/build/.pre-build-hook.json",
             (hook_stamp.record + "\n").encode(),
@@ -3030,7 +3066,6 @@ def _run_stage_followup(
 
 
 @track_run_activity
-@_protect_build_hook
 def run_regression(
     *,
     config: Config,
@@ -3051,6 +3086,9 @@ def run_regression(
 ) -> tuple[list[Result], dict[str, object] | None, int]:
     """Execute full ``gen -> push -> build -> run -> retry -> wave -> judge -> report``."""
     reg_started = time.monotonic()
+    lock_modes = sorted(plan.builds or {j.build for j in plan.jobs})
+    if not dry_run and detach:
+        _check_detached_input_lock(config=config, modes=lock_modes)
     files = package_files(config, files)
     eff_max_fail = max_fail if max_fail is not None else config.regress.max_fail
     if eff_max_fail is not None and eff_max_fail <= 0:
@@ -3185,256 +3223,276 @@ def run_regression(
     eff_verbose = max(verbose, ui.verbosity())
     stream_logs = (ui.is_tty() or eff_verbose >= 1) and not ui.is_json_mode() and not ui.is_quiet()
     stopped_early = False
+    hold_lock_during_run = _backend_for(config).family == "xezim"
 
     try:
-        with ui.live_runner(f"run {plan.run_id}") as live:
-            _run_gen_and_push_stages(
-                config=config,
-                plan=plan,
-                files=files,
-                provider=provider,
-                rebuild=rebuild,
-                total_stages=5,
-                emit_json_events=True,
+        with contextlib.ExitStack() as lock_stack:
+            lock_stack.enter_context(
+                _build_input_lock(
+                    config=config,
+                    provider=provider,
+                    modes=lock_modes,
+                    detach=False,
+                    dry_run=False,
+                )
             )
-
-            mon_modes = sorted({j.build for j in plan.jobs} or set(plan.builds))
-            modes_label = _format_modes_label(mon_modes)
-            ok_modes: dict[str, bool] = {}
-            build_stopped = False
-            with _pipeline_stage(
-                "build",
-                f"compiling {modes_label}",
-                index=3,
-                total=5,
-                run_id=plan.run_id,
-                emit_json_events=True,
-            ) as st_build:
-                hook_stamp = _prepare_build_hook(
-                    config, plan, provider, files, mon_modes, rebuild=rebuild
-                )
-                build_targets = [f"build/{m}" for m in mon_modes] if mon_modes else ["build"]
-                build_rc, build_stopped, all_cached = _run_build_phase(
+            with ui.live_runner(f"run {plan.run_id}") as live:
+                _run_gen_and_push_stages(
                     config=config,
                     plan=plan,
-                    provider=provider,
-                    modes=mon_modes,
-                    make_targets=build_targets,
-                    n_jobs=n_jobs,
-                    live=live,
-                    stream_logs=stream_logs,
-                    prefix_always=True,
-                    deadline=deadline,
-                    budget_label=eff_budget,
-                    keep_launch_pid=True,
-                    hook_stamp=hook_stamp,
-                )
-                for warning in build_reuse_warnings(plan, provider.transport, mon_modes):
-                    ui.warning(warning)
-                run_path = run_dir(root, plan.run_id)
-                if not build_stopped and _launcher_failed(provider.transport, run_path, build_rc):
-                    raise InfraError(
-                        f"launch.sh exited unexpectedly with code {build_rc}",
-                        code="PROVIDER_FAILED",
-                        hint=_launcher_failure_hint(run_path),
-                    )
-                for mode in mon_modes:
-                    key = plan.builds.get(mode)
-                    ok_modes[mode] = bool(
-                        key
-                        and _build_ready(
-                            config,
-                            provider,
-                            build_path(mode, plan.simulator, key),
-                            plan=plan,
-                            mode=mode,
-                        )
-                    )
-                if not build_stopped and plan.lib_builds and not any(ok_modes.values()):
-                    _check_library_outputs(config, plan, provider, _backend_for(config), mon_modes)
-                hooks.run_hook(
-                    phase="post",
-                    stage="build",
-                    root=root,
-                    config=config,
-                    plan=plan,
-                    provider=provider,
-                    run_id=plan.run_id,
                     files=files,
-                    extra={
-                        "build_rc": build_rc,
-                        "modes": mon_modes,
-                        "ok_modes": ok_modes,
-                        "all_cached": all_cached,
-                        "stopped_early": build_stopped,
-                    },
+                    provider=provider,
+                    rebuild=rebuild,
+                    total_stages=5,
                     emit_json_events=True,
                 )
-                if not build_stopped:
-                    if all_cached:
-                        st_build["detail"] = f"cached {modes_label} (reused)"
-                    elif build_rc == 0:
-                        st_build["detail"] = f"compiled {modes_label}"
-                    else:
-                        st_build["detail"] = f"failed {modes_label} (rc={build_rc})"
-                    st_build["ok"] = build_rc == 0
-                else:
-                    st_build["detail"] = "stopped (budget exceeded)"
-                    st_build["ok"] = False
 
-            if build_stopped:
-                stopped_early = True
-            else:
-                runnable_jobs = [j for j in plan.jobs if ok_modes.get(j.build, False)]
-                run_desc = _plural_jobs(len(runnable_jobs))
+                mon_modes = sorted({j.build for j in plan.jobs} or set(plan.builds))
+                modes_label = _format_modes_label(mon_modes)
+                ok_modes: dict[str, bool] = {}
+                build_stopped = False
                 with _pipeline_stage(
-                    "run",
-                    f"running {run_desc} (j={n_jobs})",
-                    index=4,
+                    "build",
+                    f"compiling {modes_label}",
+                    index=3,
                     total=5,
                     run_id=plan.run_id,
                     emit_json_events=True,
-                ) as st_run:
-                    if not runnable_jobs:
-                        st_run["detail"] = "skipped (compile failed)"
-                        st_run["ok"] = False
+                ) as st_build:
+                    hook_stamp = _prepare_build_hook(
+                        config, plan, provider, files, mon_modes, rebuild=rebuild
+                    )
+                    build_targets = [f"build/{m}" for m in mon_modes] if mon_modes else ["build"]
+                    build_rc, build_stopped, all_cached = _run_build_phase(
+                        config=config,
+                        plan=plan,
+                        provider=provider,
+                        modes=mon_modes,
+                        make_targets=build_targets,
+                        n_jobs=n_jobs,
+                        live=live,
+                        stream_logs=stream_logs,
+                        prefix_always=True,
+                        deadline=deadline,
+                        budget_label=eff_budget,
+                        keep_launch_pid=True,
+                        hook_stamp=hook_stamp,
+                    )
+                    for warning in build_reuse_warnings(plan, provider.transport, mon_modes):
+                        ui.warning(warning)
+                    run_path = run_dir(root, plan.run_id)
+                    if not build_stopped and _launcher_failed(
+                        provider.transport, run_path, build_rc
+                    ):
+                        raise InfraError(
+                            f"launch.sh exited unexpectedly with code {build_rc}",
+                            code="PROVIDER_FAILED",
+                            hint=_launcher_failure_hint(run_path),
+                        )
+                    for mode in mon_modes:
+                        key = plan.builds.get(mode)
+                        ok_modes[mode] = bool(
+                            key
+                            and _build_ready(
+                                config,
+                                provider,
+                                build_path(mode, plan.simulator, key),
+                                plan=plan,
+                                mode=mode,
+                            )
+                        )
+                    if not build_stopped and plan.lib_builds and not any(ok_modes.values()):
+                        _check_library_outputs(
+                            config, plan, provider, _backend_for(config), mon_modes
+                        )
+                    hooks.run_hook(
+                        phase="post",
+                        stage="build",
+                        root=root,
+                        config=config,
+                        plan=plan,
+                        provider=provider,
+                        run_id=plan.run_id,
+                        files=files,
+                        extra={
+                            "build_rc": build_rc,
+                            "modes": mon_modes,
+                            "ok_modes": ok_modes,
+                            "all_cached": all_cached,
+                            "stopped_early": build_stopped,
+                        },
+                        emit_json_events=True,
+                    )
+                    if not build_stopped:
+                        if all_cached:
+                            st_build["detail"] = f"cached {modes_label} (reused)"
+                        elif build_rc == 0:
+                            st_build["detail"] = f"compiled {modes_label}"
+                        else:
+                            st_build["detail"] = f"failed {modes_label} (rc={build_rc})"
+                        st_build["ok"] = build_rc == 0
                     else:
-                        if not ui.is_json_mode():
-                            with contextlib.suppress(Exception):
-                                _rm_path(
-                                    provider,
-                                    root,
-                                    f".solouvm/runs/{plan.run_id}/launch.pid",
-                                    local_only=False,
-                                )
-                                _rm_path(
-                                    provider,
-                                    root,
-                                    f".solouvm/runs/{plan.run_id}/launch.done",
-                                    local_only=False,
-                                )
-                        hooks.run_hook(
-                            phase="pre",
-                            stage="run",
-                            root=root,
-                            config=config,
-                            plan=plan,
-                            provider=provider,
-                            run_id=plan.run_id,
-                            files=files,
-                            extra={"jobs": [j.job_id for j in runnable_jobs]},
-                            emit_json_events=True,
-                        )
-                        stopped_early = _launch_make(
-                            config=config,
-                            plan=plan,
-                            provider=provider,
-                            jobs=n_jobs,
-                            targets=[f"run/{j.job_id}" for j in runnable_jobs],
-                            try_num=1,
-                            wave=wave,
-                            detach=False,
-                            on_progress=on_progress,
-                            max_fail=eff_max_fail,
-                            deadline=deadline,
-                            budget_label=eff_budget,
-                            verbose=verbose,
-                        )
-                        has_retry = (
-                            (retry > 0)
-                            if retry is not None
-                            else any(j.retry > 0 for j in plan.jobs)
-                        )
-                        has_wave = (not wave) and bool(config.regress.wave_on_fail)
-                        if not stopped_early and (has_retry or has_wave):
-                            stopped_early = _run_stage_followup(
+                        st_build["detail"] = "stopped (budget exceeded)"
+                        st_build["ok"] = False
+
+                if not hold_lock_during_run:
+                    lock_stack.close()
+
+                if build_stopped:
+                    stopped_early = True
+                else:
+                    runnable_jobs = [j for j in plan.jobs if ok_modes.get(j.build, False)]
+                    run_desc = _plural_jobs(len(runnable_jobs))
+                    with _pipeline_stage(
+                        "run",
+                        f"running {run_desc} (j={n_jobs})",
+                        index=4,
+                        total=5,
+                        run_id=plan.run_id,
+                        emit_json_events=True,
+                    ) as st_run:
+                        if not runnable_jobs:
+                            st_run["detail"] = "skipped (compile failed)"
+                            st_run["ok"] = False
+                        else:
+                            if not ui.is_json_mode():
+                                with contextlib.suppress(Exception):
+                                    _rm_path(
+                                        provider,
+                                        root,
+                                        f".solouvm/runs/{plan.run_id}/launch.pid",
+                                        local_only=False,
+                                    )
+                                    _rm_path(
+                                        provider,
+                                        root,
+                                        f".solouvm/runs/{plan.run_id}/launch.done",
+                                        local_only=False,
+                                    )
+                            hooks.run_hook(
+                                phase="pre",
+                                stage="run",
+                                root=root,
                                 config=config,
                                 plan=plan,
                                 provider=provider,
-                                live=live,
-                                n_jobs=n_jobs,
+                                run_id=plan.run_id,
+                                files=files,
+                                extra={"jobs": [j.job_id for j in runnable_jobs]},
+                                emit_json_events=True,
+                            )
+                            stopped_early = _launch_make(
+                                config=config,
+                                plan=plan,
+                                provider=provider,
+                                jobs=n_jobs,
+                                targets=[f"run/{j.job_id}" for j in runnable_jobs],
+                                try_num=1,
                                 wave=wave,
-                                retry=retry,
-                                allow_missing=allow_missing,
+                                detach=False,
+                                on_progress=on_progress,
+                                max_fail=eff_max_fail,
                                 deadline=deadline,
-                                eff_budget=eff_budget,
+                                budget_label=eff_budget,
                                 verbose=verbose,
                             )
-                        hooks.run_hook(
-                            phase="post",
-                            stage="run",
-                            root=root,
-                            config=config,
-                            plan=plan,
-                            provider=provider,
-                            run_id=plan.run_id,
-                            files=files,
-                            extra={"stopped_early": stopped_early},
-                            emit_json_events=True,
-                        )
-                        if not stopped_early:
-                            st_run["detail"] = f"finished {run_desc} (j={n_jobs})"
-                        else:
-                            st_run["detail"] = "stopped early"
-                            st_run["ok"] = False
+                            has_retry = (
+                                (retry > 0)
+                                if retry is not None
+                                else any(j.retry > 0 for j in plan.jobs)
+                            )
+                            has_wave = (not wave) and bool(config.regress.wave_on_fail)
+                            if not stopped_early and (has_retry or has_wave):
+                                stopped_early = _run_stage_followup(
+                                    config=config,
+                                    plan=plan,
+                                    provider=provider,
+                                    live=live,
+                                    n_jobs=n_jobs,
+                                    wave=wave,
+                                    retry=retry,
+                                    allow_missing=allow_missing,
+                                    deadline=deadline,
+                                    eff_budget=eff_budget,
+                                    verbose=verbose,
+                                )
+                            hooks.run_hook(
+                                phase="post",
+                                stage="run",
+                                root=root,
+                                config=config,
+                                plan=plan,
+                                provider=provider,
+                                run_id=plan.run_id,
+                                files=files,
+                                extra={"stopped_early": stopped_early},
+                                emit_json_events=True,
+                            )
+                            if not stopped_early:
+                                st_run["detail"] = f"finished {run_desc} (j={n_jobs})"
+                            else:
+                                st_run["detail"] = "stopped early"
+                                st_run["ok"] = False
 
-            with _pipeline_stage(
-                "judge",
-                f"evaluating {_plural_jobs(len(plan.jobs))}",
-                index=5,
-                total=5,
-                run_id=plan.run_id,
-                emit_json_events=True,
-            ) as st_judge:
-                hooks.run_hook(
-                    phase="pre",
-                    stage="judge",
-                    root=root,
-                    config=config,
-                    plan=plan,
-                    provider=provider,
+                lock_stack.close()
+
+                with _pipeline_stage(
+                    "judge",
+                    f"evaluating {_plural_jobs(len(plan.jobs))}",
+                    index=5,
+                    total=5,
                     run_id=plan.run_id,
-                    files=files,
                     emit_json_events=True,
-                )
-                results = judge_run(
-                    config=config,
-                    plan=plan,
-                    provider=provider,
-                    allow_missing=allow_missing,
-                    partial=stopped_early,
-                    stopped_early=stopped_early,
-                    run_finished=not stopped_early,
-                )
-                payload = write_results(
-                    run_dir(root, plan.run_id),
-                    results,
-                    run_id=plan.run_id,
-                    partial=stopped_early,
-                    judged_at=datetime.now().astimezone(),
-                    config=config,
-                )
-                exit_code = judge_exit_code(results)
-                if stopped_early and exit_code == 0:
-                    exit_code = 1
-                hooks.run_hook(
-                    phase="post",
-                    stage="judge",
-                    root=root,
-                    config=config,
-                    plan=plan,
-                    provider=provider,
-                    run_id=plan.run_id,
-                    files=files,
-                    results=results,
-                    payload=payload,
-                    exit_code=exit_code,
-                    emit_json_events=True,
-                )
-                s_map = payload["summary"]
-                assert isinstance(s_map, dict)
-                st_judge["detail"] = _format_judge_detail(s_map)
-                st_judge["ok"] = exit_code == 0
+                ) as st_judge:
+                    hooks.run_hook(
+                        phase="pre",
+                        stage="judge",
+                        root=root,
+                        config=config,
+                        plan=plan,
+                        provider=provider,
+                        run_id=plan.run_id,
+                        files=files,
+                        emit_json_events=True,
+                    )
+                    results = judge_run(
+                        config=config,
+                        plan=plan,
+                        provider=provider,
+                        allow_missing=allow_missing,
+                        partial=stopped_early,
+                        stopped_early=stopped_early,
+                        run_finished=not stopped_early,
+                    )
+                    payload = write_results(
+                        run_dir(root, plan.run_id),
+                        results,
+                        run_id=plan.run_id,
+                        partial=stopped_early,
+                        judged_at=datetime.now().astimezone(),
+                        config=config,
+                    )
+                    exit_code = judge_exit_code(results)
+                    if stopped_early and exit_code == 0:
+                        exit_code = 1
+                    hooks.run_hook(
+                        phase="post",
+                        stage="judge",
+                        root=root,
+                        config=config,
+                        plan=plan,
+                        provider=provider,
+                        run_id=plan.run_id,
+                        files=files,
+                        results=results,
+                        payload=payload,
+                        exit_code=exit_code,
+                        emit_json_events=True,
+                    )
+                    s_map = payload["summary"]
+                    assert isinstance(s_map, dict)
+                    st_judge["detail"] = _format_judge_detail(s_map)
+                    st_judge["ok"] = exit_code == 0
     except KeyboardInterrupt:
         partial_results = judge_run(
             config=config,

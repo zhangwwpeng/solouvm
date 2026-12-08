@@ -5,7 +5,7 @@ from __future__ import annotations
 import posixpath
 import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -699,6 +699,28 @@ def _extract_mutually_exclusive_script_flag(
     return cmd_tokens, []
 
 
+def _last_command_executable(tokens: Sequence[str]) -> str:
+    start = 0
+    for idx, tok in enumerate(tokens):
+        if isinstance(tok, _ShellOperator):
+            start = idx + 1
+    for tok in tokens[start:]:
+        if isinstance(tok, _ShellOperator):
+            break
+        if "=" in tok and not tok.startswith(("-", "+")) and tok.partition("=")[0].isidentifier():
+            continue
+        return posixpath.basename(tok)
+    return ""
+
+
+def _has_modelsimini(tokens: Sequence[str]) -> bool:
+    return any(
+        not isinstance(tok, _ShellOperator)
+        and (tok == "-modelsimini" or tok.startswith("-modelsimini="))
+        for tok in tokens
+    )
+
+
 def _render_job_recipe(
     *,
     job: Job,
@@ -742,6 +764,23 @@ def _render_job_recipe(
             cmd_tokens.extend(
                 ("-modelsimini", posixpath.join(b_root, rel_build_dir, QUESTA_LIBRARY_INI))
             )
+    elif backend.family == "questa" and libraries:
+        assert b_root is not None
+        if not _has_modelsimini(cmd_tokens):
+            if _last_command_executable(cmd_tokens) in {"qrun", "vsim"}:
+                cmd_tokens.extend(
+                    ("-modelsimini", posixpath.join(b_root, rel_build_dir, QUESTA_LIBRARY_INI))
+                )
+            else:
+                raise ConfigError(
+                    f"custom Questa overrides.run for backend {backend.name!r} requires "
+                    f"-modelsimini when precompiled libraries are enabled",
+                    code="CFG_INVALID",
+                    hint=(
+                        f"invoke qrun/vsim directly in overrides.run or pass -modelsimini "
+                        f"pointing to {{build_dir}}/{QUESTA_LIBRARY_INI}"
+                    ),
+                )
     if xezim_cache:
         option_dir = absolute_run_dir if isolated_xezim else rel_build_dir
         if isolated_xezim:

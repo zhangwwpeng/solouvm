@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from solouvm.backends import fake_sim_source
+from solouvm.backends.questa import QUESTA_LIBRARY_INI
 from solouvm.gen.filelist import render_native_inputs, write_filelists
 from solouvm.gen.libraries import FAKE_LIB, LIB_JOB, library_artifacts, library_dirs
 from solouvm.gen.makefile import (
@@ -154,7 +155,7 @@ def write_generated_project_files(
             if external_packages(sources):
                 unit_reasons.append("inputs are outside the synced project")
             checks = []
-            for name in ("filelist.f", "synopsys_sim.setup"):
+            for name in ("filelist.f", "synopsys_sim.setup", QUESTA_LIBRARY_INI):
                 path = root / directory / name
                 if path.is_file():
                     digest = hashlib.sha1(path.read_bytes()).hexdigest()

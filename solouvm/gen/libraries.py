@@ -29,9 +29,10 @@ LIB_SUMMARY = ".solouvm/gen/libraries.json"
 
 
 def build_output(backend: Backend, *, incremental: bool = False) -> tuple[str, str]:
+    del incremental
     if backend.family == "questa":
         return "directory", "qrun.out"
-    if backend.family == "fake" or (incremental and backend.family == "xezim"):
+    if backend.family in {"fake", "xezim"}:
         return "none", ""
     if backend.family == "xrun":
         return "file", backend.simv

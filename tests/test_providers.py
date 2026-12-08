@@ -636,9 +636,13 @@ def test_rsync_sync_two_step_push(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert "--exclude=.solouvm/" in step1["argv"]
     assert "--exclude=waves/" in step1["argv"]
     assert "--delete" in step1["argv"]
+    assert "--no-times" in step1["argv"]
+    assert step1["argv"].index("-a") < step1["argv"].index("--no-times")
     assert "-e" in step1["argv"]
     assert step1["argv"][-2:] == [f"{tree}/", "simbox:/work/proj/"]
 
+    assert "--no-times" in step2["argv"]
+    assert step2["argv"].index("-a") < step2["argv"].index("--no-times")
     assert "--files-from=-" in step2["argv"]
     assert step2["argv"][-2:] == [f"{tree}/", "simbox:/work/proj/"]
     assert step2["stdin"].splitlines() == [

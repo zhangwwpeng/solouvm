@@ -766,3 +766,60 @@ def test_fake_sim_scoreboard_plusarg() -> None:
         expects=[Expect(scoreboard="AXI_SCB", min=100)],
     )
     assert scanned.scoreboard["AXI_SCB"] == 120
+
+
+def test_run_job_questa_session_replaces_existing_qrun_out_on_retry(tmp_path: Path) -> None:
+    run_job = tmp_path / ".solouvm" / "gen" / "bin" / "run_job.sh"
+    run_job.parent.mkdir(parents=True, exist_ok=True)
+    run_job.write_text(render_run_job(version="0.1.0"), encoding="utf-8")
+    run_job.chmod(0o755)
+
+    session = tmp_path / ".solouvm" / "build" / "default" / "questa" / "abc123" / "qrun.out"
+    session.mkdir(parents=True, exist_ok=True)
+    (session / "work.dat").write_text("fresh-session\n", encoding="utf-8")
+
+    attempt_dir = tmp_path / ".solouvm" / "runs" / "r1" / "smoke__1" / "try1"
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    stale_dir = attempt_dir / "qrun.out"
+    stale_dir.mkdir()
+    (stale_dir / "stale.tmp").write_text("old-attempt\n", encoding="utf-8")
+
+    cmd = [
+        "bash",
+        str(run_job),
+        "--kind",
+        "job",
+        "--dir",
+        ".solouvm/runs/r1/smoke__1/try1",
+        "--log",
+        "sim.log",
+        "--run-id",
+        "r1",
+        "--job-id",
+        "smoke__1",
+        "--try",
+        "1",
+        "--timeout",
+        "10",
+        "--questa-session",
+        ".solouvm/build/default/questa/abc123/qrun.out",
+        "--",
+        "sh",
+        "-c",
+        "test -f qrun.out/work.dat && test ! -e qrun.out/stale.tmp",
+    ]
+    for _ in range(2):
+        res = subprocess.run(
+            cmd,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        facts = read_facts(attempt_dir / "job.facts")
+        assert facts is not None and facts.rc == 0
+        work_dat = (attempt_dir / "qrun.out" / "work.dat").read_text(encoding="utf-8")
+        assert work_dat == "fresh-session\n"
+        assert not (attempt_dir / "qrun.out" / "stale.tmp").exists()

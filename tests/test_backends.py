@@ -687,3 +687,81 @@ def test_generated_run_works_with_no_python_on_b_path(tmp_path):
     )
     assert process.returncode == 0, process.stdout + process.stderr
     assert (root / ".solouvm" / "runs" / run_id / "smoke__1" / "try1" / "job.facts").is_file()
+
+
+def test_xezim_pure_reuse_succeeds_without_cache_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solouvm.gen.libraries import build_output
+
+    xezim = get_backend("xezim")
+    assert build_output(xezim, incremental=False) == ("none", "")
+    assert build_output(xezim, incremental=True) == ("none", "")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    compile_log = tmp_path / "xezim_compile.log"
+    stub_xezim = bin_dir / "xezim"
+    stub_xezim.write_text(
+        f"""#!/usr/bin/env python3
+import sys
+
+args = sys.argv[1:]
+if "-V" in args:
+    print("xezim version 0.11.7")
+    sys.exit(0)
+if "--compile" in args:
+    with open({str(compile_log)!r}, "a", encoding="utf-8") as fh:
+        fh.write("compile\\n")
+    sys.exit(0)
+print("UVM_INFO tb_top.sv(10) @ 0ns: reporter [RNTST] Running test smoke_test...")
+print("--- UVM Report Summary ---")
+print("** Report counts by severity")
+print("UVM_INFO :    1")
+print("UVM_WARNING :    0")
+print("UVM_ERROR :    0")
+print("UVM_FATAL :    0")
+""",
+        encoding="utf-8",
+    )
+    stub_xezim.chmod(stub_xezim.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    proj = tmp_path / "xproj"
+    proj.mkdir()
+    (proj / "tb_top.sv").write_text("module tb_top; endmodule\n", encoding="utf-8")
+    (proj / "filelist.py").write_text(
+        'FILES = {"rtl": ["tb_top.sv"], "tb": [], "top": []}\n', encoding="utf-8"
+    )
+    (proj / "solouvm.conf.py").write_text(
+        'CFG = {"project": "xdemo", "simulators": [{"name": "xezim", "builtin": "xezim"}], '
+        '"top": "tb_top", "uvm_test": "smoke_test", '
+        '"builds": {"default": {"reuse": True, "incremental": False}}}\n',
+        encoding="utf-8",
+    )
+    (proj / "case.py").write_text(
+        "from solouvm import Case\n"
+        'CASES = [Case(name="smoke", uvm_test="smoke_test", expect=[])]\n',
+        encoding="utf-8",
+    )
+
+    def run(run_id: str):
+        cfg = load_config(proj)
+        files = collect_files(cfg.root, load_filelist(cfg.root))
+        plan = build_plan(
+            cases=collect_cases(cfg), config=cfg, selection={"seeds": "1"}, run_id=run_id
+        )
+        results, payload, code = run_regression(
+            config=cfg, plan=plan, provider=get_provider(cfg), files=files, jobs=1
+        )
+        assert payload is not None
+        assert code == 0, results
+        assert all(result.status == "pass" for result in results)
+        return plan
+
+    first = run("r-xezim-reuse-1")
+    second = run("r-xezim-reuse-2")
+    assert second.builds == first.builds
+    assert compile_log.read_text(encoding="utf-8").splitlines() == ["compile"]
+    cache_path = proj / build_path("default", "xezim", first.builds["default"]) / "xezim.cache"
+    assert not cache_path.exists()

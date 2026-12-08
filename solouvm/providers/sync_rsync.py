@@ -174,7 +174,7 @@ class RsyncSync:
         src = f"{str(tree_path).rstrip('/')}/"
         dest, rsh_args = self._dest_and_rsh(transport)
 
-        base = ["rsync", "-a", "--itemize-changes", "--out-format=%i|%n", *rsh_args]
+        base = ["rsync", "-a", "--no-times", "--itemize-changes", "--out-format=%i|%n", *rsh_args]
         tree_cmd = [*base, "--checksum"]
         if self.delete:
             tree_cmd.append("--delete")

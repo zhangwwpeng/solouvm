@@ -1729,3 +1729,243 @@ def test_pty_live_build_and_regress_with_rich(tmp_path: Path, rows: int) -> None
     verbose_screen = _replay_live_terminal(verbose_out, rows=rows, cols=cols)
     for marker in ("PTY_SIM_LAUNCH_STDOUT", "PTY_SIM_LAUNCH_STDERR"):
         assert sum(marker in line for line in verbose_screen) == 1, verbose_screen
+
+
+def test_incremental_same_second_watermark_tracks_touch_stamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_project(tmp_path / "proj")
+    source = _write(root / "rtl" / "dut.v", "module dut; endmodule\n")
+    _write(root / "filelist.py", 'FILES = {"rtl": ["rtl/dut.v"]}\n')
+    second = int(time.time())
+    os.utime(source, times=(second, second))
+    clock = _write(tmp_path / "clock", f"{second}\n")
+    date = _write(
+        tmp_path / "bin" / "date",
+        f"""#!/bin/sh
+        if [ "$#" -eq 1 ] && [ "$1" = "+%s" ]; then
+            cat {shlex.quote(str(clock))}
+        else
+            exec /bin/date "$@"
+        fi
+        """,
+    )
+    date.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{date.parent}:{os.environ['PATH']}")
+    compiler = _write(
+        root / "compile.sh",
+        """
+        mkdir -p csrc
+        touch csrc/state
+        printf '#!/bin/sh\\necho SOLOUVM_DONE status=pass\\n' > simv
+        chmod +x simv
+        """,
+    )
+    _write(
+        root / "solouvm.conf.py",
+        f"""
+        CFG = {{
+            "simulators": [{{
+                "name": "vcs", "builtin": "vcs",
+                "overrides": {{"build": "bash {compiler}", "version": "echo mock-version"}},
+            }}],
+            "top": "tb_top",
+            "builds": {{"default": {{"incremental": True}}}},
+        }}
+        """,
+    )
+
+    def facts(plan) -> str:
+        return (
+            run_dir(root, plan.run_id) / f"build-reuse-{plan.build_reuse['default']}/.native/main"
+        ).read_text(encoding="utf-8")
+
+    cfg, files, first, provider = _make_plan(root, "wm-cold")
+    build(config=cfg, plan=first, provider=provider, files=files)
+    state = root / build_path("default", "vcs", first.builds["default"]) / ".native-state"
+    assert f"watermark={second}\n" in state.read_text(encoding="utf-8")
+
+    # Same-second incremental edit bumps touch stamp to second+1; watermark tracks max(now, stamp).
+    source.write_text("module dut; wire a; endmodule\n", encoding="utf-8")
+    os.utime(source, times=(second, second))
+    _, _, edited1, _ = _make_plan(root, "wm-edit1")
+    build(config=cfg, plan=edited1, provider=provider, files=files)
+    assert "action=incremental\n" in facts(edited1)
+    assert f"watermark={second + 1}\n" in state.read_text(encoding="utf-8")
+    assert source.stat().st_mtime == second + 1
+
+    # Immediate reuse hit in the same second must still hit cache (no false clock rollback).
+    _, _, hit, _ = _make_plan(root, "wm-hit")
+    build(config=cfg, plan=hit, provider=provider, files=files)
+    assert "action=reuse\n" in facts(hit)
+
+    # Next edit at clock=second+1 must increment to second+2 instead of falling back to cold.
+    clock.write_text(f"{second + 1}\n", encoding="utf-8")
+    source.write_text("module dut; wire b; endmodule\n", encoding="utf-8")
+    os.utime(source, times=(second, second))
+    _, _, edited2, _ = _make_plan(root, "wm-edit2")
+    build(config=cfg, plan=edited2, provider=provider, files=files)
+    assert "action=incremental\n" in facts(edited2)
+    assert f"watermark={second + 2}\n" in state.read_text(encoding="utf-8")
+    assert source.stat().st_mtime == second + 2
+
+
+def test_incremental_rejects_detach_with_config_error(tmp_path: Path) -> None:
+    root = _setup_project(tmp_path / "proj")
+    _write(
+        root / "solouvm.conf.py",
+        """
+        CFG = {
+            "simulators": [{"name": "vcs", "builtin": "vcs",
+                            "overrides": {"build": "true", "run": "true", "version": "echo v1"}}],
+            "top": "tb_top",
+            "builds": {"default": {"incremental": True}},
+        }
+        """,
+    )
+    cfg, files, plan, provider = _make_plan(root, "inc-detach")
+    with pytest.raises(ConfigError, match="incremental") as exc:
+        run_regression(config=cfg, plan=plan, provider=provider, files=files, detach=True)
+    assert exc.value.code == "CFG_INVALID"
+    assert exc.value.hint is not None
+
+
+def test_regress_input_lock_scope_compiled_vs_xezim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1) Compiled backend (VCS): input lock held during build, released before sim and judge.
+    vcs_root = _setup_project(tmp_path / "vcs_proj")
+    vcs_trace = vcs_root / "lock_trace.txt"
+    guard_rel = ".solouvm/build/.pre-build-hook.guard.lock"
+    vcs_build = _write(
+        vcs_root / "vcs_build.sh",
+        f"""
+        if [ -d "$SOLOUVM_ROOT/{guard_rel}" ]; then
+            echo build=locked >> "$SOLOUVM_ROOT/lock_trace.txt"
+        else
+            echo build=unlocked >> "$SOLOUVM_ROOT/lock_trace.txt"
+        fi
+        cat <<'EOF' > simv
+        #!/bin/sh
+        if [ -d "$SOLOUVM_ROOT/{guard_rel}" ]; then
+            echo sim=locked >> "$SOLOUVM_ROOT/lock_trace.txt"
+        else
+            echo sim=unlocked >> "$SOLOUVM_ROOT/lock_trace.txt"
+        fi
+        echo SOLOUVM_DONE status=pass
+        EOF
+        chmod +x simv
+        """,
+    )
+    _write(
+        vcs_root / "hooks" / "pre_hook_judge.py",
+        f"""
+        from pathlib import Path
+        def hook(ctx):
+            state = "locked" if (ctx.root / "{guard_rel}").is_dir() else "unlocked"
+            with Path({str(vcs_trace)!r}).open("a", encoding="utf-8") as fh:
+                fh.write(f"judge={{state}}\\n")
+        """,
+    )
+    _write(
+        vcs_root / "case.py",
+        'from solouvm import Case\nCASES = [Case(name="smoke", expect=[])]\n',
+    )
+    _write(
+        vcs_root / "solouvm.conf.py",
+        f"""
+        CFG = {{
+            "simulators": [{{
+                "name": "vcs", "builtin": "vcs",
+                "overrides": {{"build": "bash {vcs_build}", "version": "echo mock-vcs"}},
+            }}],
+            "top": "tb_top",
+            "builds": {{"default": {{"incremental": True}}}},
+        }}
+        """,
+    )
+    cfg, files, plan, provider = _make_plan(vcs_root, "lock-scope-vcs")
+    _, _, code = run_regression(config=cfg, plan=plan, provider=provider, files=files, jobs=1)
+    assert code == 0
+    assert vcs_trace.read_text(encoding="utf-8").splitlines() == [
+        "build=locked",
+        # The job-level build runs after the shared build lock is released.
+        "build=unlocked",
+        "sim=unlocked",
+        "judge=unlocked",
+    ]
+
+    # 2) Source-running backend (xezim): input lock stays held during sim, released before judge.
+    xezim_root = _setup_project(tmp_path / "xezim_proj")
+    xezim_trace = xezim_root / "lock_trace.txt"
+    bin_dir = tmp_path / "xezim_bin"
+    bin_dir.mkdir()
+    stub_xezim = bin_dir / "xezim"
+    stub_xezim.write_text(
+        f"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+if "-V" in args:
+    print("xezim version 0.11.7")
+    sys.exit(0)
+guard = Path(os.environ["SOLOUVM_ROOT"]) / "{guard_rel}"
+state = "locked" if guard.is_dir() else "unlocked"
+if "--compile" in args:
+    with open({str(xezim_trace)!r}, "a", encoding="utf-8") as fh:
+        fh.write(f"build={{state}}\\n")
+    sys.exit(0)
+with open({str(xezim_trace)!r}, "a", encoding="utf-8") as fh:
+    fh.write(f"sim={{state}}\\n")
+if "--cache-dir" in args:
+    cache = Path(args[args.index("--cache-dir") + 1])
+    (cache / "design.xezbc").write_text("ok", encoding="utf-8")
+print("UVM_INFO tb_top.sv(10) @ 0ns: reporter [RNTST] Running test smoke_test...")
+print("--- UVM Report Summary ---")
+print("** Report counts by severity")
+print("UVM_INFO :    1")
+print("UVM_WARNING :    0")
+print("UVM_ERROR :    0")
+print("UVM_FATAL :    0")
+""",
+        encoding="utf-8",
+    )
+    stub_xezim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    _write(
+        xezim_root / "hooks" / "pre_hook_judge.py",
+        f"""
+        from pathlib import Path
+        def hook(ctx):
+            state = "locked" if (ctx.root / "{guard_rel}").is_dir() else "unlocked"
+            with Path({str(xezim_trace)!r}).open("a", encoding="utf-8") as fh:
+                fh.write(f"judge={{state}}\\n")
+        """,
+    )
+    _write(
+        xezim_root / "case.py",
+        "from solouvm import Case\n"
+        'CASES = [Case(name="smoke", uvm_test="smoke_test", expect=[])]\n',
+    )
+    _write(
+        xezim_root / "solouvm.conf.py",
+        """
+        CFG = {
+            "simulators": [{"name": "xezim", "builtin": "xezim"}],
+            "top": "tb_top",
+            "uvm_test": "smoke_test",
+            "builds": {"default": {"incremental": True}},
+        }
+        """,
+    )
+    xcfg, xfiles, xplan, xprovider = _make_plan(xezim_root, "lock-scope-xezim")
+    _, _, xcode = run_regression(config=xcfg, plan=xplan, provider=xprovider, files=xfiles, jobs=1)
+    assert xcode == 0
+    assert xezim_trace.read_text(encoding="utf-8").splitlines() == [
+        # Shared build and the job-level --compile both run under the input lock.
+        "build=locked",
+        "build=locked",
+        "sim=locked",
+        "judge=unlocked",
+    ]

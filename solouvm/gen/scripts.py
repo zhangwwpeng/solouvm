@@ -691,7 +691,10 @@ cd "$abs_dir" || {
 
 hook_rc=0
 if [ -n "$questa_session" ]; then
-    if ! (mkdir qrun.out && cp -R "$SOLOUVM_ROOT/$questa_session/." qrun.out/); then
+    if ! (
+        rm -rf qrun.out && mkdir qrun.out &&
+            cp -R "$SOLOUVM_ROOT/$questa_session/." qrun.out/
+    ); then
         echo "[error] cannot prepare Questa session in $abs_dir" >&2
         echo "[error] cannot prepare Questa session in $abs_dir" >> "$log_path"
         hook_rc=2
@@ -1225,6 +1228,8 @@ snapshot_native() {
 
 native_ready=0
 native_watermark=0
+native_clock=0
+native_touch_stamp=0
 native_snapshot=
 native_delta=
 native_reason=
@@ -1259,8 +1264,12 @@ prepare_native() {
             return 0
         fi
         native_watermark=${BASH_REMATCH[1]}
+        native_clock=$(sed -n 's/^clock=//p' "$native_state" | head -n 1)
+        if [[ ! $native_clock =~ ^[0-9]+$ ]]; then
+            native_clock=$native_watermark
+        fi
         now=$(date +%s)
-        if [ "$now" -lt "$native_watermark" ]; then
+        if [ "$now" -lt "$native_clock" ]; then
             native_reason="B clock moved backward"
             return 0
         fi
@@ -1325,12 +1334,12 @@ touch_native() {
         return 0
     fi
     stamp=$(date +%s)
-    if [ "$stamp" -lt "$native_watermark" ]; then
+    if [ "$stamp" -lt "$native_clock" ]; then
         keep_native=0
         native_reason="B clock moved backward"
         return 0
     fi
-    if [ "$stamp" -eq "$native_watermark" ]; then stamp=$((native_watermark + 1)); fi
+    if [ "$stamp" -le "$native_watermark" ]; then stamp=$((native_watermark + 1)); fi
     while IFS= read -r line; do
         previous=${line%%$'\t'*}
         if [ "$stamp" -le "$previous" ]; then
@@ -1347,6 +1356,7 @@ touch_native() {
         [ "$(file_second "$path")" = "$stamp" ] || infra "cannot align input timestamp: $path"
         touched+=("${path#./}")
     done <<< "$native_delta"
+    native_touch_stamp=$stamp
     native_snapshot=$(snapshot_native) || infra "cannot verify touched inputs"
     native_action=incremental
 }
@@ -1358,14 +1368,14 @@ write_native_facts() {
             "$native_watermark" "$revision" "$native_action"
         if [ -n "$native_reason" ]; then printf 'reason=%s\n' "$native_reason"; fi
         for path in ${touched[@]+"${touched[@]}"}; do printf 'touched\t%s\n' "$path"; done
-        printf 'snapshot=sha256\n'
+        printf 'clock=%s\nsnapshot=sha256\n' "$native_clock"
         if [ -n "$native_snapshot" ]; then printf '%s\n' "$native_snapshot"; fi
     } > "$temporary"
     mv -f "$temporary" "$target"
 }
 
 record_native_ready() {
-    local facts ready current
+    local facts ready current now
     [ -n "$revision" ] || return 0
     if [ "$native_action" != reuse ]; then
         if [ -n "$native_inputs" ]; then
@@ -1374,7 +1384,13 @@ record_native_ready() {
                 infra "B inputs changed during compilation"
             fi
         fi
-        native_watermark=$(date +%s)
+        now=$(date +%s)
+        native_clock=$now
+        if [ "$native_touch_stamp" -gt "$now" ]; then
+            native_watermark=$native_touch_stamp
+        else
+            native_watermark=$now
+        fi
         write_native_facts "$native_state"
         printf '%s\n' "$revision" > "$mode_directory/.content-key.$$"
         mv -f "$mode_directory/.content-key.$$" "$mode_directory/.content-key"
@@ -1521,7 +1537,10 @@ if [ -n "$revision" ]; then
     rm -f -- "${receipt%/*}/.ready/${receipt##*/}"
     rm -f "$mode_directory/.content-key" "$native_state"
     printf '[native] %s%s\n' "$native_action" "${native_reason:+ ($native_reason)}"
-    export SOLOUVM_NATIVE_REBUILD=$((rebuild_once * force_rebuild))
+fi
+export SOLOUVM_NATIVE_REBUILD=$((rebuild_once * force_rebuild))
+if [ "$SOLOUVM_NATIVE_REBUILD" -eq 1 ] && [ -n "${receipt:-}" ]; then
+    export SOLOUVM_UVM_REBUILD_MARKER="$root/${receipt%/*}/.rebuilt/.uvm"
 fi
 export SOLOUVM_LIBRARY_COLD=0
 if [ "$mode" = library ] || [ -n "${dependencies[0]:-}" ]; then
@@ -1661,7 +1680,7 @@ trap 'exit 130' INT TERM
 
 ensure_uvm_lib() {
     local setup_file=$1 line uvm_lib uvm_compiled uvm_root deadline index value
-    local builtin_uvm=false
+    local builtin_uvm=false rebuild_uvm=0 uvm_rebuilt_marker=""
     for ((index = 0; index < ${#ntb_opts[@]}; index++)); do
         case "${ntb_opts[$index]}" in
             -ntb_opts) value=${ntb_opts[$((index + 1))]-} ;;
@@ -1686,7 +1705,13 @@ ensure_uvm_lib() {
     done < "$setup_file"
     [ -n "$uvm_lib" ] && [ -n "$uvm_compiled" ] || return 0
     uvm_root=${uvm_compiled%/.work/compiled}
-    if [ -f "$uvm_root/.ok" ] && [ -d "$uvm_compiled" ]; then
+    if [ "${SOLOUVM_NATIVE_REBUILD:-0}" -eq 1 ]; then
+        uvm_rebuilt_marker="${SOLOUVM_UVM_REBUILD_MARKER:-}"
+        if [ -z "$uvm_rebuilt_marker" ] || [ ! -f "$uvm_rebuilt_marker" ]; then
+            rebuild_uvm=1
+        fi
+    fi
+    if [ "$rebuild_uvm" -eq 0 ] && [ -f "$uvm_root/.ok" ] && [ -d "$uvm_compiled" ]; then
         return 0
     fi
     mkdir -p "$(dirname "$uvm_root")"
@@ -1705,7 +1730,11 @@ ensure_uvm_lib() {
     done
     uvm_lock="$uvm_root.lock"
     uvm_heartbeat=$lock_heartbeat_pid
-    if [ ! -f "$uvm_root/.ok" ] || [ ! -d "$uvm_compiled" ]; then
+    if [ "$rebuild_uvm" -eq 1 ] && [ -n "$uvm_rebuilt_marker" ] &&
+        [ -f "$uvm_rebuilt_marker" ]; then
+        rebuild_uvm=0
+    fi
+    if [ "$rebuild_uvm" -eq 1 ] || [ ! -f "$uvm_root/.ok" ] || [ ! -d "$uvm_compiled" ]; then
         rm -rf "$uvm_root/.work" "$uvm_root/.ok"
         mkdir -p "$uvm_root/.work"
         printf 'WORK > %s\n%s : ./compiled\n' "$uvm_lib" "$uvm_lib" > "$uvm_root/synopsys_sim.setup"
@@ -1723,6 +1752,10 @@ ensure_uvm_lib() {
             return 1
         fi
         : > "$uvm_root/.ok"
+        if [ -n "$uvm_rebuilt_marker" ]; then
+            mkdir -p "${uvm_rebuilt_marker%/*}"
+            : > "$uvm_rebuilt_marker"
+        fi
     fi
     cleanup_uvm_lock
 }
