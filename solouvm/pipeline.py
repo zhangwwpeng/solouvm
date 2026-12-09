@@ -882,9 +882,17 @@ def gen(
         rebuild_salt = uuid4().hex if rebuild else None
         _set_plan_builds(config, eff_provider, plan, bk, b_root, rebuild_salt=rebuild_salt)
         invalidated_builds = {}
-        if rebuild and plan.build_reuse and backend.family in {
-            "vcs", "questa", "xezim", "verilator",
-        }:
+        if (
+            rebuild
+            and plan.build_reuse
+            and backend.family
+            in {
+                "vcs",
+                "questa",
+                "xezim",
+                "verilator",
+            }
+        ):
             assert b_root is not None
             alternate_config = replace(
                 config,

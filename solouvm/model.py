@@ -557,9 +557,7 @@ def _validate_features(owner: str, value: object) -> tuple[str, ...]:
     if (
         isinstance(value, str)
         or not isinstance(value, (list, tuple))
-        or not all(
-            isinstance(item, str) and _FEATURE_NAME.fullmatch(item) for item in value
-        )
+        or not all(isinstance(item, str) and _FEATURE_NAME.fullmatch(item) for item in value)
     ):
         raise _case_error(
             f"{owner}: field 'features' must be a sequence of feature names "

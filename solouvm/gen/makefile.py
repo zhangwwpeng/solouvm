@@ -589,13 +589,19 @@ def _render_build_recipe(
             options.extend(("--output-split", "20000"))
         options.append("--skip-identical")
         tool = next(
-            (index for index, token in enumerate(cmd_tokens)
-             if posixpath.basename(token) == "verilator"),
+            (
+                index
+                for index, token in enumerate(cmd_tokens)
+                if posixpath.basename(token) == "verilator"
+            ),
             len(cmd_tokens),
         )
         end = next(
-            (index for index in range(tool, len(cmd_tokens))
-             if isinstance(cmd_tokens[index], _ShellOperator)),
+            (
+                index
+                for index in range(tool, len(cmd_tokens))
+                if isinstance(cmd_tokens[index], _ShellOperator)
+            ),
             len(cmd_tokens),
         )
         cmd_tokens[end:end] = options
@@ -809,7 +815,8 @@ def _render_job_recipe(
             assert files is not None and b_root is not None
             pkg_options = tuple(
                 package_options(
-                    files, build_dir=config.root / option_dir,
+                    files,
+                    build_dir=config.root / option_dir,
                     b_build_dir=posixpath.join(b_root, option_dir),
                 )
             )

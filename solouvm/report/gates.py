@@ -56,8 +56,10 @@ def _fingerprint(data: object) -> str:
 
 
 def _safe_run_id(run_id: str) -> bool:
-    return bool(run_id.strip()) and _valid_run_id(run_id) and not any(
-        ord(char) < 32 for char in run_id
+    return (
+        bool(run_id.strip())
+        and _valid_run_id(run_id)
+        and not any(ord(char) < 32 for char in run_id)
     )
 
 

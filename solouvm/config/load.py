@@ -619,7 +619,10 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         view_settings = _build_simulator_settings(entry, path, merged, baseline)
         for mode, build in view_settings.builds.items():
             if build.incremental and profile.backend.family not in {
-                "vcs", "questa", "xezim", "verilator",
+                "vcs",
+                "questa",
+                "xezim",
+                "verilator",
             }:
                 raise ConfigError(
                     f"{path}.builds.{mode}.incremental is unsupported for "

@@ -636,9 +636,7 @@ def test_local_check_ignores_ssh_setup(
     assert transport.exec_calls == []
 
 
-def test_local_check_keeps_setup_with_sync(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_local_check_keeps_setup_with_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     files = _make_stub_project(tmp_path)
     stub = _write_exec(
         tmp_path / "slang",
@@ -867,7 +865,9 @@ def test_where_remote_and_auto_fallback(
     assert ".solouvm/check/vcs/check.f" in sync.pushed_manifests[0]
     capsys.readouterr()
     monkeypatch.setattr(cli, "_load_project", lambda args: cfg_auto)
-    monkeypatch.setattr(cli, "_collect_execution_files", lambda args: (cfg_auto, remote_prov, files))
+    monkeypatch.setattr(
+        cli, "_collect_execution_files", lambda args: (cfg_auto, remote_prov, files)
+    )
     assert cli.main(["check"]) == 0
     captured = capsys.readouterr()
     assert slang.REMOTE_FALLBACK_WARNING in captured.err

@@ -106,7 +106,8 @@ def _attempt_numbers(job: dict[str, object], *, wave: bool) -> list[int]:
     attempts = job.get("attempts")
     if isinstance(attempts, list):
         return [
-            attempt["try"] for attempt in attempts
+            attempt["try"]
+            for attempt in attempts
             if isinstance(attempt, dict)
             and bool(attempt.get("wave")) == wave
             and _positive_int(attempt.get("try"))
@@ -132,13 +133,17 @@ def _member_order(row: JobRow) -> tuple[int, str, bool, int, str]:
     priority = 2 if judged and _positive_int(line) else int(has_attempt)
     seed = _decimal_seed(job.get("seed"))
     return (
-        -priority, str(job.get("case") or ""), seed is None, seed or 0,
+        -priority,
+        str(job.get("case") or ""),
+        seed is None,
+        seed or 0,
         str(job.get("job_id") or ""),
     )
 
 
 def group_failures(
-    jobs: Sequence[dict[str, object]], filters: JobFilters | None = None,
+    jobs: Sequence[dict[str, object]],
+    filters: JobFilters | None = None,
 ) -> list[FailureGroup]:
     groups: dict[GroupKey, list[JobRow]] = defaultdict(list)
     for index, job in enumerate(jobs, start=1):
@@ -163,40 +168,63 @@ def _valid_segment(value: object) -> bool:
     return (
         isinstance(value, str)
         and value not in ("", ".", "..")
-        and "/" not in value and "\\" not in value
+        and "/" not in value
+        and "\\" not in value
         and value.isprintable()
     )
 
 
 def job_commands(
-    run_id: str, job: dict[str, object], *, legacy: bool = False,
+    run_id: str,
+    job: dict[str, object],
+    *,
+    legacy: bool = False,
 ) -> list[tuple[str, str]]:
     """Build commands from fixed argv templates only. Recorded command text is untrusted."""
     job_id = job.get("job_id")
     if (
-        not _valid_segment(run_id) or run_id.startswith(".") or run_id == "latest"
-        or not isinstance(job_id, str) or not _valid_segment(job_id)
+        not _valid_segment(run_id)
+        or run_id.startswith(".")
+        or run_id == "latest"
+        or not isinstance(job_id, str)
+        or not _valid_segment(job_id)
     ):
         return []
     run_arg = f"--run={run_id}"
     attempt, _ = selected_attempt(job)
     commands: list[tuple[str, str]] = []
     if attempt is not None:
-        commands.append((
-            "Log", shlex.join(["solouvm", "log", run_arg, "--try", str(attempt), "--", job_id]),
-        ))
+        commands.append(
+            (
+                "Log",
+                shlex.join(["solouvm", "log", run_arg, "--try", str(attempt), "--", job_id]),
+            )
+        )
     wave_attempt = max(_attempt_numbers(job, wave=True), default=attempt)
     if wave_attempt is not None:
-        commands.append((
-            "Wave (replace SIGNAL)",
-            shlex.join([
-                "solouvm", "wave", run_arg, "--try", str(wave_attempt), "--signals", "SIGNAL",
-                "--", job_id,
-            ]),
-        ))
+        commands.append(
+            (
+                "Wave (replace SIGNAL)",
+                shlex.join(
+                    [
+                        "solouvm",
+                        "wave",
+                        run_arg,
+                        "--try",
+                        str(wave_attempt),
+                        "--signals",
+                        "SIGNAL",
+                        "--",
+                        job_id,
+                    ]
+                ),
+            )
+        )
     if not legacy and str(job.get("status") or "") not in PASS_STATUSES:
-        commands.append((
-            "Rerun failed jobs with waves",
-            shlex.join(["solouvm", "rerun", run_arg, "--failed", "--wave"]),
-        ))
+        commands.append(
+            (
+                "Rerun failed jobs with waves",
+                shlex.join(["solouvm", "rerun", run_arg, "--failed", "--wave"]),
+            )
+        )
     return commands

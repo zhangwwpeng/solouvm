@@ -398,14 +398,17 @@ def test_config_schema_package_selection() -> None:
 
 
 def test_doctor_bad_config_still_reports_control_host(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     _write(tmp_path / "solouvm.conf.py", "CFG = {")
     assert main(["-c", str(tmp_path), "--json", "doctor"]) == 2
     data = json.loads(capsys.readouterr().out)["data"]
     assert data["failed_layer"] == "control_host"
     assert [(check["name"], check["layer"]) for check in data["checks"]] == [
-        ("python", "control_host"), ("config", "control_host"), ("make", "control_host"),
+        ("python", "control_host"),
+        ("config", "control_host"),
+        ("make", "control_host"),
     ]
     assert data["summary"] == {"workdir": None, "tool_version": None}
 
@@ -420,23 +423,40 @@ def test_doctor_bad_config_still_reports_control_host(
     ],
 )
 def test_doctor_compile_probe_classifies_and_cleans(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
-    overrides: dict[str, str], exit_code: int, message: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    overrides: dict[str, str],
+    exit_code: int,
+    message: str,
 ) -> None:
     root = _minimal_project(tmp_path / "proj")
-    _write(root / "solouvm.local.py", f"""
+    _write(
+        root / "solouvm.local.py",
+        f"""
         LOCAL = {{"simulators": [{{"name": "fake", "overrides": {overrides!r}}}]}}
-    """)
+    """,
+    )
     expired = root / (".solouvm-doctor-" + "a" * 32)
     expired.mkdir()
     (expired / ".owner").write_text("a" * 32 + " 1\n")
     unowned = root / (".solouvm-doctor-" + "b" * 32)
     unowned.mkdir()
     timeout = "0.5" if "sleep" in overrides.get("build", "") else "10"
-    assert main([
-        "--no-hooks", "-c", str(root), "--json", "doctor", "--probe-compile",
-        "--probe-timeout", timeout,
-    ]) == exit_code
+    assert (
+        main(
+            [
+                "--no-hooks",
+                "-c",
+                str(root),
+                "--json",
+                "doctor",
+                "--probe-compile",
+                "--probe-timeout",
+                timeout,
+            ]
+        )
+        == exit_code
+    )
     data = json.loads(capsys.readouterr().out)["data"]
     assert data["failed_layer"] == ("compile_probe" if exit_code else None)
     assert data["summary"] == {"workdir": str(root.resolve()), "tool_version": "FAKE-SIM 1.0"}
@@ -447,13 +467,17 @@ def test_doctor_compile_probe_classifies_and_cleans(
 
 
 def test_doctor_compile_probe_leaves_directory_before_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     root = _minimal_project(tmp_path / "proj")
     real_rm = shutil.which("rm")
     assert real_rm
     cleanup_log = tmp_path / "cleanup.log"
-    fake_rm = _write(tmp_path / "bin" / "rm", """
+    fake_rm = _write(
+        tmp_path / "bin" / "rm",
+        """
         #!/bin/bash
         if [[ "$PWD" -ef "${!#}" ]]; then
             printf '%s\\n' "directory busy: ${!#}" >&2
@@ -461,7 +485,8 @@ def test_doctor_compile_probe_leaves_directory_before_cleanup(
         fi
         printf '%s\\n' "$PWD" > "$PROBE_CLEANUP_LOG"
         exec "$PROBE_REAL_RM" "$@"
-    """)
+    """,
+    )
     fake_rm.chmod(0o700)
     monkeypatch.setenv("PATH", f"{fake_rm.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("PROBE_REAL_RM", real_rm)
@@ -489,16 +514,23 @@ def test_doctor_compile_probe_leaves_directory_before_cleanup(
     ],
 )
 def test_doctor_lsf_layers_and_submission(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-    failure: str, layer: str | None, message: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+    layer: str | None,
+    message: str,
 ) -> None:
     root = _minimal_project(tmp_path / "proj")
-    _write(root / "solouvm.local.py", """
+    _write(
+        root / "solouvm.local.py",
+        """
         LOCAL = {"provider": "farm", "providers": {"farm": {
             "transport": {"kind": "ssh", "host": "login-host", "workdir": "/farm/proj"},
             "launcher": {"kind": "lsf", "queue": "normal", "resources": "select[mem>8]"},
         }}}
-    """)
+    """,
+    )
     submission = []
     cancellations = []
 
@@ -515,7 +547,8 @@ def test_doctor_lsf_layers_and_submission(
                 if failure in {"timeout", "timeout_stderr"}:
                     output = b"Job <4321> is submitted"
                     raise InfraError("timed out") from subprocess.TimeoutExpired(
-                        argv, timeout,
+                        argv,
+                        timeout,
                         output=output if failure == "timeout" else None,
                         stderr=output if failure == "timeout_stderr" else None,
                     )
@@ -548,7 +581,7 @@ def test_doctor_lsf_layers_and_submission(
     assert not any(check["name"].endswith(" make") for check in checks)
     assert message in checks[-1]["detail"]
     if failure in {"none", "rejected", "timeout", "timeout_stderr"}:
-        argv, = submission
+        (argv,) = submission
         assert argv[:6] == ["bsub", "-K", "-q", "normal", "-R", "select[mem>8]"]
         assert argv[6] == "-J" and argv[7].startswith("solouvm_doctor_")
     else:

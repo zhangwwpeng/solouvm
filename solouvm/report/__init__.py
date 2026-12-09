@@ -74,9 +74,7 @@ def render_report(
     """Render ``payload`` into one of ``text``, ``json``, ``junit``, or ``html``."""
     validate_results_payload(payload)
     if fmt == "text":
-        return render_text(
-            payload, compare=compare, include_gate=include_gate, testplan=testplan
-        )
+        return render_text(payload, compare=compare, include_gate=include_gate, testplan=testplan)
     if fmt == "json":
         merged_payload = payload if testplan is None else {**payload, "testplan": testplan}
         if include_gate:
@@ -93,7 +91,10 @@ def render_report(
         return render_junit(payload, project=project, include_gate=include_gate)
     if fmt == "html":
         return render_html(
-            payload, project=project, compare=compare, include_gate=include_gate,
+            payload,
+            project=project,
+            compare=compare,
+            include_gate=include_gate,
             context=html_context,
         )
     raise ConfigError(
@@ -131,8 +132,12 @@ def write_reports(
         out_p = Path(output_path)
         if len(fmt_list) == 1 and not out_p.is_dir():
             text = render_report(
-                payload, fmt=fmt_list[0], project=project, compare=compare,
-                html_context=html_context, testplan=testplan,
+                payload,
+                fmt=fmt_list[0],
+                project=project,
+                compare=compare,
+                html_context=html_context,
+                testplan=testplan,
             )
             atomic_write_text(out_p, text)
             return [out_p]
@@ -149,7 +154,11 @@ def write_reports(
     for fmt in fmt_list:
         dest = target_dir / DEFAULT_FILENAMES[fmt]
         text = render_report(
-            payload, fmt=fmt, project=project, compare=compare, html_context=html_context,
+            payload,
+            fmt=fmt,
+            project=project,
+            compare=compare,
+            html_context=html_context,
             testplan=testplan,
         )
         atomic_write_text(dest, text)

@@ -972,7 +972,12 @@ def test_concurrent_generation_for_fixed_run_id_is_exclusive(tmp_path: Path) -> 
         "GEN_RELEASE": str(release),
     }
     with subprocess.Popen(
-        [*command, "1"], cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        [*command, "1"],
+        cwd=root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
     ) as first:
         try:
             deadline = time.monotonic() + 10
@@ -982,7 +987,13 @@ def test_concurrent_generation_for_fixed_run_id_is_exclusive(tmp_path: Path) -> 
             plan_path = run_dir(root, "race-id") / "plan.json"
             assert not plan_path.exists()
             second = subprocess.run(
-                [*command, "2"], cwd=root, env=env, capture_output=True, text=True, timeout=10
+                [*command, "2"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
             )
             assert second.returncode == 2, second.stdout + second.stderr
             error = json.loads(second.stdout)["error"]

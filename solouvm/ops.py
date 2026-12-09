@@ -434,9 +434,7 @@ def _validate_testplan(
                     hint=f"did you mean {matches[0]!r}?" if matches else None,
                 )
             )
-    for case, feature in testplan.undeclared_features(
-        source.case for source in sources
-    ):
+    for case, feature in testplan.undeclared_features(source.case for source in sources):
         cs = by_name[case.name]
         matches = get_close_matches(feature, list(testplan.names), n=1)
         issues.append(
@@ -1122,7 +1120,10 @@ class DoctorCheck:
 def _doctor_python() -> DoctorCheck:
     ok = sys.version_info >= (3, 10)
     return DoctorCheck(
-        "python", "A", ok, f"Python {platform.python_version()}",
+        "python",
+        "A",
+        ok,
+        f"Python {platform.python_version()}",
         hint=None if ok else "install Python >= 3.10",
         layer="control_host",
     )
@@ -1131,8 +1132,12 @@ def _doctor_python() -> DoctorCheck:
 def _doctor_make() -> DoctorCheck:
     path = shutil.which("make")
     return DoctorCheck(
-        "make", "A", path is not None, path or "not found in PATH",
-        hint=None if path else "install GNU Make on A", layer="control_host",
+        "make",
+        "A",
+        path is not None,
+        path or "not found in PATH",
+        hint=None if path else "install GNU Make on A",
+        layer="control_host",
     )
 
 
@@ -1140,7 +1145,10 @@ def doctor_config_failure(error: Exception, *, check_make: bool) -> list[DoctorC
     checks = [
         _doctor_python(),
         DoctorCheck(
-            "config", "A", False, str(error),
+            "config",
+            "A",
+            False,
+            str(error),
             hint=getattr(error, "hint", None) or "run 'solouvm validate' for details",
             layer="control_host",
         ),
@@ -1269,7 +1277,9 @@ def _cancel_doctor_job(provider: Provider, job_name: str, output: str, timeout: 
     if not ids:
         try:
             _, out, _ = _doctor_argv(
-                provider, ["bjobs", "-noheader", "-o", "jobid", "-J", job_name], timeout=timeout,
+                provider,
+                ["bjobs", "-noheader", "-o", "jobid", "-J", job_name],
+                timeout=timeout,
             )
             ids = [line.strip() for line in out.splitlines() if line.strip().isdecimal()]
         except Exception:
@@ -1293,7 +1303,10 @@ def _run_compile_probe(
     kind = config.providers[provider.name].launcher.kind
     if not callable(submit) and kind not in {"make", "local"}:
         return DoctorCheck(
-            "compile_probe", "B", False, f"no compile probe submission support for {kind!r}",
+            "compile_probe",
+            "B",
+            False,
+            f"no compile probe submission support for {kind!r}",
             layer="compile_probe",
         )
     job_name = f"solouvm_doctor_{key}"
@@ -1305,13 +1318,26 @@ def _run_compile_probe(
         if setup:
             command = f"{setup} && {command}"
         argv = [
-            "bash", "-c", _PROBE_RUN, "solouvm-doctor", workdir, key, str(timeout),
-            str(int(timeout) + 120), command, fake_sim_source() if backend.family == "fake" else "",
+            "bash",
+            "-c",
+            _PROBE_RUN,
+            "solouvm-doctor",
+            workdir,
+            key,
+            str(timeout),
+            str(int(timeout) + 120),
+            command,
+            fake_sim_source() if backend.family == "fake" else "",
             receipt,
         ]
         if callable(submit):
             argv = [
-                "bash", "-c", _PROBE_SUBMIT, "solouvm-submit", workdir, receipt,
+                "bash",
+                "-c",
+                _PROBE_SUBMIT,
+                "solouvm-submit",
+                workdir,
+                receipt,
                 *submit(job_name, shlex.join(argv)),
             ]
             submitted = True
@@ -1329,7 +1355,10 @@ def _run_compile_probe(
             result = _cancel_doctor_job(provider, job_name, "\n".join(partial), min(timeout, 5))
             cancel = f"; {result}"
         return DoctorCheck(
-            "compile_probe", "B", False, f"{exc}{cancel}",
+            "compile_probe",
+            "B",
+            False,
+            f"{exc}{cancel}",
             hint="doctor will reclaim expired probe directories on a later check",
             layer="compile_probe",
         )
@@ -1342,13 +1371,19 @@ def _run_compile_probe(
     host = f" on {hostname[1]}" if hostname else ""
     if rc == 124 or "SOLOUVM_PROBE_TIMEOUT" in text:
         return DoctorCheck(
-            "compile_probe", "B", False, f"compile probe timed out or was interrupted{host}",
+            "compile_probe",
+            "B",
+            False,
+            f"compile probe timed out or was interrupted{host}",
             hint="doctor will reclaim expired probe directories on a later check",
             layer="compile_probe",
         )
     if submitted and rc != 0 and not hostname and not re.search(r"Job <\d+>", text):
         return DoctorCheck(
-            "lsf_submission", "B", False, text[:1500] or f"bsub failed (rc={rc})",
+            "lsf_submission",
+            "B",
+            False,
+            text[:1500] or f"bsub failed (rc={rc})",
             hint="check queue submission permissions and launcher options",
             layer="queue",
         )
@@ -1359,22 +1394,32 @@ def _run_compile_probe(
         for line in compiler_output.splitlines():
             if any(re.search(pattern, line) for pattern in patterns):
                 return DoctorCheck(
-                    "compile_probe", "B", False, f"{label}{host}: {line}",
-                    hint=hint, layer="compile_probe",
+                    "compile_probe",
+                    "B",
+                    False,
+                    f"{label}{host}: {line}",
+                    hint=hint,
+                    layer="compile_probe",
                 )
     if rc == 0 and completion and completion[1] == "0":
         detail = f"compiled{host} in {time.monotonic() - started:.2f}s"
         if "SOLOUVM_PROBE_CLEANUP_FAILED" in text:
             return DoctorCheck(
-                "compile_probe", "B", False, f"{detail}; cleanup failed",
+                "compile_probe",
+                "B",
+                False,
+                f"{detail}; cleanup failed",
                 hint="doctor will reclaim expired probe directories on a later check",
                 layer="compile_probe",
             )
         return DoctorCheck("compile_probe", "B", True, detail, layer="compile_probe")
     return DoctorCheck(
-        "compile_probe", "B", False,
+        "compile_probe",
+        "B",
+        False,
         f"probe failed{host} (rc={rc}): {compiler_output.strip() or text or 'no output'}"[:1500],
-        hint="check submission, simulator setup and build template", layer="compile_probe",
+        hint="check submission, simulator setup and build template",
+        layer="compile_probe",
     )
 
 
@@ -1514,7 +1559,10 @@ def run_doctor(
         try:
             built_in = isinstance(provider.transport, (LocalTransport, SshTransport))
             return _doctor_argv(
-                provider, ["bash", "-c", script], cwd=cwd, timeout=60 if built_in else None,
+                provider,
+                ["bash", "-c", script],
+                cwd=cwd,
+                timeout=60 if built_in else None,
             )
         except Exception as exc:
             return 255, "", str(exc)
@@ -1530,16 +1578,24 @@ def run_doctor(
         rc, hostname, err = _b_exec("hostname", cwd="/")
         hostname = hostname.splitlines()[-1] if hostname else ""
         if rc:
-            _record(DoctorCheck(
-                "transport", "B", False, _err_detail(hostname, err) or f"rc={rc}",
-                hint="check ssh host, keys and ~/.ssh/config" if ssh else "check bash and hostname",
-            ))
+            _record(
+                DoctorCheck(
+                    "transport",
+                    "B",
+                    False,
+                    _err_detail(hostname, err) or f"rc={rc}",
+                    hint="check ssh host, keys and ~/.ssh/config"
+                    if ssh
+                    else "check bash and hostname",
+                )
+            )
             return checks, False
         if detailed:
             _record(DoctorCheck("transport", "B", True, hostname))
         target = (
             getattr(provider.transport, "workdir", None) or pcfg.transport.workdir
-            if ssh else str(root)
+            if ssh
+            else str(root)
         )
         target = target or "."
         prefix = 'cd -- "$HOME" && ' if ssh and not posixpath.isabs(target) else ""
@@ -1565,14 +1621,21 @@ def run_doctor(
                 10: (f"workdir does not exist: {target}", f"mkdir -p -- {quoted} on B"),
                 11: (f"workdir is not a directory: {target}", "configure a directory as workdir"),
                 12: (
-                    f"workdir is not accessible: {target}", "check workdir search permissions on B",
+                    f"workdir is not accessible: {target}",
+                    "check workdir search permissions on B",
                 ),
                 13: (f"workdir is not writable: {workdir}", "check workdir permissions on B"),
             }.get(rc, (_err_detail(workdir or "", err) or f"rc={rc}", "check workdir access on B"))
-            _record(DoctorCheck(
-                "workdir", "B", False, detail, hint=hint,
-                summary_value=workdir if rc == 13 else None,
-            ))
+            _record(
+                DoctorCheck(
+                    "workdir",
+                    "B",
+                    False,
+                    detail,
+                    hint=hint,
+                    summary_value=workdir if rc == 13 else None,
+                )
+            )
             return checks, False
         if detailed:
             _record(DoctorCheck("workdir", "B", True, workdir or target, summary_value=workdir))
@@ -1580,11 +1643,17 @@ def run_doctor(
             rc_gc, reclaimed, err_gc = _b_exec(_PROBE_GC)
             if rc_gc or reclaimed:
                 detail = "removed expired probe directories: " + ", ".join(reclaimed.splitlines())
-                _record(DoctorCheck(
-                    "probe_cleanup", "B", False,
-                    (_err_detail(reclaimed, err_gc) or f"cleanup rc={rc_gc}") if rc_gc else detail,
-                    required=False,
-                ))
+                _record(
+                    DoctorCheck(
+                        "probe_cleanup",
+                        "B",
+                        False,
+                        (_err_detail(reclaimed, err_gc) or f"cleanup rc={rc_gc}")
+                        if rc_gc
+                        else detail,
+                        required=False,
+                    )
+                )
     elif pcfg.transport.kind == "ssh":
         rc, out, err = _b_exec("hostname && pwd")
         err_msg = _err_detail(out, err)
@@ -1643,8 +1712,11 @@ def run_doctor(
             location="B",
             ok=rc == 0,
             detail=verified if rc == 0 else (err_msg or f"rc={rc}"),
-            hint=None if rc == 0 else (
-                f"ensure {tools} exist on B" if detailed or queued
+            hint=None
+            if rc == 0
+            else (
+                f"ensure {tools} exist on B"
+                if detailed or queued
                 else f"ensure {tools} exist on B and workdir is writable"
             ),
         )
@@ -1741,9 +1813,16 @@ def run_doctor(
                 detail = version or stderr or f"version command failed (rc={rc_ver})"
             except ConfigError as exc:
                 detail = str(exc)
-        _record(DoctorCheck(
-            "simulator_version", "B", success, detail, required=False, summary_value=version,
-        ))
+        _record(
+            DoctorCheck(
+                "simulator_version",
+                "B",
+                success,
+                detail,
+                required=False,
+                summary_value=version,
+            )
+        )
 
     if (config.check.where == "remote" and detailed) or (
         config.check.where in ("remote", "auto") and not a_slang
@@ -1798,20 +1877,31 @@ def run_doctor(
                 detail = (
                     f"queue {queue!r}: {status}; use --probe-compile to verify submission"
                     if detailed and queue and ready
-                    else f"queue {queue!r} found" if queue and ready
-                    else "queues queryable; use --probe-compile to verify submission" if ready
+                    else f"queue {queue!r} found"
+                    if queue and ready
+                    else "queues queryable; use --probe-compile to verify submission"
+                    if ready
                     else q_err or f"bqueues failed (rc={rc_q})"
                 )
-                _record(DoctorCheck(
-                    "lsf_queue", "B", ready, detail,
-                    hint=None if ready else "verify LSF queue configuration and status",
-                    layer="queue",
-                ))
+                _record(
+                    DoctorCheck(
+                        "lsf_queue",
+                        "B",
+                        ready,
+                        detail,
+                        hint=None if ready else "verify LSF queue configuration and status",
+                        layer="queue",
+                    )
+                )
 
     all_ok = all(c.ok for c in checks if c.required)
     if all_ok and probe_timeout is not None:
         probe = _run_compile_probe(
-            config, provider, workdir or str(root), effective_setup, probe_timeout,
+            config,
+            provider,
+            workdir or str(root),
+            effective_setup,
+            probe_timeout,
         )
         _record(probe)
         all_ok = probe.ok

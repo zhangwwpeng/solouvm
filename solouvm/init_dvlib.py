@@ -118,16 +118,18 @@ def _render_readme(name: str, simulator: str) -> str:
         f"""\
         # {name}
 
-        UVM verification project initialized with `solouvm init --template dvlib {name}` using `dvlib_core` (`{DVLIB_CORE_REF}`).
+        UVM verification project initialized with
+        `solouvm init --template dvlib {name}` using `dvlib_core` (`{DVLIB_CORE_REF}`).
 
         ## Layout
 
-        - `solouvm.conf.py`: project configuration (`default_simulator={simulator}`, `dvlib_core` package).
-        - `filelist.py`: include dirs and compile order (`{name}_env_pkg.sv` -> `{name}_test_pkg.sv` -> `dv/tb.sv`).
+        - `solouvm.conf.py`: config (`default_simulator={simulator}`, `dvlib_core`).
+        - `filelist.py`: include dirs and compile order
+          (`{name}_env_pkg.sv` -> `{name}_test_pkg.sv` -> `dv/tb.sv`).
         - `case.py`: smoke case (`{name}_smoke_test`).
         - `dv/tb.sv`: top module `{name}_tb` with `clk_rst_if` and `run_test()`.
-        - `dv/env/`: `{name}_env_cfg`, `{name}_vseqr`, `{name}_env`, `{name}_env_pkg`, and `seq_lib/`.
-        - `dv/tests/`: `{name}_base_test`, `{name}_smoke_test`, `{name}_test_list`, and `{name}_test_pkg`.
+        - `dv/env/`: `{name}_env_cfg`, `vseqr`, `env`, `env_pkg`, and `seq_lib/`.
+        - `dv/tests/`: `base_test`, `smoke_test`, `test_list`, and `test_pkg`.
 
         ## Quick Start
 

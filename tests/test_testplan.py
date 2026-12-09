@@ -108,9 +108,7 @@ def _job(job_id: str, case: str, status: str) -> dict[str, object]:
         "raw_status": status,
         "category": None if status == "pass" else "design",
         "reason": "clean" if status == "pass" else "assertion failed",
-        "attempts": [
-            {"try": 1, "status": status, "duration_s": 1.0, "wave": False}
-        ],
+        "attempts": [{"try": 1, "status": status, "duration_s": 1.0, "wave": False}],
     }
 
 
@@ -284,8 +282,7 @@ def test_validate_rejects_unknown_feature(
     proj = _project(tmp_path, cases=cases)
     issues = _issues(proj, capsys)
     assert any(
-        issue["code"] == "CFG_INVALID"
-        and "not declared in testplan.py" in str(issue["message"])
+        issue["code"] == "CFG_INVALID" and "not declared in testplan.py" in str(issue["message"])
         for issue in issues
     )
 
@@ -316,8 +313,7 @@ def test_validate_rejects_duplicate_testpoint(
     proj = _project(tmp_path, testplan=testplan)
     issues = _issues(proj, capsys)
     assert any(
-        issue["code"] == "CFG_INVALID"
-        and "duplicate testpoint name 'dup'" in str(issue["message"])
+        issue["code"] == "CFG_INVALID" and "duplicate testpoint name 'dup'" in str(issue["message"])
         for issue in issues
     )
 
@@ -334,9 +330,7 @@ def test_validate_accepts_consistent_testplan(
 # ---------------------------------------------------------------- report
 
 
-def test_report_pass_rate_per_feature(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_report_pass_rate_per_feature(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     proj = _project(tmp_path)
     _write_run(
         proj,
@@ -430,9 +424,7 @@ def test_features_and_tests_share_one_coverage_mapping(
     assert testplan["summary"] == {"features": 4, "gaps": 1}
 
 
-def test_plan_text_shows_merged_cases(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_plan_text_shows_merged_cases(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     proj = _project(tmp_path, cases=MERGED_CASES, testplan=MERGED_TESTPLAN)
     assert main(["-c", str(proj), "plan"]) == 0
     out = capsys.readouterr().out
@@ -506,14 +498,16 @@ def test_report_summary_deduplicates_overlapping_jobs(
 def test_report_accepts_xfail_skip_and_rejects_xpass(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    cases = "from solouvm import Case\n\nCASES = [Case(name=\"smoke\", features=[\"f1\"])]\n"
-    testplan = "from solouvm import Testpoint\n\nTESTPLAN = [Testpoint(name=\"f1\", tests=[])]\n"
+    cases = 'from solouvm import Case\n\nCASES = [Case(name="smoke", features=["f1"])]\n'
+    testplan = 'from solouvm import Testpoint\n\nTESTPLAN = [Testpoint(name="f1", tests=[])]\n'
     proj = _project(tmp_path, cases=cases, testplan=testplan)
     _write_run(
         proj,
         "r1",
-        [_job(f"smoke__{index}", "smoke", status) for index, status in
-         enumerate(("pass", "xfail", "skip", "xpass", "fail"), start=1)],
+        [
+            _job(f"smoke__{index}", "smoke", status)
+            for index, status in enumerate(("pass", "xfail", "skip", "xpass", "fail"), start=1)
+        ],
     )
     assert main(["-c", str(proj), "report", "--run", "r1", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)["data"]["testplan"]
@@ -530,14 +524,14 @@ def test_report_accepts_xfail_skip_and_rejects_xpass(
 # ---------------------------------------------------------------- robustness
 
 
-POLLUTED_TESTPLAN = "print(\"loading testplan\")\n" + TESTPLAN_OK
+POLLUTED_TESTPLAN = 'print("loading testplan")\n' + TESTPLAN_OK
 
 
 def test_currently_mapped_feature_is_not_a_gap_in_report(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    cases = "from solouvm import Case\n\nCASES = [Case(name=\"smoke\", features=[\"fifo\"])]\n"
-    testplan = "from solouvm import Testpoint\n\nTESTPLAN = [Testpoint(name=\"fifo\", tests=[])]\n"
+    cases = 'from solouvm import Case\n\nCASES = [Case(name="smoke", features=["fifo"])]\n'
+    testplan = 'from solouvm import Testpoint\n\nTESTPLAN = [Testpoint(name="fifo", tests=[])]\n'
     proj = _project(tmp_path, cases=cases, testplan=testplan)
     _write_run(proj, "r1", [_job("smoke__1", "smoke", "pass")])
     assert main(["-c", str(proj), "report", "--run", "r1", "--json"]) == 0
@@ -582,7 +576,7 @@ def test_partial_case_load_does_not_report_unknown_cases(
     (proj / "cases" / "broken.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
     (proj / "testplan.py").write_text(
         "from solouvm import Testpoint\n\n"
-        "TESTPLAN = [Testpoint(name=\"fifo_basic\", tests=[\"from_broken\"])]\n",
+        'TESTPLAN = [Testpoint(name="fifo_basic", tests=["from_broken"])]\n',
         encoding="utf-8",
     )
     _local(proj, {"case_dirs": ["cases"]})
@@ -678,7 +672,7 @@ def test_historical_report_uses_snapshot_after_case_rename(
     run_path = proj / ".solouvm" / "runs" / "r1"
     assert write_testplan_snapshot(load_config(proj), run_path) is not None
     (proj / "case.py").write_text(
-        "from solouvm import Case\n\nCASES = [Case(name=\"renamed\")]\n", encoding="utf-8"
+        'from solouvm import Case\n\nCASES = [Case(name="renamed")]\n', encoding="utf-8"
     )
     assert main(["-c", str(proj), "report", "--run", "r1", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)["data"]
@@ -694,7 +688,7 @@ def test_historical_report_survives_missing_snapshot_and_rename(
     proj = _project(tmp_path)
     _write_run(proj, "r1", [_job("dv_lib_smoke__1", "dv_lib_smoke", "pass")])
     (proj / "case.py").write_text(
-        "from solouvm import Case\n\nCASES = [Case(name=\"renamed\")]\n", encoding="utf-8"
+        'from solouvm import Case\n\nCASES = [Case(name="renamed")]\n', encoding="utf-8"
     )
     for fmt in ("text", "junit", "html"):
         assert main(["-c", str(proj), "report", "--run", "r1", "--format", fmt]) == 0
@@ -715,19 +709,30 @@ def test_report_json_file_carries_testplan_but_stdout_receipt_does_not(
     proj = _project(tmp_path)
     _write_run(proj, "r1", [_job("dv_lib_smoke__1", "dv_lib_smoke", "pass")])
     target = tmp_path / "out.json"
-    assert main(
-        ["-c", str(proj), "report", "--run", "r1", "--json", "--format", "json",
-         "-o", str(target)]
-    ) == 0
+    assert (
+        main(
+            [
+                "-c",
+                str(proj),
+                "report",
+                "--run",
+                "r1",
+                "--json",
+                "--format",
+                "json",
+                "-o",
+                str(target),
+            ]
+        )
+        == 0
+    )
     payload = json.loads(capsys.readouterr().out)
     assert payload["command"] == "report"
     assert set(payload["data"]) == {"run_id", "formats", "output"}
     assert "testplan" in json.loads(target.read_text(encoding="utf-8"))
 
 
-def test_gate_json_includes_testplan(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_gate_json_includes_testplan(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     proj = _project(tmp_path)
     _local(proj, {"gates": {"pr": {"baseline": "r0"}}})
     _write_gate_run(proj, "r0", [_job("dv_lib_smoke__1", "dv_lib_smoke", "pass")])
@@ -747,11 +752,11 @@ def test_gate_junit_does_not_load_the_current_testplan(
     _write_gate_run(proj, "r0", [_job("dv_lib_smoke__1", "dv_lib_smoke", "pass")])
     _write_gate_run(proj, "r1", [_job("dv_lib_smoke__1", "dv_lib_smoke", "pass")])
     (proj / "case.py").write_text(
-        "from solouvm import Case\n\nCASES = [Case(name=\"renamed\")]\n", encoding="utf-8"
+        'from solouvm import Case\n\nCASES = [Case(name="renamed")]\n', encoding="utf-8"
     )
-    assert main(
-        ["-c", str(proj), "report", "--run", "r1", "--gate", "pr", "--format", "junit"]
-    ) == 0
+    assert (
+        main(["-c", str(proj), "report", "--run", "r1", "--gate", "pr", "--format", "junit"]) == 0
+    )
     captured = capsys.readouterr()
     assert "<testsuite" in captured.out
     assert "testplan" not in captured.err

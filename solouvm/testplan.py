@@ -57,10 +57,7 @@ def _normalize_tests(owner: str, value: object) -> tuple[str, ...]:
     if (
         isinstance(value, str)
         or not isinstance(value, (list, tuple))
-        or not all(
-            isinstance(item, str) and _NAME.fullmatch(item)
-            for item in value
-        )
+        or not all(isinstance(item, str) and _NAME.fullmatch(item) for item in value)
     ):
         raise ConfigError(
             f"{owner}: field 'tests' must be a sequence of case names, got {value!r}",
@@ -85,8 +82,7 @@ class Testpoint:
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _NAME.fullmatch(self.name):
             raise ConfigError(
-                "testpoint name must be letters, digits, '_', '-', '.', "
-                f"got {self.name!r}",
+                f"testpoint name must be letters, digits, '_', '-', '.', got {self.name!r}",
                 code="CFG_INVALID",
             )
         if not isinstance(self.stage, str):
@@ -152,10 +148,7 @@ class Testplan:
     def unknown_tests(self, case_names: Iterable[str]) -> list[tuple[Testpoint, str]]:
         known = set(case_names)
         return [
-            (point, test)
-            for point in self.testpoints
-            for test in point.tests
-            if test not in known
+            (point, test) for point in self.testpoints for test in point.tests if test not in known
         ]
 
     def undeclared_features(self, cases: Iterable[Case]) -> list[tuple[Case, str]]:
@@ -180,11 +173,7 @@ class Testplan:
         the feature check always uses ``cases`` for this command.
         """
         materialized = list(cases)
-        known = (
-            [case.name for case in materialized]
-            if known_cases is None
-            else list(known_cases)
-        )
+        known = [case.name for case in materialized] if known_cases is None else list(known_cases)
         unknown = self.unknown_tests(known)
         if unknown:
             point, test = unknown[0]
@@ -359,8 +348,7 @@ def _load_testpoints(path: Path) -> tuple[Testpoint, ...]:
         )
     if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple)):
         raise ConfigError(
-            f"{path.name}: TESTPLAN must be a list or tuple, "
-            f"got {type(raw).__name__}",
+            f"{path.name}: TESTPLAN must be a list or tuple, got {type(raw).__name__}",
             code="CFG_INVALID",
             file=path,
         )
@@ -529,11 +517,7 @@ def report_testplan_data(
     materialized = list(cases)
     raw_jobs = payload.get("jobs")
     jobs = (
-        [
-            job
-            for job in raw_jobs
-            if isinstance(job, dict) and isinstance(job.get("case"), str)
-        ]
+        [job for job in raw_jobs if isinstance(job, dict) and isinstance(job.get("case"), str)]
         if isinstance(raw_jobs, list)
         else []
     )
@@ -653,4 +637,3 @@ def render_report_testplan(data: Mapping[str, object]) -> str:
             ),
         ]
     )
-

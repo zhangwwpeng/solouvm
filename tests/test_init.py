@@ -48,10 +48,24 @@ def _snapshot_tree(root: Path) -> dict[str, bytes]:
 
 def _existing_args(root: Path) -> list[str]:
     return [
-        "-c", str(root), "--no-hooks", "--json", "init", "--from-existing",
-        "--dotf", "sim/rtl.f", "--top-dotf", "sim/top.f", "--dotf-mode", "F",
-        "--top", "tb_top", "--uvm-test", "existing_smoke",
-        "--compile-opts=-DTEST='hello world'", "--sim-opts=+UVM_VERBOSITY=UVM_HIGH",
+        "-c",
+        str(root),
+        "--no-hooks",
+        "--json",
+        "init",
+        "--from-existing",
+        "--dotf",
+        "sim/rtl.f",
+        "--top-dotf",
+        "sim/top.f",
+        "--dotf-mode",
+        "F",
+        "--top",
+        "tb_top",
+        "--uvm-test",
+        "existing_smoke",
+        "--compile-opts=-DTEST='hello world'",
+        "--sim-opts=+UVM_VERBOSITY=UVM_HIGH",
     ]
 
 
@@ -69,7 +83,9 @@ def _existing_project(root: Path) -> None:
 
 
 def test_init_from_existing_cli_preserves_makefile_and_group_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     _existing_project(tmp_path)
     (tmp_path / ".gitignore").symlink_to("missing-ignore")
@@ -83,18 +99,23 @@ def test_init_from_existing_cli_preserves_makefile_and_group_order(
     current = _snapshot_tree(tmp_path)
     assert {name: current[name] for name in original} == original
     assert set(current) - set(original) == {
-        "solouvm.conf.py", "filelist.py", "case.py", "tbspec.py",
+        "solouvm.conf.py",
+        "filelist.py",
+        "case.py",
+        "tbspec.py",
     }
     assert (tmp_path / ".gitignore").is_symlink()
     cfg = load_config(tmp_path)
     assert cfg.builds["default"].compile_opts == ["-DTEST=hello world"]
     assert cfg.run.opts == ["+UVM_VERBOSITY=UVM_HIGH"]
-    smoke, = collect_cases(cfg)
+    (smoke,) = collect_cases(cfg)
     assert smoke.uvm_test == "existing_smoke"
     assert smoke.seeds == [1]
     assert load_tbspec(tmp_path).envs == ()
     assert [(entry.group, entry.pkg_path) for entry in resolve_pkgs(cfg).entries] == [
-        ("rtl", "rtl/design_pkg.sv"), ("top", "sim/tb_top.sv"), ("top", "sim/binds.sv"),
+        ("rtl", "rtl/design_pkg.sv"),
+        ("top", "sim/tb_top.sv"),
+        ("top", "sim/binds.sv"),
     ]
     cli = ["--no-hooks", "-c", str(tmp_path), "--json"]
     capsys.readouterr()
@@ -119,8 +140,11 @@ def test_init_from_existing_cli_preserves_makefile_and_group_order(
     ],
 )
 def test_init_from_existing_preflight_error_reports_file_and_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-    entry: str, message: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    entry: str,
+    message: str,
 ) -> None:
     _existing_project(tmp_path)
     monkeypatch.delenv("MISSING_ONBOARD_RTL", raising=False)
@@ -148,7 +172,8 @@ def test_existing_pkg_splits_compound_defines(tmp_path: Path, in_dotf: bool) -> 
 
 
 def test_init_from_existing_normalizes_paths_from_symlink_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = tmp_path / "project"
     root.mkdir()
@@ -166,26 +191,39 @@ def test_init_from_existing_normalizes_paths_from_symlink_root(
     )
     monkeypatch.setenv("ONBOARD_INC", str(alias / "sim" / "rtl-link" / ".." / "inc"))
     init_from_existing(
-        root=alias, simulator="fake", dotf=[str(root.resolve() / "sim" / "rtl.f")],
-        top_dotf=["sim/top.f"], dotf_mode="F", top="tb_top", uvm_test="existing_smoke",
-        compile_opts="", sim_opts="", seed=1,
+        root=alias,
+        simulator="fake",
+        dotf=[str(root.resolve() / "sim" / "rtl.f")],
+        top_dotf=["sim/top.f"],
+        dotf_mode="F",
+        top="tb_top",
+        uvm_test="existing_smoke",
+        compile_opts="",
+        sim_opts="",
+        seed=1,
     )
     monkeypatch.delenv("ONBOARD_INC")
     groups = runpy.run_path(str(root / "filelist.py"))["FILES"]
     assert groups["rtl"] == [
-        "+define+FOO+BAR=1", "+incdir+rtl/inc", "-v rtl/cells.v",
-        "'rtl/design_*.sv'", "rtl/logic.sv",
+        "+define+FOO+BAR=1",
+        "+incdir+rtl/inc",
+        "-v rtl/cells.v",
+        "'rtl/design_*.sv'",
+        "rtl/logic.sv",
     ]
     resolution = resolve_pkgs(load_config(root))
     assert [entry.pkg_path for entry in resolution.entries if entry.group == "rtl"] == [
-        "rtl/design_pkg.sv", "rtl/logic.sv",
+        "rtl/design_pkg.sv",
+        "rtl/logic.sv",
     ]
     assert [directive.value for directive in resolution.directives["defines"]] == ["FOO", "BAR=1"]
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
 def test_init_from_existing_warns_and_skips_empty_expanded_group(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     json_mode: bool,
 ) -> None:
     _existing_project(tmp_path)
@@ -211,7 +249,8 @@ def test_init_from_existing_warns_and_skips_empty_expanded_group(
 
 
 def test_init_from_existing_rolls_back_exclusive_install(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _existing_project(tmp_path)
     original = _snapshot_tree(tmp_path)
@@ -551,7 +590,6 @@ def test_init_partial_conflict_writes_nothing(tmp_path: Path) -> None:
     assert not (tmp_path / ".gitignore").exists()
 
 
-
 def _expected_dvlib_files(name: str) -> set[str]:
     return {
         ".gitignore",
@@ -669,7 +707,9 @@ def test_init_dvlib_rejects_invalid_names(tmp_path: Path, bad_name: str) -> None
 
 
 def test_init_dvlib_cli_flow_and_error_cases(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.chdir(tmp_path)
     assert main(["--no-hooks", "--json", "init", "--template", "dvlib", "demo_x"]) == 0

@@ -162,35 +162,45 @@ def _render_groups(groups: list[FailureGroup]) -> list[str]:
     if not groups:
         return [*parts, "<p>No failed jobs.</p>"]
 
-    filters = {
-        row: job_filter_values(job)
-        for group in groups
-        for row, job in group.members
-    }
+    filters = {row: job_filter_values(job) for group in groups for row, job in group.members}
     cases = sorted({values["case"][0] for values in filters.values()})
     seeds = sorted({seed for values in filters.values() for seed in values["seed"]}, key=int)
-    bugs = sorted({
-        value.removeprefix("ref:")
-        for values in filters.values()
-        for value in values["known"]
-        if value.startswith("ref:")
-    })
-    parts.extend([
-        '<div id="job-filters" class="filters" hidden>',
-        _filter_select("case", "Case", [(case, case or "(unrecorded)") for case in cases]),
-        _filter_select("seed", "Seed", [(seed, seed) for seed in seeds]),
-        _filter_select("environment", "Environment errors", [
-            ("only", "Only environment errors"), ("exclude", "Exclude environment errors"),
-        ]),
-        _filter_select("known", "Known bugs", [
-            ("has", "Has known bugs"), ("none", "No known bugs"),
-            *((f"ref:{bug}", bug) for bug in bugs),
-        ]),
-        '<button type="button" class="clear-filters">Clear filters</button></div>',
-        '<p id="empty-filter" hidden>No matching failures. '
-        '<button type="button" class="clear-filters">Clear filters</button></p>',
-        '<div id="failure-groups">',
-    ])
+    bugs = sorted(
+        {
+            value.removeprefix("ref:")
+            for values in filters.values()
+            for value in values["known"]
+            if value.startswith("ref:")
+        }
+    )
+    parts.extend(
+        [
+            '<div id="job-filters" class="filters" hidden>',
+            _filter_select("case", "Case", [(case, case or "(unrecorded)") for case in cases]),
+            _filter_select("seed", "Seed", [(seed, seed) for seed in seeds]),
+            _filter_select(
+                "environment",
+                "Environment errors",
+                [
+                    ("only", "Only environment errors"),
+                    ("exclude", "Exclude environment errors"),
+                ],
+            ),
+            _filter_select(
+                "known",
+                "Known bugs",
+                [
+                    ("has", "Has known bugs"),
+                    ("none", "No known bugs"),
+                    *((f"ref:{bug}", bug) for bug in bugs),
+                ],
+            ),
+            '<button type="button" class="clear-filters">Clear filters</button></div>',
+            '<p id="empty-filter" hidden>No matching failures. '
+            '<button type="button" class="clear-filters">Clear filters</button></p>',
+            '<div id="failure-groups">',
+        ]
+    )
     order = {key: rank for rank, key in enumerate(sorted(group.key for group in groups))}
     for group in groups:
         kind, label, *rest = group.key
@@ -205,17 +215,19 @@ def _render_groups(groups: list[FailureGroup]) -> list[str]:
         else:
             title = f"No signature &middot; {_esc(label)} / {_esc(rest[0])}"
         representative_link = _job_link(row, representative, css="representative")
-        parts.extend([
-            f'<details class="failure-group" data-order="{order[group.key]}">',
-            f'<summary>{title} &middot; <span class="matched">{len(group.members)}</span>'
-            f'/{group.total} &middot; {representative_link}</summary>',
-            f"{note}<ul>",
-        ])
+        parts.extend(
+            [
+                f'<details class="failure-group" data-order="{order[group.key]}">',
+                f'<summary>{title} &middot; <span class="matched">{len(group.members)}</span>'
+                f"/{group.total} &middot; {representative_link}</summary>",
+                f"{note}<ul>",
+            ]
+        )
         for row, job in group.members:
             parts.append(
                 f'<li data-filters="{_esc(json.dumps(filters[row]))}">'
-                f'{_job_link(row, job)} &middot; {_esc(job.get("case"))} / '
-                f'{_esc(job.get("seed"))} {_badge(str(job.get("status") or ""))}</li>'
+                f"{_job_link(row, job)} &middot; {_esc(job.get('case'))} / "
+                f"{_esc(job.get('seed'))} {_badge(str(job.get('status') or ''))}</li>"
             )
         parts.append("</ul></details>")
     return [*parts, "</div>"]
@@ -406,7 +418,7 @@ def render_html(
                 details.append(
                     f'<div class="command"><strong>{label}</strong> '
                     '<button type="button" class="copy-command" hidden>Copy</button>'
-                    f'<pre><code>{_esc(command)}</code></pre></div>'
+                    f"<pre><code>{_esc(command)}</code></pre></div>"
                 )
 
         detail_html = ""

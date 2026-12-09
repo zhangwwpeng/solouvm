@@ -877,7 +877,14 @@ def test_triage_verdict_is_scoped_to_run_id(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("log_text", "expected_has_summary", "expected_warn", "expected_counts", "expected_status", "expected_reason"),
+    (
+        "log_text",
+        "expected_has_summary",
+        "expected_warn",
+        "expected_counts",
+        "expected_status",
+        "expected_reason",
+    ),
     [
         pytest.param(
             "UVM_ERROR @ 10ns: uvm_test_top [SCB] mismatch\n"

@@ -527,8 +527,11 @@ def failure_jobs() -> list[dict[str, object]]:
             pos = len(jobs)
             case = "beta" if signature == "a" and index % 2 else "alpha"
             job = {
-                "job_id": f"{case}__{pos}", "case": case, "seed": pos + 10,
-                "status": status, "category": category,
+                "job_id": f"{case}__{pos}",
+                "case": case,
+                "seed": pos + 10,
+                "status": status,
+                "category": category,
             }
             if signature is not None:
                 job["signature"] = {"id": signature, "text": f"{signature} failure"}
@@ -536,10 +539,14 @@ def failure_jobs() -> list[dict[str, object]]:
                 job["known"] = ["bugs#1", "bugs#1", "other#2"]
             jobs.append(job)
     jobs[2].update(
-        seed="0012", attempts=[{"try": 2}], first_error={"line": 9, "text": "fallback"},
+        seed="0012",
+        attempts=[{"try": 2}],
+        first_error={"line": 9, "text": "fallback"},
     )
     jobs[3].update(
-        attempts=[{"try": 1}], chosen_try=1, first_error={"line": 17, "text": "judged"},
+        attempts=[{"try": 1}],
+        chosen_try=1,
+        first_error={"line": 17, "text": "judged"},
         signature={"id": "a", "text": "another a failure"},
     )
     jobs[4].update(attempts=[{"try": 1}])
@@ -559,16 +566,23 @@ def test_html_failure_groups_count_order_and_shared_static_links(failure_jobs: l
         (("unsigned", "environment", "error"), 12),
         (("unsigned", "execution", "timeout"), 8),
     ]
-    assert sum(len(group.members) for group in groups) == sum(
-        job["status"] not in PASS_STATUSES for job in failure_jobs
-    ) == 100
+    assert (
+        sum(len(group.members) for group in groups)
+        == sum(job["status"] not in PASS_STATUSES for job in failure_jobs)
+        == 100
+    )
     assert [row for row, _ in groups[0].members[:3]] == [4, 3, 5]
     assert known_bugs(failure_jobs[2]) == ("bugs#1", "other#2")
 
-    rendered = render_html({
-        "schema": 1, "run_id": "current", "summary": {}, "jobs": failure_jobs,
-        "signatures": [{"id": "stale", "count": 999}],
-    })
+    rendered = render_html(
+        {
+            "schema": 1,
+            "run_id": "current",
+            "summary": {},
+            "jobs": failure_jobs,
+            "signatures": [{"id": "stale", "count": 999}],
+        }
+    )
     assert rendered.count('<details class="failure-group"') == 5
     assert '>40</span>/40 &middot; <a href="#job-4" class="representative">' in rendered
     assert "Signature text differs across members." in rendered
@@ -578,10 +592,12 @@ def test_html_failure_groups_count_order_and_shared_static_links(failure_jobs: l
     assert len(re.findall(r'<li data-filters="[^"]+"><a href="#job-(\d+)"', rendered)) == 100
     anchors = set(re.findall(r'<tr id="(job-\d+)">', rendered))
     assert len(anchors) == 103
-    assert set(re.findall(r'href="#(job-\d+)"', rendered)) == {
-        f"job-{row}" for row in range(1, 101)
-    } <= anchors
-    assert '<h2>CI Gate</h2>' not in rendered and '<script src=' not in rendered
+    assert (
+        set(re.findall(r'href="#(job-\d+)"', rendered))
+        == {f"job-{row}" for row in range(1, 101)}
+        <= anchors
+    )
+    assert "<h2>CI Gate</h2>" not in rendered and "<script src=" not in rendered
     assert 'id="job-filters" class="filters" hidden' in rendered
     assert 'id="empty-filter" hidden>No matching failures.' in rendered
     assert "<summary>Details</summary>" in rendered
@@ -590,12 +606,17 @@ def test_html_failure_groups_count_order_and_shared_static_links(failure_jobs: l
 def test_html_failure_filter_intersection_and_representative(failure_jobs: list[dict]) -> None:
     filtered = group_failures(failure_jobs, JobFilters(case="alpha"))
     assert [(group.key, len(group.members), group.total) for group in filtered[:2]] == [
-        (("signature", "b"), 25, 25), (("signature", "a"), 20, 40),
+        (("signature", "b"), 25, 25),
+        (("signature", "a"), 20, 40),
     ]
     assert filtered[1].members[0][0] == 3
-    assert [group.key for group in group_failures(
-        failure_jobs, JobFilters(case="beta", environment="exclude", known="has"),
-    )] == [("signature", "a")]
+    assert [
+        group.key
+        for group in group_failures(
+            failure_jobs,
+            JobFilters(case="beta", environment="exclude", known="has"),
+        )
+    ] == [("signature", "a")]
     environment = group_failures(failure_jobs, JobFilters(environment="only", known="none"))
     assert [(group.key, len(group.members)) for group in environment] == [
         (("unsigned", "environment", "error"), 12),
@@ -618,8 +639,12 @@ def test_html_offline_encodes_filter_data_and_copy_commands() -> None:
     job_id = "-job '$();<&\""
     run_id = "run ' &"
     job = {
-        "case": label, "job_id": job_id, "seed": "+007", "status": "fail",
-        "known": [label, label], "chosen_try": 1,
+        "case": label,
+        "job_id": job_id,
+        "seed": "+007",
+        "status": "fail",
+        "known": [label, label],
+        "chosen_try": 1,
         "attempts": [
             {"try": 1, "log": "../../../private.log"},
             {"try": 3, "wave": True, "log": "/private.log"},
@@ -627,11 +652,17 @@ def test_html_offline_encodes_filter_data_and_copy_commands() -> None:
         "repro": {"solouvm": "solouvm log; echo BAD", "make": "make BAD"},
     }
     payload = {
-        "schema": 1, "run_id": run_id, "summary": {},
+        "schema": 1,
+        "run_id": run_id,
+        "summary": {},
         "jobs": [
-            job, {**job, "job_id": "../foreign"}, {**job, "job_id": r"foreign\job"},
+            job,
+            {**job, "job_id": "../foreign"},
+            {**job, "job_id": r"foreign\job"},
             {
-                **job, "job_id": "bad-attempt", "chosen_try": None,
+                **job,
+                "job_id": "bad-attempt",
+                "chosen_try": None,
                 "attempts": [{"try": "../foreign"}],
             },
         ],
@@ -640,19 +671,20 @@ def test_html_offline_encodes_filter_data_and_copy_commands() -> None:
     attrs = re.findall(r'data-filters="([^"]+)"', rendered)
     assert len(attrs) == 4
     assert json.loads(unescape(attrs[0])) == {
-        "case": [label], "seed": ["7"], "environment": ["exclude"],
+        "case": [label],
+        "seed": ["7"],
+        "environment": ["exclude"],
         "known": ["has", f"ref:{label}"],
     }
     options = [
-        json.loads(unescape(value))
-        for value in re.findall(r'<option value="([^"]+)">', rendered)
+        json.loads(unescape(value)) for value in re.findall(r'<option value="([^"]+)">', rendered)
     ]
     assert label in options and f"ref:{label}" in options
     assert label not in rendered and "<img" not in rendered
     assert all(text not in rendered for text in ("private.log", "echo BAD", "make BAD"))
     commands = [
         shlex.split(unescape(text))
-        for text in re.findall(r'<pre><code>(solouvm [^<]+)</code></pre>', rendered)
+        for text in re.findall(r"<pre><code>(solouvm [^<]+)</code></pre>", rendered)
     ]
     assert commands == [
         ["solouvm", "log", f"--run={run_id}", "--try", "1", "--", job_id],

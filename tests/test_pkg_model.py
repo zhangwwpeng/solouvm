@@ -956,7 +956,8 @@ def test_unverified_reuse_warns_and_is_recorded_in_results_and_reports(
     assert summary["build_reused_unverified"] is True
     assert any("nonliteral include" in reason for reason in summary["build_reuse_warnings"])
     assert any(
-        record.get("event") == "build_cached" and record.get("unverified")
+        record.get("event") == "build_cached"
+        and record.get("unverified")
         and any("nonliteral include" in reason for reason in record["build_reuse_warnings"])
         for record in records[:-1]
     )
@@ -1067,10 +1068,7 @@ def test_reuse_library_root_incdirs_ignore_generated_and_repo_files(tmp_path, ca
     _library_project(tmp_path)
     conf = tmp_path / "solouvm.conf.py"
     with conf.open("a") as stream:
-        stream.write(
-            'CFG["incdirs"] = ["."]\n'
-            'CFG["builds"] = {"default": {"reuse": True}}\n'
-        )
+        stream.write('CFG["incdirs"] = ["."]\nCFG["builds"] = {"default": {"reuse": True}}\n')
     _pkg(tmp_path, "alpha", metadata='INCDIRS = ["."]\n')
     initial = _run(tmp_path, capsys, "gen")
     for path in (".git/index", "alpha/.git/index", ".solouvm/runs/other/data", "alpha/.solouvm/db"):
@@ -1095,7 +1093,8 @@ def test_reuse_fingerprints_package_and_mode_option_inputs(tmp_path, capsys, bui
         + 'CFG["simulators"][0]["overrides"] = {"version": "echo test-version"}\n'
     )
     _pkg(
-        tmp_path, "alpha",
+        tmp_path,
+        "alpha",
         metadata=(
             'OPTIONS = ["-F {pkg_root}/extra.f", "-ntb_incdir {pkg_root}/../includes", '
             '"-y {pkg_root}/../models", "+incdir+{pkg_root}/../includes", '
@@ -1468,7 +1467,8 @@ def test_prune_remote_builtin_uvm_keeps_referenced_locked_and_leased_caches(
     )
     result = clean_project(config=config, provider=provider)
     assert set(result["removed_builds"]) == {
-        "libs/uvm/default/vcs/obsolete", "libs/uvm/default/vcs/unfinished",
+        "libs/uvm/default/vcs/obsolete",
+        "libs/uvm/default/vcs/unfinished",
     }
     assert not (caches / "obsolete").exists() and not (caches / "unfinished").exists()
     assert all((caches / name).exists() for name in ("leased", "locked", "referenced"))
@@ -2142,8 +2142,16 @@ def test_vcs_library_script_routes_main_arguments(tmp_path, monkeypatch) -> None
     ]
     dpi_options = ["-CFLAGS", "-DVCS", "dpi/uvm_dpi.cc"]
     script_args = [
-        "-f", "filelist.f", "-top", "tb_top", "-o", "simv", "--ntb",
-        "-ntb_opts", "use_sigprop", "--",
+        "-f",
+        "filelist.f",
+        "-top",
+        "tb_top",
+        "-o",
+        "simv",
+        "--ntb",
+        "-ntb_opts",
+        "use_sigprop",
+        "--",
     ]
     command = ["bash", "-c", VCS_LIB_SH, "vcs_lib.sh", "main", *script_args]
     subprocess.run(
@@ -2778,9 +2786,9 @@ def test_questa_native_inputs_includes_modelsim_ini_and_custom_run_modelsimini(
         overrides='{"run": "bash custom_runner.sh -modelsimini {build_dir}/solouvm-modelsim.ini"}',
     )
     res_explicit = _run(proj_explicit, capsys, "gen")
-    mk_explicit = (
-        proj_explicit / ".solouvm/runs" / res_explicit["run_id"] / "run.mk"
-    ).read_text(encoding="utf-8")
+    mk_explicit = (proj_explicit / ".solouvm/runs" / res_explicit["run_id"] / "run.mk").read_text(
+        encoding="utf-8"
+    )
     assert "-modelsimini" in mk_explicit
     assert "solouvm-modelsim.ini" in mk_explicit
 

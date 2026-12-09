@@ -313,7 +313,9 @@ def _cmd_init(args: argparse.Namespace) -> int:
     template = getattr(args, "template", None)
     if args.from_existing:
         if template is not None:
-            raise ConfigError("--template cannot be combined with --from-existing", code="CFG_INVALID")
+            raise ConfigError(
+                "--template cannot be combined with --from-existing", code="CFG_INVALID"
+            )
         if args.bare or args.agents is not None:
             raise ConfigError("--from-existing cannot be combined with --bare or --agents")
         simulator = args.simulator or "fake"
@@ -332,9 +334,16 @@ def _cmd_init(args: argparse.Namespace) -> int:
             raise ConfigError("--from-existing requires --dotf or --top-dotf, --top and --uvm-test")
         seed = 1 if args.seed is None else args.seed
         created, messages = init_from_existing(
-            root=init_root, simulator=simulator, dotf=dotf, top_dotf=top_dotf,
-            dotf_mode=args.dotf_mode or "f", top=top, uvm_test=uvm_test,
-            compile_opts=args.compile_opts or "", sim_opts=args.sim_opts or "", seed=seed,
+            root=init_root,
+            simulator=simulator,
+            dotf=dotf,
+            top_dotf=top_dotf,
+            dotf_mode=args.dotf_mode or "f",
+            top=top,
+            uvm_test=uvm_test,
+            compile_opts=args.compile_opts or "",
+            sim_opts=args.sim_opts or "",
+            seed=seed,
         )
         prefix = "solouvm"
         if init_root != Path.cwd():
@@ -347,8 +356,13 @@ def _cmd_init(args: argparse.Namespace) -> int:
         if ui.is_json_mode():
             output.emit_json(
                 "init",
-                {"simulator": simulator, "bare": False, "from_existing": True,
-                 "created": created, "preflight": messages},
+                {
+                    "simulator": simulator,
+                    "bare": False,
+                    "from_existing": True,
+                    "created": created,
+                    "preflight": messages,
+                },
                 next_=steps,
             )
         else:
@@ -363,7 +377,14 @@ def _cmd_init(args: argparse.Namespace) -> int:
     if any(
         getattr(args, name) is not None
         for name in (
-            "dotf", "top_dotf", "dotf_mode", "top", "uvm_test", "compile_opts", "sim_opts", "seed",
+            "dotf",
+            "top_dotf",
+            "dotf_mode",
+            "top",
+            "uvm_test",
+            "compile_opts",
+            "sim_opts",
+            "seed",
         )
     ):
         raise ConfigError("existing project options require --from-existing")
@@ -613,9 +634,7 @@ def _check_testplan_cases(testplan, cases: list, config: Config) -> None:
         testplan.check_cases(cases, known_cases=known)
 
 
-def _report_testplan_data(
-    config: Config, payload: dict, run_id: str
-) -> dict[str, object] | None:
+def _report_testplan_data(config: Config, payload: dict, run_id: str) -> dict[str, object] | None:
     """Feature summary for a stored run: snapshot first, current mapping as fallback.
 
     The current project mapping is advisory for historical runs: when it cannot
@@ -737,15 +756,17 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         for name in names:
             primary = name == (args.sim or config.default_simulator)
 
-            def _on_check(
-                check: DoctorCheck, *, sim: str = name, required: bool = primary
-            ) -> None:
+            def _on_check(check: DoctorCheck, *, sim: str = name, required: bool = primary) -> None:
                 if required and check.name in {"workdir", "simulator_version"}:
                     key = "workdir" if check.name == "workdir" else "tool_version"
                     summary[key] = check.summary_value
-                _record(replace(
-                    check, name=f"[sim={sim}] {check.name}", required=required and check.required,
-                ))
+                _record(
+                    replace(
+                        check,
+                        name=f"[sim={sim}] {check.name}",
+                        required=required and check.required,
+                    )
+                )
 
             variant = config
             try:
@@ -770,15 +791,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     code = 0 if ok else 2
     if json_mode:
         payload = [check.to_dict(with_layer=True) for check in checks]
-        output.emit_json("doctor", {
-            "ok": ok,
-            "checks": payload,
-            "failed_layer": next(
-                (check["layer"] for check in payload if check["required"] and not check["ok"]),
-                None,
-            ),
-            "summary": summary,
-        })
+        output.emit_json(
+            "doctor",
+            {
+                "ok": ok,
+                "checks": payload,
+                "failed_layer": next(
+                    (check["layer"] for check in payload if check["required"] and not check["ok"]),
+                    None,
+                ),
+                "summary": summary,
+            },
+        )
         return code
     ui.summary(f"\n{format_doctor_summary(checks)}")
     return code
@@ -1050,11 +1074,14 @@ def _cmd_check(args: argparse.Namespace) -> int:
             fmt=args.fmt,
         )
     else:
-        res, code = CheckResult(
-            skipped=True,
-            skip_reason=config.check.reason or "disabled",
-            sim=config.active_simulator,
-        ), 0
+        res, code = (
+            CheckResult(
+                skipped=True,
+                skip_reason=config.check.reason or "disabled",
+                sim=config.active_simulator,
+            ),
+            0,
+        )
 
     if ui.is_json_mode():
         output.emit_json("check", res.to_dict())
@@ -1365,7 +1392,11 @@ def _gate_output_paths(args: argparse.Namespace, formats: list[str]) -> dict[str
             raise ConfigError(f"cannot write multiple report formats to file {path}")
         targets = {fmt: path / DEFAULT_FILENAMES[fmt] for fmt in formats}
     reserved = {
-        "plan.json", "env.json", "git.diff", SNAPSHOT_FILE_NAME, *DEFAULT_FILENAMES.values()
+        "plan.json",
+        "env.json",
+        "git.diff",
+        SNAPSHOT_FILE_NAME,
+        *DEFAULT_FILENAMES.values(),
     }
     for target in targets.values():
         try:
@@ -1404,8 +1435,12 @@ def _cmd_gate_report(args: argparse.Namespace) -> int:
     )
     rendered = {
         fmt: render_report(
-            payload, fmt=fmt, project=config.project, include_gate=True,
-            html_context=html_context, testplan=testplan_data,
+            payload,
+            fmt=fmt,
+            project=config.project,
+            include_gate=True,
+            html_context=html_context,
+            testplan=testplan_data,
         )
         for fmt in formats
     }
@@ -1478,10 +1513,16 @@ def _cmd_report(args: argparse.Namespace) -> int:
                 ui.raw("")
                 ui.raw(render_report_testplan(testplan_data))
         else:
-            print(render_report(
-                payload, fmt=fmt, project=config.project, compare=compare_data,
-                html_context=html_context, testplan=testplan_data,
-            ))
+            print(
+                render_report(
+                    payload,
+                    fmt=fmt,
+                    project=config.project,
+                    compare=compare_data,
+                    html_context=html_context,
+                    testplan=testplan_data,
+                )
+            )
     return 0
 
 

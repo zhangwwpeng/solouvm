@@ -836,7 +836,8 @@ def gate_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_html_report_uses_current_plan_and_offline_commands(
-    gate_project: Path, capsys: pytest.CaptureFixture[str],
+    gate_project: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     root = gate_project
     directory = _write_gate_run(root, "current", {"smoke": "fail"})
@@ -850,7 +851,8 @@ def test_html_report_uses_current_plan_and_offline_commands(
     result_path = directory / "results.json"
     result = json.loads(result_path.read_text())
     result["jobs"][0].update(
-        chosen_try=2, attempts=[{"try": 2}, {"try": 3, "wave": True}],
+        chosen_try=2,
+        attempts=[{"try": 2}, {"try": 3, "wave": True}],
         first_error={"line": 13, "text": "first failure"},
         signature={"id": "failure", "text": "signature text"},
     )
@@ -862,8 +864,8 @@ def test_html_report_uses_current_plan_and_offline_commands(
     assert main([*args, "--format", "html", "-o", str(path)]) == 0
     capsys.readouterr()
     report = path.read_text()
-    assert '<h2>Comparison vs base</h2>' in report
-    assert '<h2>Failure Signatures</h2>' in report
+    assert "<h2>Comparison vs base</h2>" in report
+    assert "<h2>Failure Signatures</h2>" in report
     assert "First error (line 13)" in report and "try2 (judged)" in report
     assert "Build key: &quot;test_build&quot;" in report
     assert "+label=with spaces" in report and "private-value" not in report
@@ -1486,7 +1488,9 @@ def test_cli_post_run_commands_follow_plan_provider(
     assert "SOLOUVM_DONE" in lg["data"]["lines"][0]["text"]
 
     assert (
-        main(["--json", "-c", str(proj), "wave", "smoke__1", "--signals", "tb.sig", "--run", run_id])
+        main(
+            ["--json", "-c", str(proj), "wave", "smoke__1", "--signals", "tb.sig", "--run", run_id]
+        )
         == 0
     )
     wv = json.loads(capsys.readouterr().out)
@@ -1613,7 +1617,9 @@ def test_doctor_streams_human_checks_before_summary_and_json_single_envelope(
     assert data["failed_layer"] is None
     assert data["summary"] == {"workdir": str(proj.resolve()), "tool_version": "FAKE-SIM 1.0"}
 
-    json_only_names = {f"[sim=fake] {name}" for name in ("transport", "workdir", "simulator_version")}
+    json_only_names = {
+        f"[sim=fake] {name}" for name in ("transport", "workdir", "simulator_version")
+    }
     checks_by_name = {check["name"]: check for check in checks}
     for name in json_only_names | {"[sim=fake] b_tools"}:
         check = checks_by_name[name]

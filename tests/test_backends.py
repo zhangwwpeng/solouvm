@@ -424,10 +424,17 @@ print("UVM_FATAL :    0")
         cfg = load_config(proj)
         files = collect_files(cfg.root, load_filelist(cfg.root))
         plan = build_plan(
-            cases=collect_cases(cfg), config=cfg, selection={"seeds": seeds}, run_id=run_id,
+            cases=collect_cases(cfg),
+            config=cfg,
+            selection={"seeds": seeds},
+            run_id=run_id,
         )
         results, payload, code = run_regression(
-            config=cfg, plan=plan, provider=get_provider(cfg), files=files, jobs=2,
+            config=cfg,
+            plan=plan,
+            provider=get_provider(cfg),
+            files=files,
+            jobs=2,
         )
         assert payload is not None
         assert code == (0 if status == "pass" else 1), results
@@ -467,10 +474,12 @@ print("UVM_FATAL :    0")
         original = config_file.read_text()
         variants = {
             "top": original.replace("tb_top", "other_top"),
-            "opts": original.replace('"incremental": True', '"incremental": True, '
-                                     '"compile_opts": ["--verbose"]'),
-            "coverage": original.replace('"incremental": True', '"incremental": True, '
-                                         '"coverage": True'),
+            "opts": original.replace(
+                '"incremental": True', '"incremental": True, "compile_opts": ["--verbose"]'
+            ),
+            "coverage": original.replace(
+                '"incremental": True', '"incremental": True, "coverage": True'
+            ),
             "version": original,
         }
         keys = {plan.builds["default"]}
@@ -479,7 +488,9 @@ print("UVM_FATAL :    0")
             cfg = load_config(proj)
             changed = build_plan(cases=collect_cases(cfg), config=cfg, run_id=f"r-xezim-{variant}")
             gen(
-                config=cfg, plan=changed, files=collect_files(cfg.root, load_filelist(cfg.root)),
+                config=cfg,
+                plan=changed,
+                files=collect_files(cfg.root, load_filelist(cfg.root)),
                 sim_version=f"xezim version 0.11.{8 if variant == 'version' else 7}",
             )
             assert changed.builds["default"] not in keys

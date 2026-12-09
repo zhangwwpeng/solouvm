@@ -629,8 +629,19 @@ def test_run_job_renews_child_lock_heartbeat(tmp_path: Path) -> None:
     lock_dir = tmp_path / "build.lock"
     release = tmp_path / "release"
     cmd = [
-        "bash", str(run_job), "--kind", "build", "--dir", str(build_dir), "--lock",
-        "--", "bash", "-c", 'while [ ! -f "$1" ]; do sleep 0.1; done', "_", str(release),
+        "bash",
+        str(run_job),
+        "--kind",
+        "build",
+        "--dir",
+        str(build_dir),
+        "--lock",
+        "--",
+        "bash",
+        "-c",
+        'while [ ! -f "$1" ]; do sleep 0.1; done',
+        "_",
+        str(release),
     ]
     with subprocess.Popen(cmd) as running:
         try:
@@ -651,14 +662,26 @@ def test_xezim_cache_merges_parallel_updates_and_evicts_old_entries(tmp_path: Pa
 
     def command(name: str, script: str) -> list[str]:
         return [
-            "bash", str(run_job), "--kind", "job", "--dir", str(tmp_path / name),
-            "--xezim-cache", cache.name, "--", "bash", "-ec",
-            'cache=${!#}\n' + script, "_", str(tmp_path),
+            "bash",
+            str(run_job),
+            "--kind",
+            "job",
+            "--dir",
+            str(tmp_path / name),
+            "--xezim-cache",
+            cache.name,
+            "--",
+            "bash",
+            "-ec",
+            "cache=${!#}\n" + script,
+            "_",
+            str(tmp_path),
         ]
 
     subprocess.run(
         command("seed", 'echo old > "$cache/base.xezbc"; echo keep > "$cache/keep.xezcomb"'),
-        timeout=10, check=True,
+        timeout=10,
+        check=True,
     )
     keep = data / "keep.xezcomb"
     original_inode = keep.stat().st_ino
@@ -674,9 +697,11 @@ def test_xezim_cache_merges_parallel_updates_and_evicts_old_entries(tmp_path: Pa
             assert _wait_for((tmp_path / "ready").exists)
             subprocess.run(
                 command(
-                    "first", 'echo new > "$cache/base.xezbc"; echo first > "$cache/first.xezbc"',
+                    "first",
+                    'echo new > "$cache/base.xezbc"; echo first > "$cache/first.xezbc"',
                 ),
-                timeout=10, check=True,
+                timeout=10,
+                check=True,
             )
         finally:
             (tmp_path / "release").touch()
@@ -692,7 +717,8 @@ def test_xezim_cache_merges_parallel_updates_and_evicts_old_entries(tmp_path: Pa
             "fill",
             'for entry in {1..29}; do echo "$entry" > "$cache/extra-$entry.xezbc"; done',
         ),
-        timeout=15, check=True,
+        timeout=15,
+        check=True,
     )
     entries = list(data.iterdir())
     assert len(entries) == 32

@@ -55,7 +55,7 @@ def test_instance_check_merge_and_expansion(project: Path, monkeypatch: pytest.M
     monkeypatch.setenv("CHECK_TEST_ROOT", "/local/check")
     conf(
         project,
-        '''
+        """
         CFG = {
             "top": "tb_top",
             "default_simulator": "vcs",
@@ -73,7 +73,7 @@ def test_instance_check_merge_and_expansion(project: Path, monkeypatch: pytest.M
                 {"name": "verilator", "builtin": "verilator"},
             ],
         }
-        ''',
+        """,
     )
     config = load_config(project)
     assert config.check.enabled is False
@@ -91,7 +91,7 @@ def test_instance_check_merge_and_expansion(project: Path, monkeypatch: pytest.M
 
 
 @pytest.mark.parametrize("enabled", [0, 1, "false"])
-@pytest.mark.parametrize("target", ['CFG', 'CFG["simulators"][0]'])
+@pytest.mark.parametrize("target", ["CFG", 'CFG["simulators"][0]'])
 def test_check_enabled_requires_bool(project: Path, enabled: object, target: str) -> None:
     conf(project, MINIMAL + f'{target}["check"] = {{"enabled": {enabled!r}}}\n')
     error = raises("CFG_INVALID", load_config, project)

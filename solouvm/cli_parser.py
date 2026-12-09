@@ -123,9 +123,7 @@ def add_selection_flags(
             for name in ("--seed", "--seeds", "--shard", "--shard-seed", "--order"):
                 parser.add_argument(name, nargs="?", const="", help=argparse.SUPPRESS)
             return
-        parser.add_argument(
-            "-s", "--seed", type=int, default=None, help="Single seed override"
-        )
+        parser.add_argument("-s", "--seed", type=int, default=None, help="Single seed override")
         parser.add_argument("--seeds", default=None, help="Seed range/random spec override")
         parser.add_argument("--shard", default=None, help="Shard selection I/N")
         parser.add_argument(
