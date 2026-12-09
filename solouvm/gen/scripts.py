@@ -1004,6 +1004,7 @@ revision=
 native_inputs=
 invalidate_directory=
 reuse_warning=
+hook_key=
 if [ "$mode" = native-tool ]; then
     tool=$1
     shift
@@ -1029,6 +1030,7 @@ while :; do
     case "${1:-}" in
         --rebuild) rebuild_once=1; shift ;;
         --rebuild-now) force_rebuild=1; shift ;;
+        --hook-key) hook_key=$2; shift 2 ;;
         --invalidate-build) invalidate_directory=$2; shift 2 ;;
         --content-key) revision=$2; shift 2 ;;
         --native-inputs) native_inputs=$2; shift 2 ;;
@@ -1463,6 +1465,11 @@ requires_libraries ${dependencies[@]+"${dependencies[@]}"} || infra "dependency 
 if [ "$rebuild_once" -eq 1 ] && [ ! -f "$rebuilt" ]; then
     force_rebuild=1
 fi
+hook_key_file="$mode_directory/.build-hook-key"
+if [ -n "$hook_key" ] &&
+    { [ ! -r "$hook_key_file" ] || [ "$(cat "$hook_key_file")" != "$hook_key" ]; }; then
+    force_rebuild=1
+fi
 prepare_native
 
 keep_native=0
@@ -1530,7 +1537,7 @@ else
     mv -f "$temporary" "$mode_directory/.libs-ready"
 fi
 if [ "$reuse" -eq 1 ]; then
-    rm -f -- "$receipt"
+    rm -f -- "$receipt" "$hook_key_file"
     printf '%s\n' "$receipt" > "$mode_directory/.reuse-built"
 fi
 if [ -n "$revision" ]; then
@@ -1554,6 +1561,10 @@ if [ "$reuse" -eq 1 ]; then
     persist_reuse_warning
 fi
 record_native_ready
+if [ -n "$hook_key" ]; then
+    printf '%s\n' "$hook_key" > "$hook_key_file.$$"
+    mv -f "$hook_key_file.$$" "$hook_key_file"
+fi
 if [ "$keep_native" -eq 1 ] && [ -n "$reuse_warning" ]; then
     record_reuse warm
 fi

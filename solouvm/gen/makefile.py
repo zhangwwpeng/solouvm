@@ -289,7 +289,7 @@ def _library_wrapper(
     ]
     args = ["bash", *(make_escape(value, field="library build") for value in values)]
     if reuse and kind in {"library", "main"}:
-        args.insert(3, "$(REBUILD_REUSE)")
+        args[3:3] = ["$(REBUILD_REUSE)", "$(REUSE_HOOK)"]
     return args
 
 

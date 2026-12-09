@@ -1870,7 +1870,7 @@ def _protect_build_hook(operation):
 @dataclass(frozen=True)
 class _BuildHookStamp:
     record: str | None
-    force_rebuild: bool
+    key: str | None
 
 
 def _prepare_build_hook(
@@ -1889,10 +1889,11 @@ def _prepare_build_hook(
     reused_modes = [mode for mode in modes if mode in plan.build_reuse]
     stamp = ".solouvm/build/.pre-build-hook.json"
     transport = provider.transport
+    hook_digest = hashlib.sha256(hook.read_bytes()).hexdigest()
     identity = {
         "simulator": plan.simulator,
         "builds": {mode: plan.builds[mode] for mode in modes},
-        "hook": hashlib.sha256(hook.read_bytes()).hexdigest(),
+        "hook": hook_digest,
     }
 
     def output_tree() -> str | None:
@@ -1925,7 +1926,7 @@ def _prepare_build_hook(
     ):
         tree = output_tree()
         if bool(tree) and previous == [(1, record(tree))]:
-            return None
+            return _BuildHookStamp(None, f"{hook_digest}:{tree}")
     if has_stamp:
         transport.exec(["rm", "-f", "--", stamp], cwd=".")
     hooks.run_hook(
@@ -1944,14 +1945,8 @@ def _prepare_build_hook(
         return None
     tree = output_tree()
     if not tree:
-        return _BuildHookStamp(None, force_rebuild=True)
-    current = record(tree)
-    preserves_inputs = (
-        not rebuild
-        and all(mode in plan.build_contents for mode in modes)
-        and previous == [(1, current)]
-    )
-    return _BuildHookStamp(current, force_rebuild=not preserves_inputs)
+        return _BuildHookStamp(None, None)
+    return _BuildHookStamp(record(tree), f"{hook_digest}:{tree}")
 
 
 def _run_build_phase(
@@ -2000,8 +1995,11 @@ def _run_build_phase(
 
     run_mk_rel = f".solouvm/runs/{plan.run_id}/run.mk"
     make_vars = _make_assigns(provider.launcher.make_vars(plan))
-    if hook_stamp is not None and hook_stamp.force_rebuild:
-        make_vars.append("REBUILD_REUSE=--rebuild-now")
+    if hook_stamp is not None:
+        if hook_stamp.key is None:
+            make_vars.append("REBUILD_REUSE=--rebuild-now")
+        else:
+            make_vars.append(f"REUSE_HOOK=--hook-key {hook_stamp.key}")
     make_cmd = ["make", "-f", run_mk_rel, "-k", f"-j{n_jobs}", *make_vars, *make_targets]
     poll_interval = 0.15 if isinstance(provider.transport, LocalTransport) else 1.0
     launch_cmd = ["bash", ".solouvm/gen/bin/launch.sh", "--run-id", plan.run_id, "--", *make_cmd]

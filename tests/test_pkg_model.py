@@ -854,6 +854,51 @@ def _library_dir(root: Path, plan: dict, library: str) -> Path:
     return root / lib_build_path(library, "default", "fake", plan["lib_builds"]["default"][library])
 
 
+def test_pre_build_hook_reuses_libraries_across_main_build_keys(tmp_path, capsys) -> None:
+    _library_project(tmp_path)
+    with (tmp_path / "solouvm.conf.py").open("a") as stream:
+        stream.write('CFG["builds"] = {"default": {"reuse": True}}\n')
+    _write(
+        tmp_path / "hooks/pre_build_hook.py",
+        "def hook(ctx):\n"
+        '    output = ctx.root / "build/dw/vip"\n'
+        "    output.parent.mkdir(parents=True, exist_ok=True)\n"
+        '    output.write_bytes((ctx.root / "vip-input").read_bytes())\n',
+    )
+    _write(tmp_path / "vip-input", "version 1")
+    initial = _run(tmp_path, capsys, "build")
+    alpha = _library_dir(tmp_path, initial, "alpha")
+    beta = _library_dir(tmp_path, initial, "beta")
+    alpha_facts = (alpha / "job.facts").read_bytes()
+    beta_facts = (beta / "job.facts").read_bytes()
+
+    _write(tmp_path / "testbench/src.sv", "// changed main\n")
+    main_edit = _run(tmp_path, capsys, "build")
+    assert main_edit["builds"] != initial["builds"]
+    assert main_edit["lib_builds"] == initial["lib_builds"]
+    assert (alpha / "job.facts").read_bytes() == alpha_facts
+    assert (beta / "job.facts").read_bytes() == beta_facts
+    main_dir = tmp_path / build_path("default", "fake", main_edit["builds"]["default"])
+    assert f"run_id={main_edit['run_id']}" in (main_dir / "job.facts").read_text()
+
+    _write(tmp_path / "vip-input", "version 2")
+    _write(tmp_path / "alpha/src.sv", "// changed library\n")
+    changed = _run(tmp_path, capsys, "build")
+    assert _library_dir(tmp_path, changed, "alpha") != alpha
+    assert f"run_id={changed['run_id']}" in (beta / "job.facts").read_text()
+
+    _write(tmp_path / "alpha/src.sv")
+    restored = _run(tmp_path, capsys, "build")
+    assert restored["lib_builds"] == initial["lib_builds"]
+    assert f"run_id={restored['run_id']}" in (alpha / "job.facts").read_text()
+    assert f"run_id={changed['run_id']}" in (beta / "job.facts").read_text()
+
+    rebuilt = _run(tmp_path, capsys, "build", "--rebuild")
+    assert rebuilt["lib_builds"] == restored["lib_builds"]
+    for library in (alpha, beta):
+        assert f"run_id={rebuilt['run_id']}" in (library / "job.facts").read_text()
+
+
 @pytest.mark.parametrize("with_libraries", [False, True])
 def test_unverified_reuse_warns_and_is_recorded_in_results_and_reports(
     tmp_path, capsys, monkeypatch, with_libraries
