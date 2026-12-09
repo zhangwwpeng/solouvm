@@ -1,5 +1,6 @@
 """solouvm: a runner for SystemVerilog/UVM regressions."""
 
+from solouvm._version import __version__
 from solouvm.config.pkg import use
 from solouvm.model import (
     Bug,
@@ -18,8 +19,6 @@ from solouvm.model import (
 from solouvm.runtime import current_backend, current_simulator
 from solouvm.testplan import Testpoint
 from solouvm.ui import echo, error, info, warn
-
-__version__ = "0.1.0"
 
 __all__ = [
     "Bug",

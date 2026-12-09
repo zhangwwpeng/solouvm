@@ -10,6 +10,8 @@ SystemVerilog / UVM 仿真回归的 Python Runner。
 
 ## 安装与更新
 
+当前版本为 `1.0.0`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+
 控制机只需 Python >= 3.10（零运行时第三方依赖）。分发时直接拷贝整个 `solouvm` 目录，用户的验证项目目录下无需存放或安装 `solouvm` 库，只调用 `solouvm` CLI：
 
 ```bash

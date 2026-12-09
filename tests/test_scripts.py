@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import signal
 import socket
@@ -564,6 +565,109 @@ def test_run_job_lock_concurrency_and_stale_cleanup(tmp_path: Path) -> None:
     assert res.returncode == 0
     assert (stale_dir / ".ok").is_file()
     assert not lock_dir.exists()
+
+
+def test_run_job_recovers_only_expired_cross_host_lock(tmp_path: Path) -> None:
+    run_job, _ = _install_scripts(tmp_path)
+    build_dir = tmp_path / "remote_build"
+    lock_dir = tmp_path / "remote_build.lock"
+    lock_dir.mkdir()
+    record = lock_dir / "owner.remote"
+    record.write_text("v2 other-host boot 123 start\n", encoding="utf-8")
+    cmd = [
+        "bash", str(run_job), "--kind", "build", "--dir", str(build_dir),
+        "--lock", "--timeout", "1", "--", "true",
+    ]
+    fresh = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+    assert fresh.returncode == 2 and "lock timeout" in fresh.stderr
+    assert record.is_file()
+    aged = time.time() - 61
+    os.utime(record, (aged, aged))
+    subprocess.run(cmd, timeout=10, check=True)
+    assert (build_dir / ".ok").is_file()
+    assert not lock_dir.exists()
+
+
+def test_run_job_renews_child_lock_heartbeat(tmp_path: Path) -> None:
+    run_job, _ = _install_scripts(tmp_path)
+    build_dir = tmp_path / "build"
+    lock_dir = tmp_path / "build.lock"
+    release = tmp_path / "release"
+    cmd = [
+        "bash", str(run_job), "--kind", "build", "--dir", str(build_dir), "--lock",
+        "--", "bash", "-c", 'while [ ! -f "$1" ]; do sleep 0.1; done', "_", str(release),
+    ]
+    with subprocess.Popen(cmd) as running:
+        try:
+            assert _wait_for(lambda: any(lock_dir.glob("owner.*.child")))
+            child_record = next(lock_dir.glob("owner.*.child"))
+            start = child_record.stat().st_mtime_ns
+            assert _wait_for(lambda: child_record.stat().st_mtime_ns > start, timeout=8)
+        finally:
+            release.touch()
+            assert running.wait(timeout=10) == 0
+    assert not lock_dir.exists()
+
+
+def test_xezim_cache_merges_parallel_updates_and_evicts_old_entries(tmp_path: Path) -> None:
+    run_job, _ = _install_scripts(tmp_path)
+    cache = tmp_path / "shared"
+    data = cache / "data"
+
+    def command(name: str, script: str) -> list[str]:
+        return [
+            "bash", str(run_job), "--kind", "job", "--dir", str(tmp_path / name),
+            "--xezim-cache", cache.name, "--", "bash", "-ec",
+            'cache=${!#}\n' + script, "_", str(tmp_path),
+        ]
+
+    subprocess.run(
+        command("seed", 'echo old > "$cache/base.xezbc"; echo keep > "$cache/keep.xezcomb"'),
+        timeout=10, check=True,
+    )
+    keep = data / "keep.xezcomb"
+    original_inode = keep.stat().st_ino
+    second = command(
+        "second",
+        'test "$(cat "$cache/base.xezbc")" = old\n'
+        'echo second > "$cache/second.xezbc"\n'
+        'touch "$1/ready"\n'
+        'while [ ! -f "$1/release" ]; do sleep 0.1; done',
+    )
+    with subprocess.Popen(second) as running:
+        try:
+            assert _wait_for((tmp_path / "ready").exists)
+            subprocess.run(
+                command(
+                    "first", 'echo new > "$cache/base.xezbc"; echo first > "$cache/first.xezbc"',
+                ),
+                timeout=10, check=True,
+            )
+        finally:
+            (tmp_path / "release").touch()
+            assert running.wait(timeout=10) == 0
+
+    assert (data / "base.xezbc").read_text() == "new\n"
+    assert (data / "first.xezbc").read_text() == "first\n"
+    assert (data / "second.xezbc").read_text() == "second\n"
+    assert keep.stat().st_ino == original_inode
+    os.utime(keep, (1, 1))
+    subprocess.run(
+        command(
+            "fill",
+            'for entry in {1..29}; do echo "$entry" > "$cache/extra-$entry.xezbc"; done',
+        ),
+        timeout=15, check=True,
+    )
+    entries = list(data.iterdir())
+    assert len(entries) == 32
+    assert not keep.exists()
+    assert all(entry.stat().st_mode & 0o222 == 0 for entry in entries)
+    expected = sorted(
+        f"{hashlib.sha256(entry.read_bytes()).hexdigest()}  ./{entry.name}" for entry in entries
+    )
+    assert (cache / ".ok").read_text().splitlines() == expected
+    assert not (cache / ".dirty").exists()
 
 
 def test_run_job_hooks_and_env_expansion(tmp_path: Path) -> None:

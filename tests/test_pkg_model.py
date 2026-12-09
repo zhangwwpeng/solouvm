@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1345,18 +1346,24 @@ def test_clean_locks_checks_boot_pid_start_and_ignores_old_live_heartbeat(tmp_pa
     version, host, boot, pid, start = live.read_text().split()
     wrong_boot = directory / "previous-boot.lock" / "owner.fixture"
     recycled_pid = directory / "recycled-pid.lock" / "owner.fixture"
-    foreign_host = directory / "foreign-host.lock" / "owner.fixture"
     _write(wrong_boot, f"{version} {host} previous-boot {pid} {start}\n")
     _write(recycled_pid, f"{version} {host} {boot} {pid} previous-process\n")
-    _write(foreign_host, f"{version} other-host {boot} {pid} {start}\n")
-    for owner in (live, foreign_host):
+    fresh_lock = directory / "foreign-fresh.lock" / "owner.fixture"
+    expired_lock = directory / "foreign-expired.lock" / "owner.fixture"
+    fresh_user = directory / "library" / ".users" / "foreign-fresh"
+    expired_user = directory / "library" / ".users" / "foreign-expired"
+    for record in (fresh_lock, expired_lock, fresh_user, expired_user):
+        _write(record, f"{version} other-host {boot} {pid} {start}\n")
+    for owner in (live, expired_lock, expired_user):
         os.utime(owner, (1, 1))
     cleaned = _run(tmp_path, capsys, "clean", "--locks")
-    assert cleaned["removed"] == [
+    assert sorted(cleaned["removed"]) == [
+        ".solouvm/build/foreign-expired.lock",
+        ".solouvm/build/library/.users/foreign-expired",
         ".solouvm/build/previous-boot.lock",
         ".solouvm/build/recycled-pid.lock",
     ]
-    assert live.is_file() and foreign_host.is_file()
+    assert all(record.is_file() for record in (live, fresh_lock, fresh_user))
 
 
 def test_rebuild_main_recovers_full_hostname_worker_lock(tmp_path, capsys) -> None:
@@ -1384,14 +1391,16 @@ def test_rebuild_library_preserves_cache_until_active_consumer_releases_lease(
     initial = _run(tmp_path, capsys, "build")
     directory = _library_dir(tmp_path, initial, "alpha")
     facts = (directory / "job.facts").read_text()
-    host = subprocess.check_output(["hostname", "-s"], text=True).strip()
     lease = directory / ".users/consumer"
-    _write(lease, f"{host} {os.getpid()}\n")
+    _write(lease, "v2 other-host boot 123 start\n")
     _run(tmp_path, capsys, "build", "--rebuild", code=2)
     assert (directory / ".ok").is_file()
     assert (directory / "job.facts").read_text() == facts
-    lease.unlink()
+    assert lease.is_file()
+    aged = time.time() - 61
+    os.utime(lease, (aged, aged))
     forced = _run(tmp_path, capsys, "build", "--rebuild")
+    assert not lease.exists()
     assert forced["lib_builds"] == initial["lib_builds"]
     assert f"run_id={forced['run_id']}" in (directory / "job.facts").read_text()
     assert _run(tmp_path, capsys, "build")["builds"] == forced["builds"]

@@ -361,8 +361,8 @@ import re, sys
 from pathlib import Path
 text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
 m = re.search(r"^__version__\s*=\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]", text, re.MULTILINE)
-print(m.group(1) if m else "0.1.0")
-' "$SRC_DIR/solouvm/__init__.py")"
+print(m.group(1) if m else "1.0.0")
+' "$SRC_DIR/solouvm/_version.py")"
 
 PREV_VERSION=""
 if [ -f "$INSTALL_LIB/.install-meta" ]; then
@@ -413,6 +413,9 @@ if [ -d "$SRC_DIR/skills" ]; then
 fi
 if [ -f "$SRC_DIR/README.md" ]; then
     cp "$SRC_DIR/README.md" "$STAGE_DIR/README.md"
+fi
+if [ -f "$SRC_DIR/CHANGELOG.md" ]; then
+    cp "$SRC_DIR/CHANGELOG.md" "$STAGE_DIR/CHANGELOG.md"
 fi
 if [ -f "$SRC_DIR/LICENSE" ]; then
     cp "$SRC_DIR/LICENSE" "$STAGE_DIR/LICENSE"

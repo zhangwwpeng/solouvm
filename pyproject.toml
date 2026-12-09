@@ -1,6 +1,6 @@
 [project]
 name = "solouvm"
-version = "0.1.0"
+version = "1.0.0"
 description = "Generate UVM verification frameworks and runners from Python configuration"
 readme = "README.md"
 requires-python = ">=3.10"

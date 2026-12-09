@@ -85,7 +85,7 @@ solouvm update --dry-run                               # 仅打印计划执行�
 
 ```bash
 PYTHONPATH=/path/to/solouvm python3 -m solouvm --version
-# 输出: solouvm 0.1.0
+# 输出: solouvm 1.0.0
 ```
 
 ## 2. 执行机（B）要求

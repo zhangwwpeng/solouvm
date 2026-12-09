@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from solouvm import hooks
+from solouvm import __version__, hooks
 from solouvm.backends.vcs import (
     LINK_VALUE_FLAGS,
     LINKER_FLAGS,
@@ -1050,7 +1050,7 @@ def compute_build_keys(
     modes: Iterable[str],
     run_id: str,
     sim_version: str | None = None,
-    solouvm_version: str = "0.1.0",
+    solouvm_version: str = __version__,
     provider: str | None = None,
     provider_setup: str | None = None,
     save_cache: bool = True,
@@ -1565,7 +1565,7 @@ def compute_build_key(
     mode: str,
     run_id: str,
     sim_version: str | None = None,
-    solouvm_version: str = "0.1.0",
+    solouvm_version: str = __version__,
     provider: str | None = None,
     provider_setup: str | None = None,
 ) -> str:

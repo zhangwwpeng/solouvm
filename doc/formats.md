@@ -37,7 +37,7 @@
 
 ```text
 schema=1
-generator=solouvm 0.1.0
+generator=solouvm 1.0.0
 kind=job
 run_id=20261103-101500-a1b2
 job_id=burst__4417
@@ -159,7 +159,7 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 {
   "schema": 1,
   "run_id": "20261103-101500-a1b2",
-  "solouvm": "0.1.0",
+  "solouvm": "1.0.0",
   "python": "3.12.4",
   "a_host": "wp-mbp",
   "b_host": "simbox01",

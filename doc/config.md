@@ -161,8 +161,8 @@ CFG = {
 
 - VCS 保留 `vlogan -incr_vlogan` 的分析状态以及 `vcs -Mdir=<构建目录>/csrc -Mupdate` 的对象。编译进程只收到工具、许可和系统所需的环境变量。站点专用变量可在 provider 的 `setup` 中通过 `SOLOUVM_VCS_ENV` 以空白分隔列出。`--rebuild` 清除旧 `csrc` 并使用 `-noIncrComp`，分析阶段也关闭增量。
 - Questa qrun 使用稳定的 `qrun.out` 和默认增量。内置仿真命令在每次 job 尝试的目录中使用私有的 `qrun.out` 副本。`--rebuild` 使用 `-noincr`。上游库签名变化时，下游库和主快照也使用 `-noincr` 冷编。`-mfcu` 下单个文件变化可能触发整个编译单元的分析。
-- xezim 的 `--compile` 只检查源码。带源码的仿真使用 `--cache --cache-dir`，每个 job 使用私有可写副本。共享快照按工具版本、编译选项、覆盖率和 top 等构建条件隔离。在锁内校验、复制和发布，发布时用 `.dirty` 标记，成功后留下只读缓存文件和 `.ok` 校验清单。脏快照或校验失败的快照会自动丢弃，`--rebuild` 可主动清空。源码语义变化通常会生成新的条目并重新 elaboration。内置仿真命令在 job 目录用 `-F` 读取构建文件清单，波形和覆盖率也写入 job 目录。
-- Verilator 保留稳定的 `--Mdir`，启用 `--output-split` 和 `--skip-identical`。源码变化时 Verilator 重新处理整套设计，增量发生在生成的 C++ 对象层。完全相同的输入可跳过 Verilation。B 端 `PATH` 中有 `ccache` 时，默认通过 `OBJCACHE=ccache` 跨构建复用 C++ 对象，已设置的 `OBJCACHE` 优先。删除源码触发冷编，修改 top 或编译选项使用新的 `--Mdir`。自定义 Verilator 构建命令应保留 `--Mdir {build_dir}`。
+- xezim 的 `--compile` 只检查源码。带源码的仿真使用 `--cache --cache-dir`，每个 job 使用私有可写副本。共享缓存按工具版本、编译选项、覆盖率和 top 等构建条件隔离。在锁内校验和复制快照，成功的 job 在锁内合并新增和变化的条目，按发布时间保留最近的 32 个顶层条目。发布时用 `.dirty` 标记，成功后留下只读缓存文件和 `.ok` 校验清单。脏快照或校验失败的快照会自动丢弃，`--rebuild` 可主动清空。源码语义变化通常会生成新的条目并重新 elaboration。内置仿真命令在 job 目录用 `-F` 读取构建文件清单，波形和覆盖率也写入 job 目录。
+- Verilator 保留稳定的 `--Mdir`，启用 `--output-split` 和 `--skip-identical`。未指定 `--output-split N` 或 `--output-split=N` 时，默认拆分阈值为 `20000`。源码变化时 Verilator 重新处理整套设计，增量发生在生成的 C++ 对象层。完全相同的输入可跳过 Verilation。B 端 `PATH` 中有 `ccache` 时，默认通过 `OBJCACHE=ccache` 跨构建复用 C++ 对象，已设置的 `OBJCACHE` 优先。`--rebuild` 设置 `CCACHE_RECACHE=1`，强制重新编译并刷新 ccache 条目。删除源码触发冷编，修改 top 或编译选项使用新的 `--Mdir`。自定义 Verilator 构建命令应保留 `--Mdir {build_dir}`。
 
 ### 2.4 `regress`
 

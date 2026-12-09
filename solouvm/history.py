@@ -21,6 +21,7 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from solouvm import __version__
 from solouvm.backends import SIMULATOR_NAME, combine_setup
 from solouvm.errors import ConfigError, InfraError, RunActiveError
 from solouvm.packages import package_snapshot
@@ -339,7 +340,7 @@ def capture_env(
     config: Config,
     backend: Backend,
     provider: Provider,
-    solouvm_version: str = "0.1.0",
+    solouvm_version: str = __version__,
     b_host: str | None = None,
     sim_version: str | None = None,
     packages_snapshot: list[dict[str, object]] | None = None,

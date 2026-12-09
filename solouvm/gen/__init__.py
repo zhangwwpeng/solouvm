@@ -6,6 +6,7 @@ import hashlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from solouvm._version import __version__
 from solouvm.backends import fake_sim_source
 from solouvm.backends.questa import QUESTA_LIBRARY_INI
 from solouvm.gen.filelist import render_native_inputs, write_filelists
@@ -62,7 +63,7 @@ def write_generated_project_files(
     build_keys: dict[str, str] | None = None,
     provider_setup: str | None = None,
     transport_host: str | None = None,
-    version: str = "0.1.0",
+    version: str = __version__,
     b_root: str | None = None,
     uvm_keys: dict[str, str] | None = None,
     unverified: dict[str, dict[str, list[str]]] | None = None,

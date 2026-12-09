@@ -23,7 +23,7 @@
 | `--role main\|triage` | 执行角色权限控制（`triage` 仅允许只读与安全写记录命令） |
 | `--provider NAME` | 临时覆盖配置中的 `provider` |
 | `--no-hooks` | 跳过 A 侧钩子 |
-| `--version` | 打印 `solouvm 0.1.0` 并退出 |
+| `--version` | 打印 `solouvm 1.0.0` 并退出 |
 
 ## 3. 全量命令清单（48 个）
 

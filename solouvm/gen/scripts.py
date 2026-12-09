@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from solouvm._version import __version__
 from solouvm.backends.vcs import (
     LINK_VALUE_FLAGS,
     VCS_SHARED_VALUE_FLAGS,
@@ -52,6 +53,10 @@ lock_host() {
     hostname
 }
 
+file_second() {
+    stat -c %Y -- "$1" 2>/dev/null || stat -f %m "$1"
+}
+
 lock_boot() {
     local boot
     if [ -r /proc/sys/kernel/random/boot_id ] &&
@@ -87,13 +92,18 @@ write_lock_owner() {
 }
 
 lock_owner_dead() {
-    local record=$1 version owner_host boot pid start expires current
+    local record=$1 version owner_host boot pid start expires current heartbeat now
     if [ ! -f "$record" ]; then return 1; fi
     read -r version owner_host boot pid start 2>/dev/null < "$record" || return 1
-    current=$(lock_host)
+    current=$(lock_host) && [ -n "$current" ] || return 1
     if [ "$version" = v2 ]; then
-        [ "$owner_host" = "$current" ] && [[ $pid =~ ^[1-9][0-9]*$ ]] &&
+        [ -n "$owner_host" ] && [[ $pid =~ ^[1-9][0-9]*$ ]] &&
             [ -n "$boot" ] && [ -n "$start" ] || return 1
+        if [ "$owner_host" != "$current" ]; then
+            heartbeat=$(file_second "$record") && now=$(date +%s) || return 1
+            [ "$((now - heartbeat))" -gt 60 ]
+            return
+        fi
         current=$(lock_boot)
         [ -n "$current" ] || return 1
         [ "$boot" = "$current" ] || return 0
@@ -166,6 +176,8 @@ reap_stale_lock() {
 """
 
 XEZIM_CACHE_SH = r"""
+xezim_cache_max_entries=32
+
 xezim_cache_lock() {
     local limit=${timeout_s:-60}
     local deadline=$((SECONDS + ${limit%%.*} + 1))
@@ -186,45 +198,102 @@ xezim_cache_unlock() {
 }
 
 xezim_manifest() (
-    set -e -o pipefail
+    set -o pipefail
     cd -- "$1" || exit 1
-    [ -z "$(find . ! -type d ! -type f -print)" ] || exit 1
+    local index=${2:-} entry unexpected
+    unexpected=$(find . ! -type d ! -type f -print) && [ -z "$unexpected" ] || exit 1
     local hash=(sha256sum)
     if ! command -v sha256sum >/dev/null 2>&1; then hash=(shasum -a 256); fi
-    find . -type f -exec "${hash[@]}" {} + | LC_ALL=C sort
+    if [ -z "$index" ]; then
+        find . -type f -exec "${hash[@]}" {} + | LC_ALL=C sort
+        exit
+    fi
+    shopt -s nullglob dotglob
+    for entry in ./*; do
+        find "$entry" -type f -exec "${hash[@]}" {} + |
+            LC_ALL=C sort > "$index/${entry#./}" || exit 1
+        cat -- "$index/${entry#./}" || exit 1
+    done | LC_ALL=C sort
 )
 
 prepare_xezim_cache() {
-    mkdir "$cache_private" && xezim_cache_lock || return 1
+    mkdir "$cache_private" "$tmp_dir/cache.seed" && xezim_cache_lock || return 1
     if [ ! -e "$cache_shared/.dirty" ] && [ ! -L "$cache_shared" ] &&
         [ ! -L "$cache_shared/data" ] && [ -s "$cache_shared/.ok" ] &&
-        xezim_manifest "$cache_shared/data" > "$tmp_dir/cache.seed" &&
-        cmp -s "$tmp_dir/cache.seed" "$cache_shared/.ok"; then
+        xezim_manifest "$cache_shared/data" "$tmp_dir/cache.seed" > "$tmp_dir/cache.manifest" &&
+        cmp -s "$tmp_dir/cache.manifest" "$cache_shared/.ok"; then
         cp -R "$cache_shared/data/." "$cache_private/" &&
             chmod -R u+w "$cache_private" || return 1
     elif [ -e "$cache_shared" ] || [ -L "$cache_shared" ]; then
         printf '[xezim-cache] invalid or dirty snapshot; rebuilding\n'
-        rm -rf -- "$cache_shared" "$tmp_dir/cache.seed" || return 1
+        rm -rf -- "$cache_shared" "$tmp_dir/cache.seed" &&
+            mkdir "$tmp_dir/cache.seed" || return 1
     fi
     xezim_cache_unlock
 }
 
-publish_xezim_cache() {
-    xezim_manifest "$cache_private" > "$tmp_dir/cache.manifest" || return 1
-    [ -s "$tmp_dir/cache.manifest" ] || return 0
-    if cmp -s "$tmp_dir/cache.manifest" "$tmp_dir/cache.seed"; then return 0; fi
-    xezim_cache_lock || return 1
-    if [ -e "$cache_shared/.dirty" ] ||
-        ! cmp -s "$tmp_dir/cache.manifest" "$cache_shared/.ok"; then
-        mkdir -p "$cache_shared" &&
-            touch "$cache_shared/.dirty" &&
-            rm -rf -- "$cache_shared/data" "$cache_shared/.ok" &&
-            cp -R "$cache_private" "$cache_shared/data" &&
-            find "$cache_shared/data" -type f -exec chmod a-w {} + &&
-            cp "$tmp_dir/cache.manifest" "$cache_shared/.ok" &&
-            chmod a-w "$cache_shared/.ok" &&
-            rm "$cache_shared/.dirty" || return 1
+prune_xezim_cache() (
+    set -o pipefail
+    local directory=$1 index stamp updated entry
+    shopt -s nullglob dotglob
+    local entries=("$directory/"*)
+    [ "${#entries[@]}" -gt "$xezim_cache_max_entries" ] || exit 0
+    for index in "${!entries[@]}"; do
+        stamp=$(file_second "${entries[index]}") || exit 1
+        entry=${entries[index]##*/}
+        updated=0
+        if [ -s "$tmp_dir/cache.current/$entry" ] &&
+            ! cmp -s "$tmp_dir/cache.current/$entry" "$tmp_dir/cache.seed/$entry"; then
+            updated=1
+        fi
+        printf '%s %s %s\n' "$stamp" "$updated" "$index"
+    done | LC_ALL=C sort -k1,1nr -k2,2nr -k3,3n |
+        tail -n "+$((xezim_cache_max_entries + 1))" |
+        while read -r stamp updated index; do
+            rm -rf -- "${entries[index]}" || exit 1
+        done
+)
+
+merge_xezim_cache() (
+    shopt -s nullglob dotglob
+    local data="$cache_shared/data" index entry
+    local changed=() current=("$tmp_dir/cache.current/"*)
+    for index in ${current[@]+"${current[@]}"}; do
+        [ -s "$index" ] || continue
+        entry=${index##*/}
+        if ! cmp -s "$index" "$tmp_dir/cache.seed/$entry"; then
+            changed+=("$entry")
+        fi
+    done
+    local shared=("$data/"*)
+    [ "${#changed[@]}" -gt 0 ] ||
+        [ "${#shared[@]}" -gt "$xezim_cache_max_entries" ] || exit 0
+    if [ -e "$cache_shared/.dirty" ] || [ -L "$cache_shared" ] || [ -L "$data" ]; then
+        rm -rf -- "$cache_shared" || exit 1
+        changed=()
+        for index in ${current[@]+"${current[@]}"}; do
+            if [ -s "$index" ]; then changed+=("${index##*/}"); fi
+        done
     fi
+    mkdir -p "$data" && touch "$cache_shared/.dirty" || exit 1
+    for entry in ${changed[@]+"${changed[@]}"}; do
+        rm -rf -- "$data/$entry" &&
+            cp -R "$cache_private/$entry" "$data/$entry" &&
+            touch "$data/$entry" &&
+            find "$data/$entry" -type f -exec chmod a-w {} + || exit 1
+    done
+    prune_xezim_cache "$data" &&
+        xezim_manifest "$data" > "$cache_shared/.ok.next" &&
+        chmod a-w "$cache_shared/.ok.next" &&
+        mv -f "$cache_shared/.ok.next" "$cache_shared/.ok" &&
+        rm "$cache_shared/.dirty"
+)
+
+publish_xezim_cache() {
+    mkdir "$tmp_dir/cache.current" &&
+        xezim_manifest "$cache_private" "$tmp_dir/cache.current" > /dev/null || return 1
+    xezim_cache_lock || return 1
+    merge_xezim_cache || return 1
     xezim_cache_unlock
 }
 """
@@ -497,6 +566,7 @@ child_pid=""
 timeout_wd_pid=""
 hang_wd_pid=""
 cache_heartbeat=""
+child_heartbeat=""
 facts_started=0
 interrupted=0
 start_epoch=0
@@ -578,8 +648,9 @@ cleanup_resources() {
         rm -rf "$tmp_dir" 2>/dev/null || true
     fi
     if [ "${lock_held:-0}" -eq 1 ]; then
+        if [ -n "$child_heartbeat" ]; then kill "$child_heartbeat" 2>/dev/null || true; fi
         rm -f "$child_lock_record"
-        release_build_lock "$lock_dir" "$lock_record" "$lock_heartbeat_pid"
+        release_build_lock "$lock_dir" "$lock_record" "$build_heartbeat"
         lock_held=0
     fi
 }
@@ -640,6 +711,7 @@ if [ "$lock" -eq 1 ]; then
         fi
         sleep 1
     done
+    build_heartbeat=$lock_heartbeat_pid
     lock_held=1
     if [ -n "$b_root" ]; then
         stamp="$abs_dir/.b-root"
@@ -790,7 +862,12 @@ else
         set +m
     fi
     if [ "$lock_held" -eq 1 ]; then
-        write_lock_owner "$child_lock_record" "$child_pid" || rm -f "$child_lock_record"
+        if write_lock_owner "$child_lock_record" "$child_pid"; then
+            start_lock_heartbeat "$child_lock_record"
+            child_heartbeat=$lock_heartbeat_pid
+        else
+            rm -f "$child_lock_record"
+        fi
     fi
 
     if [ "$timeout_active" -eq 1 ] && [ "$timeout_impl" = "builtin" ]; then
@@ -1016,6 +1093,7 @@ if [ "$mode" = native-tool ]; then
         questa:*) if [ "${SOLOUVM_LIBRARY_COLD:-0}" -eq 1 ]; then flags=(-noincr); fi ;;
         xezim:*) export XEZIM_NO_CACHE=1 ;;
         verilator:*)
+            if [ "${SOLOUVM_NATIVE_REBUILD:-0}" = 1 ]; then export CCACHE_RECACHE=1; fi
             if [ -z "${OBJCACHE+x}" ] && command -v ccache >/dev/null 2>&1; then
                 export OBJCACHE=ccache
             fi ;;
@@ -1190,10 +1268,6 @@ persist_reuse_warning() {
     else
         rm -f "$warning_file"
     fi
-}
-
-file_second() {
-    stat -c %Y -- "$1" 2>/dev/null || stat -f %m "$1"
 }
 
 snapshot_native() {
@@ -1995,13 +2069,13 @@ exit "$rc"
 """
 
 
-def render_run_job(version: str = "0.1.0") -> str:
+def render_run_job(version: str = __version__) -> str:
     """Render ``run_job.sh`` with ``version`` embedded in the header and ``generator=`` line."""
     check_no_newlines(version, field="version")
     return RUN_JOB_SH.replace("__SOLOUVM_VERSION__", version)
 
 
-def render_launch(version: str = "0.1.0", *, transport_host: str | None = None) -> str:
+def render_launch(version: str = __version__, *, transport_host: str | None = None) -> str:
     """Render ``launch.sh`` with ``version`` embedded in the header."""
     check_no_newlines(version, field="version")
     script = LAUNCH_SH.replace("__SOLOUVM_VERSION__", version)

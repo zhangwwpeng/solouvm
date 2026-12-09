@@ -248,9 +248,18 @@ def test_reuse_repairs_artifact_and_rebuild_replaces_stable_output(
     assert not (failed_dir / ".ok").exists()
 
 
-@pytest.mark.parametrize("builtin", ["vcs", "questa", "verilator"])
+@pytest.mark.parametrize(
+    ("builtin", "split_opts"),
+    [
+        ("vcs", []),
+        ("questa", []),
+        ("verilator", []),
+        ("verilator", ["--output-split=10000"]),
+        ("verilator", ["--output-split", "10000"]),
+    ],
+)
 def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
-    tmp_path: Path, builtin: str, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, builtin: str, split_opts: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _setup_project(tmp_path / "proj")
     source = _write(root / "rtl" / "observed.v", "module observed; endmodule\n")
@@ -278,11 +287,15 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
         ccache = _write(tmp_path / "bin" / "ccache", "#!/bin/sh\nexit 1\n")
         ccache.chmod(0o755)
         monkeypatch.delenv("OBJCACHE", raising=False)
+        monkeypatch.delenv("CCACHE_RECACHE", raising=False)
     compiler = _write(
         root / "compile.sh",
         f"""
         printf '%s\\n' "$*" >> argv
-        if [ "{builtin}" = verilator ]; then test "$OBJCACHE" = ccache || exit 1; fi
+        if [ "{builtin}" = verilator ]; then
+            test "$OBJCACHE" = ccache || exit 1
+            printf '%s\\n' "${{CCACHE_RECACHE:-0}}" > recache
+        fi
         if [ -f csrc/state ]; then echo warm >> argv; fi
         mkdir -p csrc "$(dirname {output})"
         touch csrc/state
@@ -294,7 +307,7 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
     build_command = f"bash {compiler}"
     if builtin == "verilator":
         build_command += " --Mdir {build_dir}"
-    compile_opts = ["--timescale", "1ns/1ps"] if builtin == "verilator" else []
+    compile_opts = ["--timescale", "1ns/1ps", *split_opts] if builtin == "verilator" else []
     _write(
         root / "solouvm.conf.py",
         f"""
@@ -313,6 +326,8 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
     directory = root / build_path("default", builtin, first.builds["default"])
     argv = directory / "argv"
     state = directory / ".native-state"
+    split_arg = " ".join(split_opts or ["--output-split", "20000"])
+    verilator_argv = f"--Mdir . --timescale 1ns/1ps {split_arg} --skip-identical"
 
     def facts(plan) -> str:
         return (
@@ -329,7 +344,8 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
     elif builtin == "questa":
         assert "-noincr" not in cold
     else:
-        assert cold == "--Mdir . --timescale 1ns/1ps --output-split 20000 --skip-identical\n"
+        assert cold == f"{verilator_argv}\n"
+        assert (directory / "recache").read_text().strip() == "0"
 
     _, _, hit, _ = _make_plan(root, "native-hit")
     build(config=cfg, plan=hit, provider=provider, files=files)
@@ -345,6 +361,8 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
     assert changed.builds == first.builds
     assert changed.build_contents != first.build_contents
     assert argv.read_text().endswith("warm\n")
+    if builtin == "verilator":
+        assert (directory / "recache").read_text().strip() == "0"
     assert "action=incremental\ntouched\trtl/observed.v\n" in facts(changed)
     assert source.stat().st_mtime_ns == (second + 1) * 1_000_000_000
     assert removed.stat().st_mtime_ns == original_time
@@ -380,12 +398,14 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
     expected = {
         "vcs": "-noIncrComp",
         "questa": "-noincr",
-        "verilator": "--Mdir . --timescale 1ns/1ps --output-split 20000 --skip-identical",
+        "verilator": verilator_argv,
     }
     assert argv.read_text().strip() == expected[builtin]
     assert "reason=forced rebuild" in facts(forced)
     assert "touched\t" not in facts(forced)
     assert source.stat().st_mtime == second + 2
+    if builtin == "verilator":
+        assert (directory / "recache").read_text().strip() == "1"
 
 
 @pytest.mark.parametrize("unverified", ["macro", "external", "hook"])

@@ -94,7 +94,7 @@ solouvm progress
   "schema": 1,
   "command": "version",
   "ok": true,
-  "data": { "version": "0.1.0" },
+  "data": { "version": "1.0.0" },
   "truncated": null,
   "next": []
 }
