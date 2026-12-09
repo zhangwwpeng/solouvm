@@ -2,7 +2,7 @@
 
 SystemVerilog / UVM 仿真回归的 Python Runner。
 
-> **状态：M1 ~ M4 核心与周边功能已实现。** 目前已通过内置 `fake` 仿真器端到端闭环及全套自动化测试；`requirements.md §25` 中的 `待定` 需求未实现，且 `requirements.md §26` 中的真实 EDA/集群工具细节尚待真实环境实测核验。需求见 [doc/requirements.md](doc/requirements.md)，使用手册见 [doc/guide/README.md](doc/guide/README.md)，进度见 [todo.md](todo.md)。
+> **版本与验证状态：`1.0.0` 核心架构、CLI 与 `schema=1` 契约已就绪。** 内置 `fake` 后端已通过端到端闭环与全套自动化测试；VCS、Questa（隔离副本）与 xezim/Verilator（UVM smoke）已完成阶段性实机验证；Xcelium、LSF、`slang`、多主机 NFS 等边界与已知限制见 [CHANGELOG.md](CHANGELOG.md) 与 [doc/requirements.md §26](doc/requirements.md#26-不确定事项)，使用手册见 [doc/guide/README.md](doc/guide/README.md)。
 
 你在控制机上用 Python 写三个文件：项目配置、编译文件清单、case 列表。solouvm 生成一套只依赖 `make` 和 `bash` 的编译与运行脚本，送到执行机上跑仿真，再把结果读回控制机判定、汇总，最后给出一份报告和一个确定的退出码。
 
@@ -250,7 +250,7 @@ solouvm judge
 | [doc/decisions.md](doc/decisions.md) | 设计决策记录：理由、代价、备选 |
 | [todo.md](todo.md) | 实现进度 |
 
-M1 ~ M4 代码、文档与自测已就绪，细节以 `doc/` 为准，待真实 EDA 环境验证项见 [doc/requirements.md §26](doc/requirements.md#26-不确定事项)。
+当前 `1.0.0` 代码、文档与自测已就绪，细节以 `doc/` 为准，实机验证边界与已知限制见 [CHANGELOG.md](CHANGELOG.md) 与 [doc/requirements.md §26](doc/requirements.md#26-不确定事项)。
 
 README 是总纲，只写结论与边界；细节以 `doc/` 为准，二者冲突时修正其一，不留两套说法。
 

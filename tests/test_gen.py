@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import shlex
 import stat
 import subprocess
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -41,7 +43,8 @@ from solouvm.gen import (
     write_filelists,
     write_generated_project_files,
 )
-from solouvm.gen.makefile import _expand_tokens
+from solouvm.gen.libraries import LIB_JOB
+from solouvm.gen.makefile import _expand_tokens, compile_probe_argv
 from solouvm.judge.facts import read_facts
 from solouvm.judge.scan import scan
 from solouvm.model import Case, Checks, Expect, Job, Plan, Suite
@@ -1070,3 +1073,73 @@ def test_verilator_recipe_runs_binary_from_build_output_directory(
     attempt = tmp_path / plan.jobs[0].dir / "try1"
     assert output.resolve() == (build_dir / name).resolve()
     assert (attempt / run[0]).resolve() == output.resolve()
+
+
+@pytest.mark.parametrize("incremental", [False, True])
+def test_verilator_output_split_equals_and_space_produce_identical_argv(
+    tmp_path: Path, incremental: bool
+) -> None:
+    def build_argv(compile_opts: list[str], overrides: dict[str, str] | None = None) -> list[str]:
+        plan = replace(_make_plan(), simulator="verilator")
+        if incremental:
+            plan = replace(plan, build_contents={"default": {"main": "rev1"}})
+        config = _make_config(
+            tmp_path,
+            simulator="verilator",
+            builds={"default": BuildConfig(compile_opts=compile_opts, incremental=incremental)},
+        )
+        run_mk = render_run_mk(
+            plan=plan,
+            config=config,
+            files=_make_files(),
+            build_keys=plan.builds,
+            backend=get_backend("verilator", overrides),
+            b_root=str(tmp_path) if incremental else None,
+        )
+        build_line = next(line for line in run_mk.splitlines() if line.startswith("\t    -- "))
+        tokens = shlex.split(build_line.removeprefix("\t    -- "))
+        if incremental:
+            assert tokens[:4] == [
+                "bash",
+                posixpath.join(str(tmp_path), LIB_JOB),
+                "native-tool",
+                "verilator",
+            ]
+            return tokens[4:]
+        return tokens
+
+    eq_argv = build_argv(["--output-split=10000"])
+    sp_argv = build_argv(["--output-split", "10000"])
+    assert eq_argv == sp_argv
+    split_idx = eq_argv.index("--output-split")
+    assert eq_argv[split_idx : split_idx + 2] == ["--output-split", "10000"]
+    assert "--output-split=10000" not in eq_argv
+    assert "20000" not in eq_argv
+
+    override_eq_cmd = (
+        "verilator --binary --sv --output-split=10000 -f {filelist} --Mdir {build_dir} -o {simv}"
+    )
+    override_sp_cmd = (
+        "verilator --binary --sv --output-split 10000 -f {filelist} --Mdir {build_dir} -o {simv}"
+    )
+    override_eq = build_argv([], overrides={"build": override_eq_cmd})
+    override_sp = build_argv([], overrides={"build": override_sp_cmd})
+    assert override_eq == override_sp
+    assert "--output-split=10000" not in override_eq
+    assert "20000" not in override_eq
+
+    cfuncs_argv = build_argv(["--output-split-cfuncs=500"])
+    assert "--output-split-cfuncs=500" in cfuncs_argv
+    if incremental:
+        idx = cfuncs_argv.index("--output-split")
+        assert cfuncs_argv[idx : idx + 2] == ["--output-split", "20000"]
+
+    probe_cfg = _make_config(tmp_path, simulator="verilator")
+    probe_eq = compile_probe_argv(
+        probe_cfg, get_backend("verilator", {"build": override_eq_cmd}), str(tmp_path)
+    )
+    probe_sp = compile_probe_argv(
+        probe_cfg, get_backend("verilator", {"build": override_sp_cmd}), str(tmp_path)
+    )
+    assert probe_eq == probe_sp
+    assert "--output-split=10000" not in probe_eq

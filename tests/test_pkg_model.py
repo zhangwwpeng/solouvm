@@ -25,7 +25,15 @@ from solouvm.gen.pkg import check_external_packages, package_files, package_opti
 from solouvm.gen.scripts import BUILD_LOCK_SH
 from solouvm.model import Plan
 from solouvm.paths import build_path, lib_build_path, root_build_key
-from solouvm.pipeline import _b_root, _build_ready, build, clean_project, gen, status_run
+from solouvm.pipeline import (
+    _BUILD_SESSION_LOCK_SH,
+    _b_root,
+    _build_ready,
+    build,
+    clean_project,
+    gen,
+    status_run,
+)
 from solouvm.plan import read_plan
 from solouvm.providers import get_provider
 from solouvm.providers.sync_git import GitSync
@@ -1399,11 +1407,40 @@ def test_rebuild_library_preserves_cache_until_active_consumer_releases_lease(
     assert lease.is_file()
     aged = time.time() - 61
     os.utime(lease, (aged, aged))
-    forced = _run(tmp_path, capsys, "build", "--rebuild")
+    _run(tmp_path, capsys, "build", "--rebuild", code=2)
+    assert (directory / ".ok").is_file()
+    assert (directory / "job.facts").read_text() == facts
+    assert lease.is_file()
+    cleaned = _run(tmp_path, capsys, "clean", "--locks")
+    assert lease.relative_to(tmp_path).as_posix() in cleaned["removed"]
     assert not lease.exists()
+    forced = _run(tmp_path, capsys, "build", "--rebuild")
     assert forced["lib_builds"] == initial["lib_builds"]
     assert f"run_id={forced['run_id']}" in (directory / "job.facts").read_text()
     assert _run(tmp_path, capsys, "build")["builds"] == forced["builds"]
+
+
+def test_session_lock_does_not_auto_reap_expired_cross_host_lock(tmp_path, capsys) -> None:
+    _project(tmp_path, "")
+    guard = tmp_path / ".solouvm/build/.pre-build-hook.guard.lock"
+    record = guard / "owner.remote"
+    _write(record, "v2 other-host boot 123 start\n")
+    aged = time.time() - 61
+    os.utime(record, (aged, aged))
+    result = subprocess.run(
+        ["bash", "-c", _BUILD_SESSION_LOCK_SH, "solouvm", str(guard)],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 3
+    assert result.stdout.strip() == "busy"
+    assert record.is_file()
+    cleaned = _run(tmp_path, capsys, "clean", "--locks")
+    assert ".solouvm/build/.pre-build-hook.guard.lock" in cleaned["removed"]
+    assert not guard.exists()
 
 
 def test_prune_remote_builtin_uvm_keeps_referenced_locked_and_leased_caches(

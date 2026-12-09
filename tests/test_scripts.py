@@ -567,7 +567,7 @@ def test_run_job_lock_concurrency_and_stale_cleanup(tmp_path: Path) -> None:
     assert not lock_dir.exists()
 
 
-def test_run_job_recovers_only_expired_cross_host_lock(tmp_path: Path) -> None:
+def test_run_job_does_not_auto_reap_cross_host_lock(tmp_path: Path) -> None:
     run_job, _ = _install_scripts(tmp_path)
     build_dir = tmp_path / "remote_build"
     lock_dir = tmp_path / "remote_build.lock"
@@ -575,17 +575,52 @@ def test_run_job_recovers_only_expired_cross_host_lock(tmp_path: Path) -> None:
     record = lock_dir / "owner.remote"
     record.write_text("v2 other-host boot 123 start\n", encoding="utf-8")
     cmd = [
-        "bash", str(run_job), "--kind", "build", "--dir", str(build_dir),
-        "--lock", "--timeout", "1", "--", "true",
+        "bash",
+        str(run_job),
+        "--kind",
+        "build",
+        "--dir",
+        str(build_dir),
+        "--lock",
+        "--timeout",
+        "1",
+        "--",
+        "true",
     ]
     fresh = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
     assert fresh.returncode == 2 and "lock timeout" in fresh.stderr
     assert record.is_file()
     aged = time.time() - 61
     os.utime(record, (aged, aged))
-    subprocess.run(cmd, timeout=10, check=True)
-    assert (build_dir / ".ok").is_file()
-    assert not lock_dir.exists()
+    stale = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+    assert stale.returncode == 2 and "lock timeout" in stale.stderr
+    assert record.is_file()
+    assert not (build_dir / ".ok").exists()
+
+    local_dir = tmp_path / "local_v2_build"
+    local_lock = tmp_path / "local_v2_build.lock"
+    local_lock.mkdir()
+    local_host = subprocess.check_output(["hostname"], text=True).strip()
+    (local_lock / "owner.local").write_text(
+        f"v2 {local_host} previous-boot 123 start\n", encoding="utf-8"
+    )
+    subprocess.run(
+        [
+            "bash",
+            str(run_job),
+            "--kind",
+            "build",
+            "--dir",
+            str(local_dir),
+            "--lock",
+            "--",
+            "true",
+        ],
+        timeout=10,
+        check=True,
+    )
+    assert (local_dir / ".ok").is_file()
+    assert not local_lock.exists()
 
 
 def test_run_job_renews_child_lock_heartbeat(tmp_path: Path) -> None:

@@ -281,9 +281,9 @@ find .solouvm \( -type d -name '*.lock' -prune -print0 \) -o \
     \( -type f -path '*/.users/*' -print0 \) |
     while IFS= read -r -d '' entry; do
         if [ -d "$entry" ]; then
-            reap_stale_lock "$entry" || continue
+            reap_stale_lock "$entry" 1 || continue
         else
-            lock_owner_dead "$entry" && rm "$entry" 2>/dev/null || continue
+            lock_owner_dead "$entry" 1 && rm "$entry" 2>/dev/null || continue
         fi
         printf '%s\n' "$entry"
     done

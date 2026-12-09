@@ -92,7 +92,8 @@ write_lock_owner() {
 }
 
 lock_owner_dead() {
-    local record=$1 version owner_host boot pid start expires current heartbeat now
+    local record=$1 allow_foreign=${2:-0}
+    local version owner_host boot pid start expires current heartbeat now
     if [ ! -f "$record" ]; then return 1; fi
     read -r version owner_host boot pid start 2>/dev/null < "$record" || return 1
     current=$(lock_host) && [ -n "$current" ] || return 1
@@ -100,6 +101,7 @@ lock_owner_dead() {
         [ -n "$owner_host" ] && [[ $pid =~ ^[1-9][0-9]*$ ]] &&
             [ -n "$boot" ] && [ -n "$start" ] || return 1
         if [ "$owner_host" != "$current" ]; then
+            [ "$allow_foreign" -eq 1 ] || return 1
             heartbeat=$(file_second "$record") && now=$(date +%s) || return 1
             [ "$((now - heartbeat))" -gt 60 ]
             return
@@ -119,7 +121,8 @@ lock_owner_dead() {
         pid=$owner_host
         if [ "${version%%.*}" = "${current%%.*}" ] && [[ $pid =~ ^[1-9][0-9]*$ ]]; then
             ! kill -0 "$pid" 2>/dev/null
-        elif [[ $record == */.users/* && $expires =~ ^[1-9][0-9]*$ ]]; then
+        elif [ "$allow_foreign" -eq 1 ] &&
+            [[ $record == */.users/* && $expires =~ ^[1-9][0-9]*$ ]]; then
             [ "$(date +%s)" -ge "$expires" ]
         else
             return 1
@@ -155,15 +158,15 @@ release_build_lock() {
 }
 
 reap_stale_lock() {
-    local directory=$1 record found=0
+    local directory=$1 allow_foreign=${2:-0} record found=0
     [ -d "$directory" ] && [ ! -L "$directory" ] || return 1
     for record in "$directory"/owner.* "$directory"/owner; do
         [ -f "$record" ] || continue
-        lock_owner_dead "$record" || return 1
+        lock_owner_dead "$record" "$allow_foreign" || return 1
     done
     for record in "$directory"/owner.* "$directory"/owner; do
         [ -f "$record" ] || continue
-        lock_owner_dead "$record" && rm "$record" 2>/dev/null || return 1
+        lock_owner_dead "$record" "$allow_foreign" && rm "$record" 2>/dev/null || return 1
         found=1
     done
     if [ "$found" -eq 1 ] ||

@@ -293,6 +293,7 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
         f"""
         printf '%s\\n' "$*" >> argv
         if [ "{builtin}" = verilator ]; then
+            printf '%s\\n' "$@" > argv.tokens
             test "$OBJCACHE" = ccache || exit 1
             printf '%s\\n' "${{CCACHE_RECACHE:-0}}" > recache
         fi
@@ -326,8 +327,8 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
     directory = root / build_path("default", builtin, first.builds["default"])
     argv = directory / "argv"
     state = directory / ".native-state"
-    split_arg = " ".join(split_opts or ["--output-split", "20000"])
-    verilator_argv = f"--Mdir . --timescale 1ns/1ps {split_arg} --skip-identical"
+    split_value = "10000" if split_opts else "20000"
+    verilator_argv = f"--Mdir . --timescale 1ns/1ps --output-split {split_value} --skip-identical"
 
     def facts(plan) -> str:
         return (
@@ -345,6 +346,15 @@ def test_incremental_preserves_native_state_and_clears_it_on_rebuild(
         assert "-noincr" not in cold
     else:
         assert cold == f"{verilator_argv}\n"
+        assert (directory / "argv.tokens").read_text().splitlines() == [
+            "--Mdir",
+            ".",
+            "--timescale",
+            "1ns/1ps",
+            "--output-split",
+            split_value,
+            "--skip-identical",
+        ]
         assert (directory / "recache").read_text().strip() == "0"
 
     _, _, hit, _ = _make_plan(root, "native-hit")

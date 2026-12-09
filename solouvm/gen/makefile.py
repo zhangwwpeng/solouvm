@@ -55,6 +55,7 @@ PLACEHOLDERS = with_absolute_fields(RUN_FIELDS)
 
 _BAD_TARGET_RE = re.compile(r"[\s:#=$]")
 _SHELL_OPS = frozenset({"&&", "||", ";", "|"})
+_VERILATOR_SPACE_ONLY_OPTS = frozenset({"--output-split", "-output-split"})
 _ATTEMPT_MARKER = "\0"
 _VERSION_TOKEN_RE = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\$)\{abs:root\}""")
 _ABS_ROOT_RE = re.compile(r"(?<!\$)\{abs:root\}")
@@ -62,6 +63,18 @@ _ABS_ROOT_RE = re.compile(r"(?<!\$)\{abs:root\}")
 
 class _ShellOperator(str):
     pass
+
+
+def _normalize_verilator_options(tokens: Sequence[str]) -> list[str]:
+    normalized: list[str] = []
+    for token in tokens:
+        if not isinstance(token, _ShellOperator):
+            option, sep, value = token.partition("=")
+            if sep and value and option in _VERILATOR_SPACE_ONLY_OPTS:
+                normalized.extend((option, value))
+                continue
+        normalized.append(token)
+    return normalized
 
 
 def _wrap_shell_tokens(
@@ -565,9 +578,13 @@ def _render_build_recipe(
             run_dir=rel_build_dir,
         )
     )
+    if backend.family == "verilator":
+        cmd_tokens = _normalize_verilator_options(cmd_tokens)
+        options = _normalize_verilator_options(options)
     if contents and backend.family == "verilator":
         if not any(
-            token.partition("=")[0] == "--output-split" for token in (*cmd_tokens, *options)
+            token.partition("=")[0] in _VERILATOR_SPACE_ONLY_OPTS
+            for token in (*cmd_tokens, *options)
         ):
             options.extend(("--output-split", "20000"))
         options.append("--skip-identical")
@@ -682,6 +699,8 @@ def compile_probe_argv(config: Config, backend: Backend, workdir: str) -> list[s
         b_root=workdir,
         run_dir=".",
     )
+    if backend.family == "verilator":
+        command = _normalize_verilator_options(command)
     if not command:
         raise ConfigError(f"build command for {backend.name!r} is empty")
     return _wrap_shell_tokens(command, field="doctor compile probe")

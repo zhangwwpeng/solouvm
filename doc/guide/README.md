@@ -2,9 +2,9 @@
 
 `solouvm` 是面向 SystemVerilog / UVM 仿真回归的 Python Runner 与脚手架工具：在控制机（A）用 Python 编写配置、文件清单与 case，生成仅依赖 `make` 与 `bash` 的构建/运行脚本推送到执行机（B）执行，再回收事实文件（`job.facts`）与日志在 A 上完成确定性判定、分诊与报告。
 
-> **实现状态说明**：里程碑 **M1 ~ M4** 的功能代码与自测已完整实现并主要通过内置 `fake` 仿真器与单元测试/端到端测试验证；以下两类边界需特别留意：
+> **版本与验证边界（1.0.0）**：核心架构、48 个子命令与 `schema=1` 契约已就绪，内置 `fake` 后端已通过全套单元与端到端测试；以下两类边界需特别留意：
 > - [需求与里程碑](../requirements.md#25-里程碑归属)列出已实现与待定项。`W-01` 至 `W-03` 对应已实现的 A 侧 hooks，包括 `--no-hooks`。
-> - **需真实 EDA 环境核验事项**（见 [requirements.md §26](../requirements.md#26-不确定事项)）：涉及 VCS / Xcelium / Questa / Xezim / Verilator / `slang` / Verdi / LSF / 大规模 `.f` 与 `${VAR}` 在实机上的具体参数、输出格式与性能特征，尚未在本仓库无许可证环境中实测。
+> - **实机验证边界与已知限制**（见 [CHANGELOG.md](../../CHANGELOG.md) 与 [requirements.md §26](../requirements.md#26-不确定事项)）：VCS、Questa（隔离副本）与 xezim/Verilator（UVM smoke）已完成阶段性实机验证；Xcelium、LSF、`slang`、Verdi、多主机 NFS 锁与部分覆盖率/波形导出工具尚待在目标站点实测。
 
 ## 核心架构（A / B 分离）
 

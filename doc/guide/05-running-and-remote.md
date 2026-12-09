@@ -47,7 +47,7 @@ solouvm rerun --note axi_scb#1         # 重跑指定 Bug/记录关联过的 job
 solouvm rerun --failed --wave          # 为失败用例开启波形重跑（写入最新轮新 try 目录）
 ```
 
-## 5. 跨机调度与同步（M2 Provider 插件）
+## 5. 跨机调度与同步（Provider 插件）
 
 在 `solouvm.conf.py` 定义团队 `providers` 并在个人 `solouvm.local.py` 选用或补充 `ssh.workdir`：
 
