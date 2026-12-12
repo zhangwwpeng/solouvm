@@ -84,7 +84,7 @@ def _sample_spec() -> Tbspec:
 
 
 def _render_conf(*, simulator: str, bare: bool) -> str:
-    sys_doc = "[]" if bare else '["doc/verif/system.md"]'
+    sys_doc = "[]" if bare else '["docs/verif/system.md"]'
     return textwrap.dedent(
         f"""\
         CFG = {{
@@ -106,6 +106,8 @@ def _render_conf(*, simulator: str, bare: bool) -> str:
                 "slang_args": ["--timescale", "1ns/1ps"],
             }},
             "case_dirs": [],
+            "doc": {{"out": "docs/cases"}},
+            "triage": {{"debug_dir": "docs/debug"}},
             "pkgs": {{"project": {{"path": "."}}}},
             "use": [use("project")],
             "system_doc": {sys_doc},
@@ -446,7 +448,7 @@ def init_dvlib_project(
                 _render_claude_triage_agent()
             )
         else:
-            targets[Path("doc") / "ai" / framework / "solouvm-triage.md"] = (
+            targets[Path("docs") / "ai" / framework / "solouvm-triage.md"] = (
                 _render_generic_triage_agent(framework)
             )
 
@@ -633,13 +635,13 @@ def init_project(
                 _render_claude_triage_agent()
             )
         else:
-            targets[Path("doc") / "ai" / framework / "solouvm-triage.md"] = (
+            targets[Path("docs") / "ai" / framework / "solouvm-triage.md"] = (
                 _render_generic_triage_agent(framework)
             )
 
     if not bare:
         spec = _sample_spec()
-        targets[Path("doc") / "verif" / "system.md"] = _render_system_doc()
+        targets[Path("docs") / "verif" / "system.md"] = _render_system_doc()
         targets[Path("rtl") / "axi_slv_dummy.sv"] = _render_dummy_rtl()
         for ag in spec.agents:
             targets.update(render_component("agent", ag.name, spec))

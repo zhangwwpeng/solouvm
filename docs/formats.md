@@ -24,7 +24,7 @@
 | `triage/tasks.json` | A | A | `runs/<run_id>/` |
 | `run_stats.json` | A | A | `cache/`，schema 2，按实例名分桶 |
 | `cache/hash.json` | A | A | `.solouvm/cache/`：编译键用的哈希缓存，内部格式，不对外承诺 |
-| 调试文档 | 子 agent（经 `triage write`） | 人、AI | `docs/debug/<run_id>/<序号>.md`（入库） |
+| 调试文档 | 子 agent（经 `triage write`） | 人、AI | 默认 `docs/debug/<run_id>/<序号>.md`（入库） |
 | `--json` 输出 | A | 程序、AI | 标准输出 |
 
 上表中 `runs/`、`build/`、`check/`、`cache/` 都在 `.solouvm/` 下。
@@ -362,7 +362,7 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 
 ## 10. 调试文档
 
-路径 `docs/debug/<run_id>/<任务序号>.md`，入库。按轮次存放，是因为一个分诊任务可能涉及多个 case；各 case 的 Triage 记录与 `doc` 导出都会链接到它。
+默认路径为 `docs/debug/<run_id>/<任务序号>.md`，可通过 `triage.debug_dir` 设置根目录。文档入库并按轮次存放，同一分诊任务涉及的各 case 的 Triage 记录与 `doc` 导出都会链接到它。
 
 `triage write --doc FILE`（或 `--doc -` 从标准输入读）校验以下章节存在且非空：
 

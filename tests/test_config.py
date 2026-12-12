@@ -311,7 +311,7 @@ def test_full_example_loads(project: Path, monkeypatch: pytest.MonkeyPatch) -> N
             "check": {"slang": "slang", "uvm_src": "${UVM_HOME}/src", "exclude": ["ip/enc/**"],
                       "where": "local"},
             "case_dirs": ["cases"],
-            "system_doc": ["doc/verif/system.md"],
+            "system_doc": ["docs/verif/system.md"],
             "triage": {"pass_policy": "changed", "packet_limit": 20000, "debug_dir": "docs/debug"},
             "doc": {"lang": "zh", "out": "docs/cases"},
             "history": {"keep": 50},
@@ -1076,8 +1076,8 @@ def test_a_side_fields_expanded(project: Path, monkeypatch: pytest.MonkeyPatch) 
                "providers": {"farm": {"transport": {"kind": "ssh", "host": "${SIMHOST}",
                                                     "workdir": "${NOPE:-/work}",
                                                     "ssh_opts": ["-p", "${SIMPORT:-22}"]}}},
-               "system_doc": ["${NOPE:-doc}/system.md"],
-               "triage": {"debug_dir": "${NOPE:-docs}/debug"},
+               "system_doc": ["${NOPE:-docs}/system.md"],
+               "triage": {"debug_dir": "${NOPE:-exports}/debug"},
                "doc": {"out": "${SIMHOST}/cases"}}
         """,
     )
@@ -1086,8 +1086,8 @@ def test_a_side_fields_expanded(project: Path, monkeypatch: pytest.MonkeyPatch) 
     assert transport.host == "box1"
     assert transport.workdir == "/work"
     assert transport.ssh_opts == ["-p", "22"]
-    assert cfg.system_doc == ["doc/system.md"]
-    assert cfg.triage.debug_dir == "docs/debug"
+    assert cfg.system_doc == ["docs/system.md"]
+    assert cfg.triage.debug_dir == "exports/debug"
     assert cfg.doc.out == "box1/cases"
 
 
@@ -1101,3 +1101,35 @@ def test_a_side_unset_var_errors(project: Path, monkeypatch: pytest.MonkeyPatch)
     err = raises("CFG_INVALID", load_config, project)
     assert "NOPE" in err.message
     assert "providers.farm.transport.host" in err.message
+
+
+def test_hooks_pre_build_trust_no_output_defaults_and_validation(project: Path) -> None:
+    assert DEFAULTS["hooks"] == {"pre_build": {"trust_no_output": False}}
+    cfg = load_config(project)
+    assert cfg.hooks.pre_build.trust_no_output is False
+    assert cfg.sources["hooks.pre_build.trust_no_output"] == "default"
+
+    conf(project, MINIMAL + 'CFG["hooks"] = {"pre_build": {"trust_no_output": True}}\n')
+    cfg = load_config(project)
+    assert cfg.hooks.pre_build.trust_no_output is True
+    assert cfg.sources["hooks.pre_build.trust_no_output"] == "conf"
+
+    write(
+        project / "solouvm.local.py",
+        'LOCAL = {"hooks": {"pre_build": {"trust_no_output": False}}}\n',
+    )
+    cfg = load_config(project)
+    assert cfg.hooks.pre_build.trust_no_output is False
+    assert cfg.sources["hooks.pre_build.trust_no_output"] == "local"
+    (project / "solouvm.local.py").unlink()
+
+    for bad in (0, 1, "true", None):
+        conf(project, MINIMAL + f'CFG["hooks"] = {{"pre_build": {{"trust_no_output": {bad!r}}}}}\n')
+        err = raises("CFG_INVALID", load_config, project)
+        assert "hooks.pre_build.trust_no_output" in err.message
+
+    conf(project, MINIMAL + 'CFG["hooks"] = {"post_build": {}}\n')
+    raises("CFG_UNKNOWN_KEY", load_config, project)
+
+    conf(project, MINIMAL + 'CFG["hooks"] = {"pre_build": {"extra": True}}\n')
+    raises("CFG_UNKNOWN_KEY", load_config, project)

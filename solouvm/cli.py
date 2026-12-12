@@ -20,12 +20,17 @@ from solouvm.check import CheckResult, format_check_result, run_check
 from solouvm.check.slang import REMOTE_FALLBACK_WARNING
 from solouvm.cli_parser import Handler, build_parser
 from solouvm.collect import collect_cases, collect_cases_with_sources
-from solouvm.collect.cases import other_simulator_case_names, resolve_case_name
+from solouvm.collect.cases import (
+    other_simulator_case_names,
+    other_simulator_selection_hint,
+    resolve_case_name,
+)
 from solouvm.completion import generate_completion
 from solouvm.config import Config, find_config, load_config
 from solouvm.cov import cov_merge, cov_report
 from solouvm.errors import ConfigError, RecordError, RunActiveError, SolouvmError
 from solouvm.explain import explain, explain_data
+from solouvm.fmt import format_project
 from solouvm.gen.pkg import package_files
 from solouvm.history import (
     case_durations,
@@ -44,7 +49,7 @@ from solouvm.init import (
     validate_dvlib_name,
 )
 from solouvm.judge import judge_exit_code, judge_run, write_results
-from solouvm.model import Bug, Stage
+from solouvm.model import Bug, Case, Stage
 from solouvm.notes import (
     bug_add,
     bug_update,
@@ -142,7 +147,7 @@ def _load_project(args: argparse.Namespace) -> Config:
     if getattr(args, "provider", None):
         cli_overrides["provider"] = args.provider
     config = load_config(conf_path, cli=cli_overrides or None, materialize=False)
-    if args.verbose >= 2:
+    if args.verbose >= 2 and args.canon_cmd != "fmt":
         ui.set_log_file(Path(config.root) / ".solouvm" / "solouvm.log")
     return config
 
@@ -231,6 +236,8 @@ def _selection(args: argparse.Namespace) -> dict[str, object]:
         "case": list(args.case),
         "tag": list(args.tag),
         "exclude_tag": list(args.exclude_tag),
+        "group": getattr(args, "group", []),
+        "exclude_group": getattr(args, "exclude_group", []),
         "stage": stage,
         "build": getattr(args, "build", None),
         "seeds": seeds,
@@ -540,24 +547,28 @@ def _cmd_list(args: argparse.Namespace) -> int:
                 code="CFG_INVALID",
             )
     tags, excluded_tags = set(args.tag), set(args.exclude_tag)
-    sources = []
-    for source in collect_cases_with_sources(config):
-        case = source.case
-        if (
+    groups, excluded_groups = set(args.group), set(args.exclude_group)
+
+    def matches(case: Case) -> bool:
+        return bool(
             (not stages or case.stage in stages)
             and (not args.case or any(case.matches(pattern) for pattern in args.case))
             and (not tags or tags.intersection(case.tags))
             and not excluded_tags.intersection(case.tags)
+            and (not groups or groups.intersection(case.groups))
+            and not excluded_groups.intersection(case.groups)
             and (args.build is None or case.build == args.build)
             and (args.owner is None or case.owner == args.owner)
-        ):
-            sources.append(source)
+        )
+
+    sources = [source for source in collect_cases_with_sources(config) if matches(source.case)]
     sources.sort(key=lambda source: source.case.name)
     if not sources and not args.allow_empty:
+        hint = other_simulator_selection_hint(config, lambda cases: any(map(matches, cases)))
         raise ConfigError(
             "no cases matched selection",
             code="SELECT_EMPTY",
-            hint="use --allow-empty if intentional",
+            hint=hint or "use --allow-empty if intentional",
         )
 
     shown, trunc = output.truncate_items(sources, _limit(args), more="solouvm list --limit 0")
@@ -707,6 +718,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         }
         if testplan_data is not None:
             data["testplan"] = testplan_data
+        if "group" in plan.selection:
+            data["selection"] = plan.selection
         output.emit_json("plan", data, truncated=trunc, next_=["solouvm gen", "solouvm regress"])
         return 0
     rows = [
@@ -901,6 +914,10 @@ def _cmd_lint_style(args: argparse.Namespace) -> int:
     return code
 
 
+def _cmd_fmt(args: argparse.Namespace) -> int:
+    return format_project(args.project_config, args.paths, check=args.check, show_diff=args.diff)
+
+
 def _plan_for_exec(config: Config, provider: Provider, args: argparse.Namespace) -> Plan:
     cases = collect_cases(config)
     warns: list[str] = []
@@ -987,15 +1004,17 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
 
 def _run_or_regress(args: argparse.Namespace, *, require_selector: bool) -> int:
-    if require_selector and not (args.case or args.tag or args.stage):
+    if require_selector and not (args.case or args.tag or args.group or args.stage):
         raise ConfigError(
-            "solouvm run requires --case, --tag, or --stage (use 'solouvm regress' for all)",
+            "solouvm run requires --case, --tag, --group, or --stage "
+            "(use 'solouvm regress' for all)",
             code="CFG_INVALID",
-            hint="pass --case NAME or use 'solouvm regress'",
+            hint="pass --case NAME or --group GROUP, or use 'solouvm regress'",
         )
     budget_s = _parse_budget_arg(getattr(args, "budget", None))
     max_fail = _validate_max_fail(getattr(args, "max_fail", None))
     config, provider, flist = _collect_execution_files(args, auto_fetch=not args.dry_run)
+    source = pipeline.resolve_build_source(config, args.use_build_from)
     plan = _plan_for_exec(config, provider, args)
     _results, payload, code = pipeline.run_regression(
         config=config,
@@ -1010,10 +1029,13 @@ def _run_or_regress(args: argparse.Namespace, *, require_selector: bool) -> int:
         budget_s=budget_s,
         dry_run=args.dry_run,
         rebuild=args.rebuild,
+        build_source=source,
         verbose=args.verbose,
     )
     cmd_label = "run" if require_selector else "regress"
     if ui.is_json_mode():
+        if payload is not None and "group" in plan.selection:
+            payload = {**payload, "selection": plan.selection}
         if args.dry_run or args.detach:
             output.emit_json(cmd_label, payload)
         else:
@@ -1050,6 +1072,7 @@ def _cmd_rerun(args: argparse.Namespace) -> int:
         detach=args.detach,
         dry_run=args.dry_run,
         rebuild=args.rebuild,
+        use_build_from=args.use_build_from,
         verbose=args.verbose,
         force=args.force,
     )
@@ -2110,6 +2133,7 @@ def _handlers() -> dict[str, Handler]:
         "uvm sync": _cmd_uvm_sync,
         "uvm diff": _cmd_uvm_diff,
         "lint-style": _cmd_lint_style,
+        "fmt": _cmd_fmt,
         "gen": _cmd_gen,
         "build": _cmd_build,
         "run": lambda a: _run_or_regress(a, require_selector=True),
@@ -2220,6 +2244,8 @@ def _main(argv: list[str] | None = None) -> int:
             parser.print_usage(sys.stderr)
             return 2
         check_role(args.role, "list" if canon == "plan" else canon)
+        if getattr(args, "use_build_from", None) is not None and args.rebuild:
+            raise ConfigError("--use-build-from and --rebuild cannot be used together")
         if canon == "report":
             if args.baseline is not None and not args.gate:
                 raise ConfigError("--baseline requires --gate")
@@ -2261,7 +2287,8 @@ def _main(argv: list[str] | None = None) -> int:
                 else:
                     raise
             else:
-                hook_root = args.project_config.root
+                if canon != "fmt":
+                    hook_root = args.project_config.root
         emit_main_pre_json = (canon in {"build", "run", "regress", "rerun"}) and not bool(
             getattr(args, "dry_run", False)
         )

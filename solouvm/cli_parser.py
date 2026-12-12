@@ -101,8 +101,16 @@ def add_global_flags(parser: argparse.ArgumentParser, *, suppress: bool) -> None
     )
 
 
+def _split_group_names(value: str) -> list[str]:
+    return [name for part in value.split(",") if (name := part.strip())]
+
+
 def add_selection_flags(
-    parser: argparse.ArgumentParser, *, include_full: bool = True, catalog: bool = False
+    parser: argparse.ArgumentParser,
+    *,
+    include_full: bool = True,
+    catalog: bool = False,
+    include_groups: bool = False,
 ) -> None:
     """Register shared case/job selection options (cli.md §1.3)."""
     parser.add_argument(
@@ -114,6 +122,23 @@ def add_selection_flags(
     )
     parser.add_argument("--tag", action="append", default=[], help="Select cases with tag")
     parser.add_argument("--exclude-tag", action="append", default=[], help="Exclude cases with tag")
+    if include_groups:
+        parser.add_argument(
+            "--group",
+            action="extend",
+            type=_split_group_names,
+            default=[],
+            metavar="GROUPS",
+            help="Select cases in comma-separated groups (repeatable)",
+        )
+        parser.add_argument(
+            "--exclude-group",
+            action="extend",
+            type=_split_group_names,
+            default=[],
+            metavar="GROUPS",
+            help="Exclude cases in comma-separated groups (repeatable)",
+        )
     if include_full:
         parser.add_argument("--stage", default=None, help="Comma-separated stages")
         parser.add_argument("--build", default=None, help="Select cases using build mode")
@@ -150,6 +175,14 @@ def add_exec_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--budget", default=None, help="Total regression time budget")
     parser.add_argument("--dry-run", action="store_true", help="Print actions without running")
     parser.add_argument("--rebuild", action="store_true", help="Force clean rebuild")
+    parser.add_argument(
+        "-ru",
+        "--use-build-from",
+        nargs="?",
+        const="latest",
+        metavar="RUN_ID",
+        help="Reuse a historical build (default source: latest)",
+    )
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -247,12 +280,12 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p.add_argument("name", nargs="?", default=None, help="Schema name")
 
     p = _add_sub(sub, "list", "list", handlers, common, "List cases and their source metadata")
-    add_selection_flags(p, catalog=True)
+    add_selection_flags(p, catalog=True, include_groups=True)
 
     p = _add_sub(
         sub, "plan", "plan", handlers, common, "Preview jobs (case × seed) without running"
     )
-    add_selection_flags(p)
+    add_selection_flags(p, include_groups=True)
 
     p = _add_sub(sub, "doctor", "doctor", handlers, common, "Check A and B environment readiness")
     p.add_argument("--probe-compile", action="store_true", help="Compile a minimal SV module")
@@ -279,6 +312,11 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p.add_argument("--agent", dest="agent_name", default=None)
 
     _add_sub(sub, "lint-style", "lint-style", handlers, common, "Lint UVM style rules")
+
+    p = _add_sub(sub, "fmt", "fmt", handlers, common, "Format project Python and SystemVerilog")
+    p.add_argument("--check", action="store_true", help="Check formatting without writing files")
+    p.add_argument("--diff", action="store_true", help="Show a unified diff without writing files")
+    p.add_argument("paths", nargs="*", metavar="PATH", help="Project-relative files or directories")
 
     # Generation, build, execution
     p = _add_sub(sub, "gen", "gen", handlers, common, "Generate build keys, filelists, run.mk")
@@ -310,7 +348,7 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     for cmd_name in ("run", "regress"):
         msg = "Run selected cases" if cmd_name == "run" else "Run full regression"
         p = _add_sub(sub, cmd_name, cmd_name, handlers, common, msg)
-        add_selection_flags(p)
+        add_selection_flags(p, include_groups=True)
         add_exec_flags(p)
 
     p = _add_sub(sub, "rerun", "rerun", handlers, common, "Rerun jobs preserving seeds")

@@ -1,7 +1,7 @@
 # solouvm 代码审查报告
 
 审查对象：`/Users/wpzhang/workspace/solouvm`（0.1.0，约 29k 行 Python，venv 内 802 个测试通过）。
-审查方式：通读 `solouvm/` 全部非 vendor 模块与关键文档（`doc/verdict.md`、`doc/formats.md`、`doc/requirements.md`、`doc/cli.md`），
+审查方式：通读 `solouvm/` 全部非 vendor 模块与关键文档（`docs/verdict.md`、`docs/formats.md`、`docs/requirements.md`、`docs/cli.md`），
 对每个可疑点做最小复现脚本验证；标注 **已验证** 的条目均有可重复的实测输出，标注 **代码事实** 的条目为静态确认但未跑端到端复现。
 
 严重级：P0 = 会把失败判成通过，或静默破坏已有数据；P1 = 常见配置下功能错误；P2 = 特定输入/环境下出错或缺少防护；P3 = 边缘缺陷。
@@ -86,7 +86,7 @@ retained results ['smoke__2099073578']
 
 影响：`judge`/`report`/`status`/`rerun` 读到不匹配的 plan/results；CI 里把 `SOLOUVM_RUN_ID`
 固定成构建号重跑时，旧结论会被当作本轮结果读取（可能保留一个虚假的 pass）。
-`doc/guide/05-running-and-remote.md:38` 明确承诺“各轮产物互不覆盖”，实现与文档相反。
+`docs/guide/05-running-and-remote.md:38` 明确承诺“各轮产物互不覆盖”，实现与文档相反。
 
 建议：当目标目录已存在且含 `plan.json`/`results.json` 时拒绝启动（除非新增
 `--reuse-run` 显式声明覆盖），或在覆盖前把旧目录改名归档。
@@ -136,7 +136,7 @@ shard 1/2 -> [76354963, 1514360304]    shard 2/2 -> [1297587658, 1931561869]
 unsharded -> [706821935, 955539927, 1576348300, 1805264948]
 ```
 
-影响：`doc/requirements.md:119` 的 T-16 要求“稳定地分成 n 份，只生成第 i 份”，
+影响：`docs/requirements.md:119` 的 T-16 要求“稳定地分成 n 份，只生成第 i 份”，
 用随机种子分发到多台执行机时，每个分片跑的是互不相同的种子集合，整体覆盖与单机一轮不一致，
 也违反 G-06 的“只生成指定子集”可复现要求。
 
@@ -290,11 +290,11 @@ if [ -n "$owner_host" ] && [ "$owner_host" = "$host" ] \
 位置：`solouvm/report/json.py:251-295`
 
 `result_to_dict()` 同时序列化 `status`（含分诊后的最终状态）与 `judged_status`（机械判定），
-比较逻辑只看 `status`。`doc/formats.md:226` 说明两者语义不同。
+比较逻辑只看 `status`。`docs/formats.md:226` 说明两者语义不同。
 按最终状态比较“新失败/新修复”本身说得通，但 `triage` 接受 `false_pass` 后，
 同一份日志在两次比较里会呈现为“已修复”，与分诊语义混淆。
 
-建议：在 `doc/cli.md` 的 `report --compare` 一节写明比较的是最终状态；
+建议：在 `docs/cli.md` 的 `report --compare` 一节写明比较的是最终状态；
 或增加 `--compare-mode status|judged`。
 
 ## 3. 已核查、未发现缺陷的部分

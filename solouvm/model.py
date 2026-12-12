@@ -9,6 +9,7 @@ from datetime import date, datetime
 from enum import Enum
 from fnmatch import fnmatch
 
+from solouvm.backends import SIMULATOR_NAME
 from solouvm.errors import ConfigError
 from solouvm.units import parse_duration, parse_sim_time_ns
 
@@ -603,6 +604,7 @@ class Case:
     groups: tuple[str, ...] = field(default=(), compare=False)
     alias: str | None = None
     features: list[str] | tuple[str, ...] = ()
+    sims: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         self._check_name()
@@ -610,6 +612,11 @@ class Case:
             _validate_case_name(f"case {self.name!r}", self.alias, field_name="alias")
         self.groups = tuple(_validate_str_seq(f"case {self.name!r}", "groups", self.groups))
         self.features = _validate_features(f"case {self.name!r}", self.features)
+        sims = _validate_str_seq(f"case {self.name!r}", "sims", self.sims)
+        for simulator in sims:
+            if not SIMULATOR_NAME.fullmatch(simulator):
+                raise self._error(f"field 'sims' has invalid simulator name {simulator!r}")
+        self.sims = tuple(dict.fromkeys(sims))
         self._check_stage()
         self._check_expect_fail()
         self._check_durations()
@@ -815,6 +822,7 @@ class Plan:
     lib_builds: dict[str, dict[str, str]] = field(default_factory=dict)
     build_reuse: dict[str, str] = field(default_factory=dict)
     build_contents: dict[str, dict[str, str]] = field(default_factory=dict)
+    build_source: Plan | None = field(default=None, repr=False, compare=False)
 
     @property
     def legacy(self) -> bool:

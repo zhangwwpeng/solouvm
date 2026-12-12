@@ -92,7 +92,7 @@ CFG = {
     "case_dirs": ["cases"],
     "pkgs": {"project": {"path": "."}},
     "use": [use("project")],
-    "system_doc": ["doc/verif/system.md"],
+    "system_doc": ["docs/verif/system.md"],
     "triage": {"pass_policy": "changed", "packet_limit": 20000, "debug_dir": "docs/debug"},
     "doc": {"lang": "zh", "out": "docs/cases"},
     "history": {"keep": 50},
@@ -118,6 +118,7 @@ CFG = {
 | `run` | dict | 见 2.5 | 单个 job 的运行参数 | X |
 | `checks` | dict | 见 2.6 | 判定参数 | J |
 | `job` | dict | `{}` | B 端 hook：`pre` / `post` shell 片段 | W-04 |
+| `hooks` | dict | `{"pre_build": {"trust_no_output": False}}` | A 端 hook 行为配置，见 2.13 | |
 | `providers` | dict | `{}` | 命名 provider，见 2.8 | H-01a |
 | `provider` | str | `"local"` | 默认使用哪个 provider；通常留给 `solouvm.local.py` 设置 | |
 | `check` | dict | 见 2.9 | fast compile 参数 | E |
@@ -470,6 +471,31 @@ push 按显式清单进行（H-08、H-09）：
 | `max_xfail` | `None` | 允许的 `xfail` 数量上限，`None` 不限 |
 | `max_unverified_build_reuse` | `None` | 当前轮发生未验证的构建复用时计为 `1` 并发出 `BUILD_REUSED_UNVERIFIED` 警告。设为 `0` 可让门禁失败 |
 
+### 2.13 `hooks`
+
+配置 A 端生命周期 hook 的行为，目前支持 `hooks.pre_build`：
+
+```python
+CFG = {
+    # ...
+    "hooks": {
+        "pre_build": {
+            "trust_no_output": True,
+        },
+    },
+}
+```
+
+| 键 | 类型 | 默认值 | 说明 |
+|----|------|--------|------|
+| `pre_build.trust_no_output` | bool | `False` | `pre:build` hook 运行完成后若 B 端不存在可校验的 `build/dw` 输出树，默认传 `--rebuild-now` 强制重编；显式设为 `True` 时信任 hook 未改变外部输入，改用绑定 hook 脚本内容摘要的稳定 `.build-hook-key`（`<sha256>:trust-no-output`），允许开启 `reuse` 的构建与共享库命中缓存 |
+
+开启 `hooks.pre_build.trust_no_output = True` 后的注意事项：
+
+- 每次运行若未探测到 `build/dw` 输出树，人类输出会打印一条带开关名与原因的警告，`--json` 模式输出结构化 `hook_trust_no_output` 事件。
+- hook 脚本本身内容修改时，`.build-hook-key` 会随之变化并触发重编；但若 hook 外部生成的文件发生变化且未被文件清单追踪，构建缓存不会自动感知，需要时请显式传 `--rebuild`。
+- `--rebuild` 仍强制重编；`--no-hooks` 行为不变。
+
 ## 3. 本地配置覆盖
 
 配置按优先级从低到高加载（H-01a）。
@@ -707,9 +733,13 @@ CASES = [
 | `doc` | str | `""` | 说明文档，markdown；首尾空白与公共缩进会被去掉 | M-01 |
 | `notes` | list | `[]` | 记录；约定写在最后一个参数 | M-02 |
 | `alias` | str \| None | `None` | 用于显示和 `--case` 选择的短别名，例如 `tb_000`。字符规则与 `name` 相同，且不得与任何 case 名或其它别名重复 | |
+| `groups` | tuple[str, ...] | `()` | 用例所属的组。Suite 展开时加入套件名。`--group` 和 `--exclude-group` 精确匹配组名 | |
 | `features` | list[str] \| tuple[str, ...] | `()` | 该 case 覆盖的功能点，名字须在 `testplan.py` 中声明；重复项去重。与 `Testpoint.tests` 一起决定覆盖，见 §5.6 | K-10 |
+| `sims` | tuple[str, ...] | `()` | 适用的仿真器实例名，如 `("questa", "questa_debug")`。空元组表示适用所有实例。也接受列表，按首次出现顺序去重并转为元组 | |
 
 job ID、产物目录和历史记录使用 `name`。Suite 展开时保留 case 的别名。
+
+启用 `sims` 时，`list`、`plan`、`run` 和 `regress` 只选择当前实例适用的用例。`sims` 匹配 `simulators` 条目的 `name`，例如 `Case(name="debug_smoke", sims=("questa_debug",))` 只在 `--sim questa_debug` 下可见。`validate` 逐实例检查适用于该实例的用例及其构建模式。`cases()` 仍可按 `current_simulator()` 分支导出。
 
 `stage` 与选择的关系（M-18、T-19）：
 
@@ -722,7 +752,7 @@ job ID、产物目录和历史记录使用 `name`。Suite 展开时保留 case �
 
 CI 或夜间回归只想跑已就绪的 case 时，用 `regress --stage ready,signoff`。
 
-`solouvm list` 的目录默认包含所有阶段，并显示 Suite 分组及 `open`、`fixed` Bug 总数。`solouvm plan` 使用执行选择规则展开种子。
+`solouvm list` 的目录默认包含所有阶段，并显示用例分组及 `open`、`fixed` Bug 总数。`solouvm plan` 使用执行选择规则展开种子。
 
 ### 5.2 记录类型
 
@@ -838,7 +868,7 @@ TESTPLAN = [
 - `gap` 只在两侧都没有映射时成立：`tests=[]` 且没有任何 case 的 `features` 引用该功能点。`tests=[]` 本身是合法写法。
 - 同一个 case 可以出现在多个 testpoint 中；同一个 case 的 `features` 只是声明，不参与 case 选择。
 - 同名 testpoint、case 声明了未在 `testplan.py` 出现的 feature，由 `solouvm validate` 报 `CFG_INVALID`；`plan` 遇到同样的悬空引用直接报错，`report` 按下面的快照/回退规则处理。
-- `tests` 引用不存在的 case 时，校验使用配置中各模拟器实例的 case 名并集：项目级 `testplan.py` 可以引用只在某个实例（`case.py` 里按 `current_simulator()` 分支导出）存在的 case。每个实例的 `plan` / `report` 统计仍只算本实例的 job。
+- `tests` 引用不存在的 case 时，校验使用配置中各仿真器实例的 case 名并集。项目级 `testplan.py` 可以引用由 `Case.sims` 限定或按 `current_simulator()` 分支导出的 case。每个实例的 `plan` / `report` 统计只算本实例的 job。
 - 跨实例覆盖以 `Testpoint.tests` 为准：若某功能点只由另一实例专用 case 的 `Case(features=...)` 覆盖，当前实例的 `plan` / `report` 看不到那个 case，会显示 `CASES=-`、`gap`。需要每个实例都显示 `covered` 时，把这些 case 名写进 `Testpoint.tests`（`JOBS` 仍只计本实例）。
 - case 目录完整（包括合法的 `CASES=[]`）时悬空引用照常报告；某个 case 文件加载失败时，`validate` 保留原始加载错误，并暂缓悬空引用判断，不产生"unknown case"噪声。
 - 每次 `gen` 把当时解析出的功能点 → case 映射快照写入 run 目录的 `testplan.json`。`report` 优先读该快照，因此历史 run 的功能统计不受之后改名、删除用例或 case 文件暂时无法加载的影响；没有快照（旧 run）时回退到当前项目映射，映射不可用则省略功能统计并给出诊断，基础报告照常输出。JUnit 与 HTML 报告不带功能统计。

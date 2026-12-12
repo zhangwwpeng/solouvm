@@ -180,7 +180,8 @@ A 和 B 上的目录树形状相同，路径都相对项目根（N-05）。差�
 <项目根>/
   solouvm.conf.py  solouvm.local.py  filelist.py  case.py  cases/  tbspec.py
   verif/                                    UVM 环境（uvm-style.md §2）
-  docs/debug/<run_id>/<序号>.md             调试文档，入库                          [A 写，经 triage write]
+  docs/cases/                               用例页面与总索引，默认目录              [A 写，经 doc]
+  docs/debug/<run_id>/<序号>.md             调试文档，默认路径，入库                [A 写，经 triage write]
   Makefile                                  仅当原本不存在时生成：include .solouvm/Makefile
   .solouvm/                                 整体 gitignore
     Makefile                                手动入口：-include runs/latest/run.mk

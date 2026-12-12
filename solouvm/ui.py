@@ -721,8 +721,13 @@ def stage_info(
     *,
     ok: bool = True,
     duration_s: float | None = None,
+    persist: bool = False,
 ) -> None:
-    """Emit a stage-aligned sub-status line (e.g. build cache/finish or job status)."""
+    """Emit a stage-aligned sub-status line (e.g. build cache/finish or job status).
+
+    ``persist=True`` skips the collapsible stage viewport so the line is printed
+    above it and survives the viewport collapsing.
+    """
     if _state.json_mode or _state.quiet:
         return
     idx_tag, stage_col = _format_stage_cols(stage)
@@ -741,7 +746,7 @@ def stage_info(
     detail_col = f"{msg_col}{dur_part}"
 
     active = _state.active_live
-    if active is not None and active.is_collapsible_stage:
+    if not persist and active is not None and active.is_collapsible_stage:
         body = f"{stage_col}  {detail_col}".rstrip()
         active.add_stage_entries([(_TAG_STYLES[tag], _tag_prefix(tag), body)])
         return
@@ -1041,6 +1046,12 @@ def info(message: str, *, source: str | None = None, stderr: bool = False) -> No
         echo(message, source=eff_source)
         return
     _emit_tagged("info", str(message))
+
+
+def one_line_warning(message: str, *, limit: int = 110) -> str:
+    """Collapse a multi-line warning into one line, truncating long details."""
+    text = " ".join(str(message).split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
 def status_line(message: str) -> None:
@@ -1714,7 +1725,7 @@ def _print_run_summary_horizontal(con: Any, payload: dict[str, object]) -> None:
     con.print(title)
     if payload.get("build_reused_unverified"):
         for warning in payload.get("build_reuse_warnings") or ["build_reused_unverified=true"]:
-            con.print(_Text(f"WARNING: {warning}", style="bold yellow"))
+            con.print(_Text(f"WARNING: {one_line_warning(warning)}", style="bold yellow"))
     if "simulator" in payload or payload.get("legacy"):
         name = str(payload.get("simulator") or "-")
         sim_txt = f"Simulator : {name}" + (" (legacy)" if payload.get("legacy") else "")

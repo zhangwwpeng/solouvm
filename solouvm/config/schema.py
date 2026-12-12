@@ -49,6 +49,7 @@ DEFAULTS: dict[str, object] = {
         "waivers": [],
     },
     "job": {"pre": "", "post": ""},
+    "hooks": {"pre_build": {"trust_no_output": False}},
     "providers": {},
     "provider": "local",
     "check": {
@@ -328,6 +329,7 @@ SPEC: dict[str, object] = {
         "waivers": v_waivers,
     },
     "job": {"pre": v_str, "post": v_str},
+    "hooks": {"pre_build": {"trust_no_output": v_bool}},
     "providers": {ANY_KEY: PROVIDER_SPEC},
     "provider": v_nonempty_str,
     "check": {
@@ -398,6 +400,16 @@ class RunConfig:
 class JobHooks:
     pre: str = ""
     post: str = ""
+
+
+@dataclass
+class PreBuildHookConfig:
+    trust_no_output: bool = False
+
+
+@dataclass
+class HooksConfig:
+    pre_build: PreBuildHookConfig = field(default_factory=PreBuildHookConfig)
 
 
 @dataclass
@@ -612,6 +624,7 @@ class Config:
     implicit_project: bool = False
     _pkg_uses: dict[str, tuple[PackageUse, ...]] = field(default_factory=dict, repr=False)
     gates: dict[str, GateConfig] = field(default_factory=dict)
+    hooks: HooksConfig = field(default_factory=HooksConfig)
 
     @property
     def pkg_use(self) -> tuple[PackageUse, ...]:

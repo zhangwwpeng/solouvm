@@ -55,6 +55,48 @@ def test_validate_initialized_project_clean(tmp_path: Path) -> None:
     assert report.format_text().endswith("0 errors, 0 warnings")
 
 
+def test_validate_simulator_specific_cases(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _minimal_project(tmp_path / "proj")
+    _write(
+        root / "solouvm.local.py",
+        """\
+        LOCAL = {"default_simulator": "fake", "simulators": [
+            {"name": "fake", "builtin": "fake"},
+            {"name": "questa", "builtin": "fake", "builds": {"debug": {}}},
+        ]}
+        """,
+    )
+    case_file = root / "case.py"
+    cases = """\
+        from solouvm import Case
+
+        CASES = [
+            Case("shared"),
+            Case("per_sim", sims=("fake",)),
+            Case("per_sim", sims=("questa",), build="debug"),
+        ]
+    """
+    _write(case_file, cases)
+    args = ["-c", str(root), "validate", "--json"]
+    for sim_args in (["--sim", "fake"], ["--sim", "questa"], []):
+        assert main([*args, *sim_args]) == 0
+        data = json.loads(capsys.readouterr().out)["data"]
+        assert data["valid"] is True
+        assert data["issues"] == []
+
+    with case_file.open("a", encoding="utf-8") as handle:
+        handle.write('CASES.append(Case("broken", sims=("questa",), build="typo"))\n')
+    assert main(args) == 2
+    [issue] = json.loads(capsys.readouterr().out)["data"]["issues"]
+    assert issue["code"] == "CASE_INVALID"
+    assert issue["file"] == "case.py"
+    assert issue["line"] == 8
+    assert issue["message"].startswith("[sim=questa]")
+    assert "unknown build mode 'typo'" in issue["message"]
+
+
 @pytest.mark.parametrize(
     ("case_expr", "option_index"),
     [

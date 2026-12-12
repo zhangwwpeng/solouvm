@@ -2,7 +2,7 @@
 
 SystemVerilog / UVM 仿真回归的 Python Runner。
 
-> **版本与验证状态：`1.0.0` 核心架构、CLI 与 `schema=1` 契约已就绪。** 内置 `fake` 后端已通过端到端闭环与全套自动化测试；VCS、Questa（隔离副本）与 xezim/Verilator（UVM smoke）已完成阶段性实机验证；Xcelium、LSF、`slang`、多主机 NFS 等边界与已知限制见 [CHANGELOG.md](CHANGELOG.md) 与 [doc/requirements.md §26](doc/requirements.md#26-不确定事项)，使用手册见 [doc/guide/README.md](doc/guide/README.md)。
+> **版本与验证状态：`1.0.0` 核心架构、CLI 与 `schema=1` 契约已就绪。** 内置 `fake` 后端已通过端到端闭环与全套自动化测试；VCS、Questa（隔离副本）与 xezim/Verilator（UVM smoke）已完成阶段性实机验证；Xcelium、LSF、`slang`、多主机 NFS 等边界与已知限制见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/requirements.md §26](docs/requirements.md#26-不确定事项)，使用手册见 [docs/guide/README.md](docs/guide/README.md)。
 
 你在控制机上用 Python 写三个文件：项目配置、编译文件清单、case 列表。solouvm 生成一套只依赖 `make` 和 `bash` 的编译与运行脚本，送到执行机上跑仿真，再把结果读回控制机判定、汇总，最后给出一份报告和一个确定的退出码。
 
@@ -19,7 +19,7 @@ SystemVerilog / UVM 仿真回归的 Python Runner。
 sudo ./install.sh --system    # 系统级安装（/usr/local/lib/solouvm 与 /usr/local/bin/solouvm，全用户可读可执行）
 ```
 
-升级方式：离线直接用新版目录重新执行 `./install.sh`；联网可执行 `solouvm update`（默认拉取 `https://github.com/zhangwwpeng/solouvm`，支持 `--repo URL`、`--ref REF`、`--user`/`--system`/`--prefix`）。安装与更新均会自动安装 Bash/Zsh 命令行补全脚本（亦可通过 `solouvm completion bash|zsh` 输出）。详见 [doc/guide/01-install.md](doc/guide/01-install.md)。
+升级方式：离线直接用新版目录重新执行 `./install.sh`；联网可执行 `solouvm update`（默认拉取 `https://github.com/zhangwwpeng/solouvm`，支持 `--repo URL`、`--ref REF`、`--user`/`--system`/`--prefix`）。安装与更新均会自动安装 Bash/Zsh 命令行补全脚本（亦可通过 `solouvm completion bash|zsh` 输出）。详见 [docs/guide/01-install.md](docs/guide/01-install.md)。
 
 ## 1. 核心思路
 
@@ -62,14 +62,14 @@ solouvm 由人和 AI 共用同一套命令，所有命令都支持 `--json`。�
 3. **子 agent 分诊**：`solouvm triage plan` 把失败（按签名合并）和可疑的通过拆成任务；每个任务交给一个子 agent。子 agent 读系统文档、case 文档、代码、日志、波形，判断"是否虚假 pass、失败原因在哪"，登记 bug、写调试文档后退出。
 4. **主 agent 审查**：`solouvm triage review` 接受或驳回每个结论，然后修 case、修 RTL 或签核。
 
-子 agent 只有读权限，以及经 solouvm 命令追加记录的权限：它可以把通过判为虚假 pass，但永远不能把失败判为通过，也不能修改 case 的判定条件。详见 [doc/ai-workflow.md](doc/ai-workflow.md)。
+子 agent 只有读权限，以及经 solouvm 命令追加记录的权限：它可以把通过判为虚假 pass，但永远不能把失败判为通过，也不能修改 case 的判定条件。详见 [docs/ai-workflow.md](docs/ai-workflow.md)。
 
 ## 3. 设计原则
 
 - **Python 是唯一的配置语言**：配置就是 Python 模块，不解析 YAML / JSON / TOML。
 - **A 上不需要安装任何依赖**：Python >= 3.10 加上 solouvm 自身即可运行；rich 等第三方库以 vendor 方式内置，拷过去就能用。
 - **人看得舒服，AI 读得准确**：终端里用 rich 输出彩色日志、表格和进度条；`--json` 或被程序读取时输出纯文本或 JSON。
-- **所有 UVM 环境同一个风格**：agent、env、test、sequence 一律由模板生成，AI 和人只在生成的结构里填逻辑，规范见 [doc/uvm-style.md](doc/uvm-style.md)。
+- **所有 UVM 环境同一个风格**：agent、env、test、sequence 一律由模板生成，AI 和人只在生成的结构里填逻辑，规范见 [docs/uvm-style.md](docs/uvm-style.md)。
 - **生成物可以独立使用**：生成的 `Makefile` 拿到任何一台有 `make` 的机器上都能跑，不依赖 solouvm。
 - **只用相对路径**：项目目录可以搬到另一台机器、另一个路径下直接使用。
 - **Linux 与 macOS 都支持**：平台差异在生成的脚本里于运行时处理。例如超时依次尝试 `timeout`、`gtimeout`、内置 bash 实现。
@@ -132,7 +132,7 @@ FILES = {
 }
 ```
 
-按这个布局（见 [doc/uvm-style.md](doc/uvm-style.md)），新增 agent、env、test 后不用改 `filelist.py`。
+按这个布局（见 [docs/uvm-style.md](docs/uvm-style.md)），新增 agent、env、test 后不用改 `filelist.py`。
 
 `case.py`：
 
@@ -176,7 +176,7 @@ solouvm regress --tag nightly       # 生成 → 推到 B → 编译 → 跑 →
 solouvm rerun --failed              # 用相同种子重跑上一轮失败的 job
 solouvm judge                       # 不重跑，只按当前规则重新判定
 solouvm notes                       # 列出所有 case 中未解决的 bug 与 todo
-solouvm doc -o docs/cases           # 每个 case 导出一份 markdown，附总索引
+solouvm doc                         # 默认在 docs/cases/ 导出每个 case 和总索引
 ```
 
 不想让 solouvm 托管执行时，也可以手动操作：
@@ -219,7 +219,7 @@ solouvm judge
 | `pkg list / sync / update` | 查看、拉取或更新 `pkgs` 声明并通过 `use` 选择的包 |
 | `completion <bash\|zsh>` | 输出 Bash/Zsh 命令行补全脚本（随 `install.sh` 自动安装） |
 
-以上是主要命令，完整 48 个子命令参数与使用方式见 [doc/guide/10-cli-reference.md](doc/guide/10-cli-reference.md) 与 [doc/cli.md](doc/cli.md)。
+以上是主要命令，完整 48 个子命令参数与使用方式见 [docs/guide/10-cli-reference.md](docs/guide/10-cli-reference.md) 与 [docs/cli.md](docs/cli.md)。
 
 退出码：0 全部通过；1 有测试失败；2 配置、环境或编译错误；130 被中断。
 
@@ -236,23 +236,23 @@ solouvm judge
 
 | 文档 | 内容 |
 |------|------|
-| [doc/guide/README.md](doc/guide/README.md) | 中文使用手册（安装、快速上手、配置、Case、分诊、UVM 脚手架、CLI、排错） |
+| [docs/guide/README.md](docs/guide/README.md) | 中文使用手册（安装、快速上手、配置、Case、分诊、UVM 脚手架、CLI、排错） |
 | [skills/solouvm/SKILL.md](skills/solouvm/SKILL.md) | 供 AI Agent 使用的 `solouvm` 工作流与角色权限技能说明 |
-| [doc/requirements.md](doc/requirements.md) | 全部功能需求、优先级、已决问题 |
-| [doc/architecture.md](doc/architecture.md) | 流水线、模块划分、目录布局、生成物、provider 接口 |
-| [doc/config.md](doc/config.md) | `solouvm.conf.py` / 本地覆盖 / `filelist.py` / `case.py` 完整参考 |
-| [doc/cli.md](doc/cli.md) | 全部命令、参数与退出码 |
-| [doc/verdict.md](doc/verdict.md) | 判定规则、waiver、expect_fail、retry、失败签名 |
-| [doc/fast-compile.md](doc/fast-compile.md) | slang 静态检查 |
-| [doc/formats.md](doc/formats.md) | `job.facts`、`plan.json`、`results.json` 等文件格式 |
-| [doc/ai-workflow.md](doc/ai-workflow.md) | 主 agent / 子 agent 分诊流程、权限边界、上下文包 |
-| [doc/uvm-style.md](doc/uvm-style.md) | UVM 环境风格规范：目录、命名、消息约定、用户代码区 |
-| [doc/decisions.md](doc/decisions.md) | 设计决策记录：理由、代价、备选 |
+| [docs/requirements.md](docs/requirements.md) | 全部功能需求、优先级、已决问题 |
+| [docs/architecture.md](docs/architecture.md) | 流水线、模块划分、目录布局、生成物、provider 接口 |
+| [docs/config.md](docs/config.md) | `solouvm.conf.py` / 本地覆盖 / `filelist.py` / `case.py` 完整参考 |
+| [docs/cli.md](docs/cli.md) | 全部命令、参数与退出码 |
+| [docs/verdict.md](docs/verdict.md) | 判定规则、waiver、expect_fail、retry、失败签名 |
+| [docs/fast-compile.md](docs/fast-compile.md) | slang 静态检查 |
+| [docs/formats.md](docs/formats.md) | `job.facts`、`plan.json`、`results.json` 等文件格式 |
+| [docs/ai-workflow.md](docs/ai-workflow.md) | 主 agent / 子 agent 分诊流程、权限边界、上下文包 |
+| [docs/uvm-style.md](docs/uvm-style.md) | UVM 环境风格规范：目录、命名、消息约定、用户代码区 |
+| [docs/decisions.md](docs/decisions.md) | 设计决策记录：理由、代价、备选 |
 | [todo.md](todo.md) | 实现进度 |
 
-当前 `1.0.0` 代码、文档与自测已就绪，细节以 `doc/` 为准，实机验证边界与已知限制见 [CHANGELOG.md](CHANGELOG.md) 与 [doc/requirements.md §26](doc/requirements.md#26-不确定事项)。
+当前 `1.0.0` 代码、文档与自测已就绪，细节以 `docs/` 为准，实机验证边界与已知限制见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/requirements.md §26](docs/requirements.md#26-不确定事项)。
 
-README 是总纲，只写结论与边界；细节以 `doc/` 为准，二者冲突时修正其一，不留两套说法。
+README 是总纲，只写结论与边界；细节以 `docs/` 为准，二者冲突时修正其一，不留两套说法。
 
 ## 8. 许可证
 

@@ -405,8 +405,10 @@ cp -R "$SRC_DIR/solouvm" "$STAGE_DIR/solouvm"
 find "$STAGE_DIR/solouvm" -name '__pycache__' -type d -exec rm -rf {} +
 find "$STAGE_DIR/solouvm" -name '*.pyc' -type f -delete
 
-if [ -d "$SRC_DIR/doc" ]; then
-    cp -R "$SRC_DIR/doc" "$STAGE_DIR/doc"
+if [ -d "$SRC_DIR/docs" ]; then
+    cp -R "$SRC_DIR/docs" "$STAGE_DIR/docs"
+elif [ -d "$SRC_DIR/doc" ]; then
+    cp -R "$SRC_DIR/doc" "$STAGE_DIR/docs"
 fi
 if [ -d "$SRC_DIR/skills" ]; then
     cp -R "$SRC_DIR/skills" "$STAGE_DIR/skills"

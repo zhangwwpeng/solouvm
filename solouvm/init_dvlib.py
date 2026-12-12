@@ -44,6 +44,8 @@ def _render_conf(name: str, simulator: str) -> str:
                 "max_uvm_warning": 0,
             }},
             "case_dirs": [],
+            "doc": {{"out": "docs/cases"}},
+            "triage": {{"debug_dir": "docs/debug"}},
             "pkgs": {{
                 "dvlib_core": {{
                     "git": {DVLIB_CORE_GIT!r},

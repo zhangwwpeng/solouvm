@@ -550,10 +550,10 @@ def test_packet_seven_sections_multi_case_order_and_truncation(tmp_path: Path) -
     root = _setup_basic_project(
         tmp_path,
         case_py=case_py,
-        conf_extra=', "system_doc": ["doc/verif/system.md"]',
+        conf_extra=', "system_doc": ["docs/verif/system.md"]',
     )
     sys_doc_body = "# System Guide\n\n## Overview\n" + ("SYS_DOC_PADDING_LINE\n" * 400)
-    _write(root / "doc" / "verif" / "system.md", sys_doc_body)
+    _write(root / "docs" / "verif" / "system.md", sys_doc_body)
 
     sv_lines = [f"// line {i}\n" for i in range(1, 30)]
     sv_lines[11] = '  `uvm_error("AXI_SCB", "wrap mismatch")\n'
@@ -714,7 +714,7 @@ def test_packet_seven_sections_multi_case_order_and_truncation(tmp_path: Path) -
     for sec in PACKET_SECTIONS:
         assert sec in pkt_limited
     assert "truncated" in pkt_limited
-    assert "doc/verif/system.md" in pkt_limited
+    assert "docs/verif/system.md" in pkt_limited
     assert "MAJOR_INTENT_MUST_SURVIVE" in pkt_limited
     assert "MAJOR_METHOD_MUST_SURVIVE" in pkt_limited
     assert "MINOR_INTENT_MUST_SURVIVE" in pkt_limited

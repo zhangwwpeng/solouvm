@@ -35,8 +35,8 @@ def _copy_dist_tree(dst: Path) -> Path:
         dst / "solouvm",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
-    if (REPO_ROOT / "doc").is_dir():
-        shutil.copytree(REPO_ROOT / "doc", dst / "doc")
+    if (REPO_ROOT / "docs").is_dir():
+        shutil.copytree(REPO_ROOT / "docs", dst / "docs")
     for fname in ("README.md", "CHANGELOG.md", "LICENSE"):
         src = REPO_ROOT / fname
         if src.is_file():
@@ -96,7 +96,7 @@ def test_install_sh_user_precompiles_pyc_and_prints_path_guidance(tmp_path: Path
     assert stat.S_IMODE(bash_comp.stat().st_mode) == 0o644
     assert zsh_comp.read_text(encoding="utf-8").splitlines()[0] == "#compdef solouvm"
     assert "complete -F _solouvm_complete solouvm" in bash_comp.read_text(encoding="utf-8")
-    assert (lib_dir / "doc" / "verdict.md").is_file()
+    assert (lib_dir / "docs" / "verdict.md").is_file()
     assert "## 1.0.0" in (lib_dir / "CHANGELOG.md").read_text(encoding="utf-8")
 
     meta = read_install_meta(lib_dir)

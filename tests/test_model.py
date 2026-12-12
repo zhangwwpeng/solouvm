@@ -22,7 +22,20 @@ def test_minimal_case():
     case = Case(name="smoke")
     assert case.stage == "wip"
     assert case.params == {}
+    assert case.sims == ()
     assert Case(name="a").params is not Case(name="b").params
+
+
+def test_case_normalizes_simulator_names():
+    case = Case(name="smoke", sims=("questa-debug", "fake", "questa-debug"))
+    assert case.sims == ("questa-debug", "fake")
+    assert Case(name="smoke", sims=["fake"]).sims == ("fake",)
+
+
+@pytest.mark.parametrize("sims", ["questa", None, ("",), ("Questa",), ("questa*",), (1,)])
+def test_invalid_case_sims(sims):
+    err = _raises_case_invalid(Case, name="smoke", sims=sims)
+    assert "field 'sims'" in err.message
 
 
 def test_valid_names():

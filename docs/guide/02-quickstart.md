@@ -21,7 +21,7 @@ solouvm init
 
 `init` 会创建：
 - `solouvm.conf.py`、`filelist.py`、`case.py`、`tbspec.py`、`Makefile`、`.gitignore`
-- `rtl/axi_slv_dummy.sv`、`verif/...` 下整套 Style 1 AXI UVM 示例环境与 `doc/verif/system.md`
+- `rtl/axi_slv_dummy.sv`、`verif/...` 下整套 Style 1 AXI UVM 示例环境与 `docs/verif/system.md`
 
 > 提示：若只想生成最小配置文件而不带示例 RTL/UVM，可加 `--bare`。默认 `--simulator fake`；实际工程可改为 `--simulator vcs` / `xrun` / `questa` 等。
 

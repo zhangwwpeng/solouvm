@@ -38,7 +38,7 @@ from solouvm.gen.shell import sh_quote
 from solouvm.model import validate_records
 from solouvm.providers import LocalTransport, SshTransport
 from solouvm.testplan import load_testplan
-from solouvm.ui import _tag_prefix, wrap_prefixed
+from solouvm.ui import _tag_prefix, is_json_mode, wrap_prefixed
 from solouvm.uvmgen.pkgfiles import find_svh_inconsistencies
 
 if TYPE_CHECKING:
@@ -271,7 +271,7 @@ def _collect_cases_resilient(
     for path in case_files:
         rel_path = _rel_display(root, path) or str(path)
         try:
-            items = _load_file(path, root)
+            items = _load_file(path, config)
         except SolouvmError as exc:
             complete = False
             issues.append(
@@ -584,6 +584,9 @@ def _serialize_config_value(value: object) -> object:
         return [_serialize_config_value(v) for v in value]
     if isinstance(value, Mapping):
         return {str(k): _serialize_config_value(v) for k, v in value.items()}
+    if callable(value) and is_json_mode():
+        name = getattr(value, "__name__", type(value).__name__)
+        return f"<function {name}>"
     return value
 
 
@@ -1998,9 +2001,11 @@ def show_help(topic: str | None = None, *, root: Path | None = None) -> dict[str
 
     doc_name = HELP_TOPICS[key]
     package_dir = Path(__file__).resolve().parent
-    doc_dirs = [package_dir.parent / "doc", package_dir / "_docs"]
+    doc_roots = [package_dir.parent]
     if root is not None:
-        doc_dirs.insert(0, Path(root) / "doc")
+        doc_roots.insert(0, Path(root))
+    doc_dirs = [base / directory for directory in ("docs", "doc") for base in doc_roots]
+    doc_dirs.append(package_dir / "_docs")
     env_doc = os.environ.get("SOLOUVM_DOC_DIR")
     if env_doc:
         doc_dirs.insert(0, Path(env_doc))

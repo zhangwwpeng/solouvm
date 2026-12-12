@@ -417,6 +417,61 @@ def test_stage_info_aligns_with_stage_lines(monkeypatch, capsys):
     assert not any(ln.startswith(fin) for ln in plain_lines)
 
 
+def test_stage_info_persist_prints_above_collapsible_viewport(monkeypatch):
+    ansi_re = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+    buf = _TtyBuffer()
+    monkeypatch.setattr(sys, "stdout", buf)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    ui.setup(json_mode=False, quiet=False, verbose=0)
+
+    with ui.live_runner("run r-persist") as live:
+        ui.stage_start("build", "compiling mode=default", index=3, total=5)
+        assert live.is_collapsible_stage is True
+        printed: list[str] = []
+        original = live._print_locked
+
+        def spy(*renderables):
+            printed.extend(getattr(item, "plain", str(item)) for item in renderables)
+            return original(*renderables)
+
+        monkeypatch.setattr(live, "_print_locked", spy)
+
+        # Default (persist=False) still folds into the collapsible viewport.
+        ui.stage_info("build", "[build/cov] finished", duration_s=0.01)
+        # persist=True skips the viewport and prints permanently above it.
+        ui.stage_info("build", "[build/default] cached (abc123)", persist=True)
+
+        folded = [entry[2] for entry in live._stage_lines]
+        assert any("[build/cov] finished" in body for body in folded)
+        assert not any("cached (abc123)" in body for body in folded)
+        assert [ln for ln in printed if "cached (abc123)" in ln] == [
+            "[info]  Compile   [build/default] cached (abc123)"
+        ]
+
+        monkeypatch.setattr(live, "_print_locked", original)
+        ui.stage_done("build", "compiled mode=default", index=3, total=5, ok=True, duration_s=0.05)
+        assert not live._stage_lines
+
+    plain_lines = [ln.lstrip("\r") for ln in ansi_re.sub("", buf.getvalue()).splitlines()]
+    assert "[info]  Compile   [build/default] cached (abc123)" in plain_lines
+    assert any(ln.startswith("  │ [info]  Compile   [build/cov] finished") for ln in plain_lines)
+
+    # Non-TTY keeps the unchanged plain line and no ANSI escapes.
+    plain_buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", plain_buf)
+    ui.setup(json_mode=False, quiet=False, verbose=0)
+    ui.stage_info("build", "[build/default] cached (abc123)", persist=True)
+    assert plain_buf.getvalue() == "[info]  Compile   [build/default] cached (abc123)\n"
+
+    # --json / --quiet still suppress the line.
+    for kwargs in ({"json_mode": True}, {"quiet": True}):
+        silent = _TtyBuffer()
+        monkeypatch.setattr(sys, "stdout", silent)
+        ui.setup(**kwargs)
+        ui.stage_info("build", "[build/default] cached (abc123)", persist=True)
+        assert silent.getvalue() == ""
+
+
 def test_ui_echo_persists_above_collapsible_stage_and_respects_json_quiet(monkeypatch):
     ansi_re = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
     buf = _TtyBuffer()

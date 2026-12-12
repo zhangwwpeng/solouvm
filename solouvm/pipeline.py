@@ -69,13 +69,19 @@ from solouvm.judge.facts import FactsError, parse_facts
 from solouvm.model import Bug, Case, Facts, Job, Plan, Result
 from solouvm.packages import collect_project_files, package_snapshot, package_sync_files
 from solouvm.paths import build_path, lib_build_path, root_build_key
-from solouvm.plan import check_plan_packages, enforce_job_limit, read_plan, write_plan
+from solouvm.plan import (
+    _plan_to_dict,
+    check_plan_packages,
+    enforce_job_limit,
+    read_plan,
+    write_plan,
+)
 from solouvm.providers import get_provider
 from solouvm.providers.sync_git import GitSync
 from solouvm.providers.sync_rsync import RsyncChanges, RsyncSync
 from solouvm.providers.transport_local import LocalTransport
 from solouvm.providers.transport_ssh import SshTransport
-from solouvm.report.json import PASS_STATUSES, atomic_write_text, read_results_json
+from solouvm.report.json import PASS_STATUSES, atomic_write_text, read_results_json, render_json
 from solouvm.report.text import render_text
 from solouvm.testplan import write_testplan_snapshot
 from solouvm.units import parse_duration
@@ -496,6 +502,44 @@ def _local_hostnames() -> set[str]:
     return {full, short} - {""}
 
 
+def resolve_build_source(config: Config, reference: str | None) -> Plan | None:
+    if reference is None:
+        return None
+    root = Path(config.root)
+    run_id = resolve_run_id(root, reference)
+    path = run_dir(root, run_id) / "plan.json"
+    if not path.is_file():
+        raise ConfigError(f"build source run {run_id!r} has no plan.json", code="RUN_NOT_FOUND")
+    source = read_plan(path)
+    if source.run_id != run_id:
+        raise ConfigError(
+            f"build source plan identifies run {source.run_id!r}, expected {run_id!r}"
+        )
+    if source.legacy:
+        raise ConfigError(f"build source run {run_id!r} is a legacy record")
+    if (source.simulator, source.sim_builtin) != (config.active_simulator, config.profile.builtin):
+        raise ConfigError(
+            f"build source run {run_id!r} uses simulator "
+            f"{source.simulator!r} ({source.sim_builtin!r}), expected "
+            f"{config.active_simulator!r} ({config.profile.builtin!r})"
+        )
+    return source
+
+
+def _check_reused_builds(plan: Plan, provider: Provider, modes: Sequence[str]) -> None:
+    source = plan.build_source
+    assert source is not None
+    for mode in modes:
+        key = plan.builds[mode]
+        directories = [build_path(mode, plan.simulator, key), *library_dirs(plan, mode).values()]
+        for directory in directories:
+            marker = f"{directory}/.ok"
+            if not provider.transport.exists(marker):
+                raise ConfigError(
+                    f"build source run {source.run_id!r} is missing {marker} for mode {mode!r}"
+                )
+
+
 def _preview_gen(
     *,
     config: Config,
@@ -513,6 +557,20 @@ def _preview_gen(
     plan.packages = list(config.packages)
     plan.provider = provider.name
     used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
+    if plan.build_source is not None:
+        manifest = [
+            ".solouvm/Makefile",
+            ".solouvm/gen/bin/fake_sim.sh",
+            ".solouvm/gen/bin/launch.sh",
+            ".solouvm/gen/bin/run_job.sh",
+            f".solouvm/runs/{plan.run_id}/run.mk",
+            *package_sync_files(root, config),
+        ]
+        if plan.lib_builds or plan.build_reuse:
+            manifest.append(LIB_JOB)
+        if backend.family == "vcs":
+            manifest.append(".solouvm/gen/bin/vcs_wave.tcl")
+        return sorted(set(manifest))
     plan.build_reuse = {
         mode: uuid4().hex for mode in used_modes if config.builds[mode].reuse_enabled
     }
@@ -781,6 +839,48 @@ def gen(
     root = Path(config.root)
     rpath = run_dir(root, plan.run_id)
 
+    def _write_run_records(
+        *,
+        backend: Backend,
+        provider: Provider,
+        sim_version: str | None,
+        packages: list[dict[str, object]],
+    ) -> None:
+        if plan.build_source is None:
+            write_plan(rpath / "plan.json", plan)
+        else:
+            data = _plan_to_dict(plan)
+            data["build_source"] = {"run_id": plan.build_source.run_id, "builds": dict(plan.builds)}
+            atomic_write_text(rpath / "plan.json", render_json(data))
+        write_testplan_snapshot(config, rpath)
+        env_data = capture_env(
+            root,
+            run_id=plan.run_id,
+            config=config,
+            backend=backend,
+            provider=provider,
+            solouvm_version=solouvm_version,
+            sim_version=sim_version,
+            packages_snapshot=packages,
+        )
+        write_env(rpath, env_data)
+        update_latest_link(root, plan.run_id)
+
+    def _post_gen(provider: Provider, files: FileList, manifest: list[str]) -> None:
+        if _run_hooks:
+            hooks.run_hook(
+                phase="post",
+                stage="gen",
+                root=root,
+                config=config,
+                plan=plan,
+                provider=provider,
+                run_id=plan.run_id,
+                files=files,
+                extra={"builds": dict(plan.builds), "manifest": manifest},
+                emit_json_events=_emit_json_events,
+            )
+
     def _body(files: FileList | None) -> dict[str, object]:
         _check_run_destination(rpath, allow_overwrite=allow_overwrite, prepared_plan=plan)
         files = package_files(config, files)
@@ -816,6 +916,37 @@ def gen(
         _stage_bin_scripts(root, solouvm_version)
 
         used_modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
+        if plan.build_source is not None:
+            b_root = generation_absolute_root(config, backend, plan, used_modes, eff_provider)
+            if b_root is None and (
+                isinstance(files, PkgFileList) or plan.lib_builds or plan.build_reuse
+            ):
+                b_root = _b_root(config, eff_provider)
+            manifest = write_generated_project_files(
+                config=config,
+                plan=plan,
+                files=files,
+                backend=backend,
+                version=solouvm_version,
+                provider_setup=eff_provider.setup,
+                transport_host=getattr(eff_provider.transport, "host", None),
+                b_root=b_root,
+            )
+            _write_run_records(
+                backend=backend,
+                provider=eff_provider,
+                sim_version=None,
+                packages=package_snapshot(config),
+            )
+            _post_gen(eff_provider, files, manifest)
+            return {
+                "run_id": plan.run_id,
+                "builds": dict(plan.builds),
+                **({"lib_builds": plan.lib_builds} if plan.lib_builds else {}),
+                "manifest": manifest,
+                "non_reusable": {},
+                **({"staged_changes": RsyncChanges()} if _stage_package_inputs else {}),
+            }
         plan.build_reuse = {
             mode: uuid4().hex for mode in used_modes if config.builds[mode].reuse_enabled
         }
@@ -959,34 +1090,13 @@ def gen(
                 rpath / "native-sync-fingerprints.json",
                 json.dumps(bk.sync_fingerprints, sort_keys=True) + "\n",
             )
-        write_plan(rpath / "plan.json", plan)
-        write_testplan_snapshot(config, rpath)
-        env_data = capture_env(
-            root,
-            run_id=plan.run_id,
-            config=config,
+        _write_run_records(
             backend=backend,
             provider=eff_provider,
-            solouvm_version=solouvm_version,
             sim_version=eff_sim_version,
-            packages_snapshot=packages,
+            packages=packages,
         )
-        write_env(rpath, env_data)
-        update_latest_link(root, plan.run_id)
-
-        if _run_hooks:
-            hooks.run_hook(
-                phase="post",
-                stage="gen",
-                root=root,
-                config=config,
-                plan=plan,
-                provider=eff_provider,
-                run_id=plan.run_id,
-                files=files,
-                extra={"builds": dict(plan.builds), "manifest": manifest},
-                emit_json_events=_emit_json_events,
-            )
+        _post_gen(eff_provider, files, manifest)
 
         return {
             "run_id": plan.run_id,
@@ -1440,7 +1550,7 @@ class _BuildMonitor:
                 )
             else:
                 _ = live
-                ui.stage_info("build", f"[build/{mode}] cached ({key})")
+                ui.stage_info("build", f"[build/{mode}] cached ({key})", persist=True)
 
     def announce_reused(self) -> bool:
         receipts = build_reuse_receipts(self._plan, self._transport, self._modes)
@@ -1463,7 +1573,7 @@ class _BuildMonitor:
                     build_reuse_warnings=[warning] if warning else [],
                 )
             else:
-                ui.stage_info("build", f"[build/{label}] cached ({key})")
+                ui.stage_info("build", f"[build/{label}] cached ({key})", persist=True)
         return all(
             (mode, "main") in receipts for mode in self._modes if mode in self._plan.build_reuse
         )
@@ -1953,6 +2063,28 @@ def _prepare_build_hook(
         return None
     tree = output_tree()
     if not tree:
+        if config.hooks.pre_build.trust_no_output:
+            hook_key = f"{hook_digest}:trust-no-output"
+            try:
+                rel_path = hook.relative_to(config.root).as_posix()
+            except ValueError:
+                rel_path = str(hook)
+            reason = "pre:build hook output (build/dw) unverified; trusting hook inputs unchanged"
+            if ui.is_json_mode():
+                output.emit_event(
+                    "hook_trust_no_output",
+                    run_id=plan.run_id,
+                    phase="pre",
+                    stage="build",
+                    path=rel_path,
+                    setting="hooks.pre_build.trust_no_output",
+                    reason=reason,
+                    hook_key=hook_key,
+                    modes=list(reused_modes),
+                )
+            else:
+                ui.warning("hook unverified (build/dw); trusting hooks.pre_build.trust_no_output")
+            return _BuildHookStamp(None, hook_key)
         return _BuildHookStamp(None, None)
     return _BuildHookStamp(record(tree), f"{hook_digest}:{tree}")
 
@@ -1977,6 +2109,26 @@ def _run_build_phase(
 
     Returns ``(rc, stopped_early, all_cached)``.
     """
+    budget_desc = f"{budget_label:g}s" if budget_label is not None else "time"
+    budget_msg = f"regression budget ({budget_desc}) exceeded; stopping run {plan.run_id}"
+    if plan.build_source is not None:
+        _check_reused_builds(plan, provider, modes)
+        if ui.is_json_mode():
+            for mode in modes:
+                output.emit_event(
+                    "build_cached",
+                    run_id=plan.run_id,
+                    mode=mode,
+                    build_key=plan.builds[mode],
+                    unverified=False,
+                    build_reuse_warnings=[],
+                    build_source=plan.build_source.run_id,
+                )
+        if deadline is not None and time.monotonic() >= deadline:
+            ui.warning(budget_msg)
+            return 0, True, True
+        return 0, False, True
+
     root = Path(config.root)
     monitor = _BuildMonitor(
         config=config,
@@ -1986,8 +2138,6 @@ def _run_build_phase(
         stream_logs=stream_logs,
         prefix_always=prefix_always,
     )
-    budget_desc = f"{budget_label:g}s" if budget_label is not None else "time"
-    budget_msg = f"regression budget ({budget_desc}) exceeded; stopping run {plan.run_id}"
     monitor.announce_cached(live)
     all_cached = not monitor.active_modes
     if all_cached and not any(mode in plan.build_reuse for mode in modes):
@@ -2223,7 +2373,7 @@ def build(
             )
             reuse_warnings = build_reuse_warnings(plan, provider.transport, selected_modes)
             for warning in reuse_warnings:
-                ui.warning(warning)
+                ui.warning(ui.one_line_warning(warning))
             run_path = run_dir(root, plan.run_id)
             if (
                 ui.is_json_mode()
@@ -2549,7 +2699,9 @@ def _launch_make(
         if requested_jobs
         else list(plan.lib_builds)
     )
-    repair_libraries = any(
+    if plan.build_source is not None:
+        _check_reused_builds(plan, provider, sorted(plan.builds))
+    repair_libraries = plan.build_source is None and any(
         not _mode_library_readiness(config, provider, plan, mode)[1]
         for mode in library_modes
         if mode in plan.lib_builds
@@ -2595,8 +2747,9 @@ def _launch_make(
     poll_interval = 0.15 if isinstance(provider.transport, LocalTransport) else 1.0
 
     build_monitor: _BuildMonitor | None = None
-    if repair_libraries or any(
-        t == "regress" or t == "build" or t.startswith("build/") for t in targets
+    if plan.build_source is None and (
+        repair_libraries
+        or any(t == "regress" or t == "build" or t.startswith("build/") for t in targets)
     ):
         mon_modes = sorted({j.build for j in plan.jobs} or set(plan.builds))
         build_monitor = _BuildMonitor(
@@ -2819,6 +2972,8 @@ def _launch_make(
                     proc.wait(timeout=10)
             else:
                 rc = proc.wait()
+                if rc and plan.build_source is not None:
+                    _check_reused_builds(plan, provider, sorted(plan.builds))
                 if build_monitor is not None:
                     build_monitor.poll(live, flush=True)
                     build_monitor.announce_reused()
@@ -3086,6 +3241,7 @@ def run_regression(
     budget_s: float | None = None,
     dry_run: bool = False,
     rebuild: bool = False,
+    build_source: Plan | None = None,
     allow_missing: bool = False,
     verbose: int = 0,
     on_progress: Callable[[dict[str, object]], None] | None = None,
@@ -3093,6 +3249,27 @@ def run_regression(
     """Execute full ``gen -> push -> build -> run -> retry -> wave -> judge -> report``."""
     reg_started = time.monotonic()
     lock_modes = sorted(plan.builds or {j.build for j in plan.jobs})
+    plan.build_source = build_source
+    if build_source is not None:
+        if rebuild:
+            raise ConfigError("--use-build-from and --rebuild cannot be used together")
+        modes = sorted({job.build for job in plan.jobs} or set(plan.builds))
+        for mode in modes:
+            if mode not in config.builds:
+                raise ConfigError(f"unknown build mode {mode!r}")
+            if not build_source.builds.get(mode):
+                raise ConfigError(
+                    f"build source run {build_source.run_id!r} has no key for mode {mode!r}"
+                )
+        plan.builds = {mode: build_source.builds[mode] for mode in modes}
+        plan.lib_builds = (
+            {mode: dict(build_source.lib_builds[mode]) for mode in modes}
+            if build_source.lib_builds
+            else {}
+        )
+        plan.build_contents = {}
+        plan.build_reuse = {mode: uuid4().hex for mode in modes if mode in build_source.build_reuse}
+        _check_reused_builds(plan, provider, modes)
     if not dry_run and detach:
         _check_detached_input_lock(config=config, modes=lock_modes)
     files = package_files(config, files)
@@ -3163,6 +3340,10 @@ def run_regression(
             "commands": [shlex.join(make_cmd)],
         }
         return [], dry_payload, 0
+
+    if build_source is not None:
+        keys = " ".join(f"{mode}={key}" for mode, key in plan.builds.items())
+        ui.info(f"reusing build from {build_source.run_id}: {keys}")
 
     if detach:
         _run_gen_and_push_stages(
@@ -3259,15 +3440,17 @@ def run_regression(
                 build_stopped = False
                 with _pipeline_stage(
                     "build",
-                    f"compiling {modes_label}",
+                    f"{'reusing' if build_source is not None else 'compiling'} {modes_label}",
                     index=3,
                     total=5,
                     run_id=plan.run_id,
                     emit_json_events=True,
                 ) as st_build:
-                    hook_stamp = _prepare_build_hook(
-                        config, plan, provider, files, mon_modes, rebuild=rebuild
-                    )
+                    hook_stamp = None
+                    if build_source is None:
+                        hook_stamp = _prepare_build_hook(
+                            config, plan, provider, files, mon_modes, rebuild=rebuild
+                        )
                     build_targets = [f"build/{m}" for m in mon_modes] if mon_modes else ["build"]
                     build_rc, build_stopped, all_cached = _run_build_phase(
                         config=config,
@@ -3285,7 +3468,7 @@ def run_regression(
                         hook_stamp=hook_stamp,
                     )
                     for warning in build_reuse_warnings(plan, provider.transport, mon_modes):
-                        ui.warning(warning)
+                        ui.warning(ui.one_line_warning(warning))
                     run_path = run_dir(root, plan.run_id)
                     if not build_stopped and _launcher_failed(
                         provider.transport, run_path, build_rc
@@ -3299,36 +3482,40 @@ def run_regression(
                         key = plan.builds.get(mode)
                         ok_modes[mode] = bool(
                             key
-                            and _build_ready(
-                                config,
-                                provider,
-                                build_path(mode, plan.simulator, key),
-                                plan=plan,
-                                mode=mode,
+                            and (
+                                build_source is not None
+                                or _build_ready(
+                                    config,
+                                    provider,
+                                    build_path(mode, plan.simulator, key),
+                                    plan=plan,
+                                    mode=mode,
+                                )
                             )
                         )
                     if not build_stopped and plan.lib_builds and not any(ok_modes.values()):
                         _check_library_outputs(
                             config, plan, provider, _backend_for(config), mon_modes
                         )
-                    hooks.run_hook(
-                        phase="post",
-                        stage="build",
-                        root=root,
-                        config=config,
-                        plan=plan,
-                        provider=provider,
-                        run_id=plan.run_id,
-                        files=files,
-                        extra={
-                            "build_rc": build_rc,
-                            "modes": mon_modes,
-                            "ok_modes": ok_modes,
-                            "all_cached": all_cached,
-                            "stopped_early": build_stopped,
-                        },
-                        emit_json_events=True,
-                    )
+                    if build_source is None:
+                        hooks.run_hook(
+                            phase="post",
+                            stage="build",
+                            root=root,
+                            config=config,
+                            plan=plan,
+                            provider=provider,
+                            run_id=plan.run_id,
+                            files=files,
+                            extra={
+                                "build_rc": build_rc,
+                                "modes": mon_modes,
+                                "ok_modes": ok_modes,
+                                "all_cached": all_cached,
+                                "stopped_early": build_stopped,
+                            },
+                            emit_json_events=True,
+                        )
                     if not build_stopped:
                         if all_cached:
                             st_build["detail"] = f"cached {modes_label} (reused)"
@@ -3755,11 +3942,13 @@ def rerun(
     detach: bool = False,
     dry_run: bool = False,
     rebuild: bool = False,
+    use_build_from: str | None = None,
     verbose: int = 0,
     force: bool = False,
 ) -> tuple[Plan, list[Result], dict[str, object] | None, int]:
     """Build a seed-preserving rerun plan (or ``--note CASE#ID``) and run it (R-02, M-12)."""
     root = Path(config.root)
+    build_source = resolve_build_source(config, use_build_from)
     new_run_id = make_run_id(root, reserve=not dry_run)
     try:
         if note_ref is not None:
@@ -3801,6 +3990,7 @@ def rerun(
             budget_s=budget_s,
             dry_run=dry_run,
             rebuild=rebuild,
+            build_source=build_source,
             verbose=verbose,
         )
     except BaseException:

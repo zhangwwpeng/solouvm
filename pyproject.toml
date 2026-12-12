@@ -26,7 +26,7 @@ build-backend = "hatchling.build"
 packages = ["solouvm"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"doc" = "solouvm/_docs"
+"docs" = "solouvm/_docs"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

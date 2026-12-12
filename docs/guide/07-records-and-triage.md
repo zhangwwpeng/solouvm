@@ -15,7 +15,7 @@ solouvm todo done smoke#2                   # 注意 Bug 与 Todo 在同一 case
 ```
 
 - 全局验证进度总览：`solouvm progress` 统计各 `stage` 数量、最近通过率、各 `owner` 维度统计、逾期 `todo` 与状态矛盾提示（如已标记 `fixed` 的种子在新一轮已跑通，提示可升级为 `verified`）。
-- 导出双语/纯文档报告：`solouvm doc -o docs/cases --lang zh` 为每个 case 生成 Markdown 及总索引 `index.md`。
+- `solouvm doc --lang zh` 为每个 case 生成 Markdown 和总索引 `index.md`，默认输出到 `docs/cases`。可用 `--lang en` 导出英文。
 
 ## 2. 主次协同分诊工作流（`--role` 权限边界）
 

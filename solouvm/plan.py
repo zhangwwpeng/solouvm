@@ -16,6 +16,7 @@ from difflib import get_close_matches
 from pathlib import Path, PurePosixPath
 
 from solouvm.backends import BACKENDS, SIMULATOR_NAME
+from solouvm.collect.cases import other_simulator_selection_hint
 from solouvm.config.schema import Config
 from solouvm.errors import ConfigError
 from solouvm.model import Case, Job, Plan, Stage
@@ -25,7 +26,16 @@ from solouvm.units import parse_duration
 DEFAULT_STAGES = ("wip", "ready", "signoff")
 SUPPORTED_PLAN_SCHEMA = 2
 
-_SELECTION_ORDER = ("case", "tag", "exclude_tag", "build", "stage", "shard")
+_SELECTION_ORDER = (
+    "case",
+    "tag",
+    "exclude_tag",
+    "group",
+    "exclude_group",
+    "build",
+    "stage",
+    "shard",
+)
 
 __all__ = [
     "DEFAULT_STAGES",
@@ -122,14 +132,18 @@ def select_cases(
     case: Sequence[str] | str = (),
     tag: Sequence[str] | str = (),
     exclude_tag: Sequence[str] | str = (),
+    group: Sequence[str] | str = (),
+    exclude_group: Sequence[str] | str = (),
     stage: Sequence[str] | str | None = None,
     build: str | None = None,
     on_warning: Callable[[str], None] | None = None,
 ) -> list[Case]:
-    """Filter ``cases`` in cli.md §1.3 order: stage -> case -> tag -> exclude_tag -> build."""
+    """Filter ``cases`` by stage, case, tags, groups and build mode."""
     case_pats = _normalize_patterns(case, "case")
     tag_list = _normalize_patterns(tag, "tag")
     exclude_list = _normalize_patterns(exclude_tag, "exclude_tag")
+    groups = set(_normalize_patterns(group, "group"))
+    excluded_groups = set(_normalize_patterns(exclude_group, "exclude_group"))
     stage_list = _normalize_stages(stage)
     if build is not None and not isinstance(build, str):
         raise ConfigError(
@@ -163,6 +177,10 @@ def select_cases(
     if exclude_list:
         exclude_set = set(exclude_list)
         picked = [c for c in picked if not any(t in exclude_set for t in c.tags)]
+    if groups:
+        picked = [c for c in picked if groups.intersection(c.groups)]
+    if excluded_groups:
+        picked = [c for c in picked if not excluded_groups.intersection(c.groups)]
     if build is not None:
         picked = [c for c in picked if c.build == build]
 
@@ -186,12 +204,18 @@ def _empty_selection_error(
     tag_list: list[str],
     shard: str | None,
     had_picked: bool,
+    simulator_hint: str | None,
 ) -> ConfigError:
     if had_picked and shard is not None:
         return ConfigError(
             f"shard {shard!r} selected 0 jobs",
             code="SELECT_EMPTY",
             hint="use a smaller shard count or pass --allow-empty",
+        )
+    if simulator_hint:
+        selection = f" (case={', '.join(case_pats)})" if case_pats else ""
+        return ConfigError(
+            f"no cases matched selection{selection}", code="SELECT_EMPTY", hint=simulator_hint
         )
     all_names = [name for c in cases for name in (c.name, c.alias) if name is not None]
     all_tags = sorted({t for c in cases for t in c.tags})
@@ -288,6 +312,8 @@ def build_plan(
     case_pats = _normalize_patterns(sel.get("case"), "case")
     tag_list = _normalize_patterns(sel.get("tag"), "tag")
     exclude_list = _normalize_patterns(sel.get("exclude_tag"), "exclude_tag")
+    group_list = _normalize_patterns(sel.get("group"), "group")
+    exclude_group_list = _normalize_patterns(sel.get("exclude_group"), "exclude_group")
     stage_list = _normalize_stages(sel.get("stage"))
     build_filter = sel.get("build")
     if build_filter is not None and not isinstance(build_filter, str):
@@ -312,20 +338,28 @@ def build_plan(
         "stage": stage_list if stage_list is not None else list(DEFAULT_STAGES),
         "shard": effective_shard,
     }
+    if group_list or exclude_group_list:
+        stored_selection["group"] = group_list
+        stored_selection["exclude_group"] = exclude_group_list
     if sel.get("seeds") is not None:
         stored_selection["seeds"] = sel["seeds"]
     if sel.get("seed") is not None:
         stored_selection["seed"] = sel["seed"]
 
-    picked = select_cases(
-        cases,
-        case=case_pats,
-        tag=tag_list,
-        exclude_tag=exclude_list,
-        stage=stage_list,
-        build=build_filter,
-        on_warning=on_warning,
-    )
+    def pick(catalogue: list[Case], *, warn: Callable[[str], None] | None = None) -> list[Case]:
+        return select_cases(
+            catalogue,
+            case=case_pats,
+            tag=tag_list,
+            exclude_tag=exclude_list,
+            group=group_list,
+            exclude_group=exclude_group_list,
+            stage=stage_list,
+            build=build_filter,
+            on_warning=warn,
+        )
+
+    picked = pick(cases, warn=on_warning)
 
     explicit_rng_seed = rng_seed is not None or bool(
         os.environ.get("SOLOUVM_SHARD_SEED", "").strip()
@@ -435,6 +469,11 @@ def build_plan(
             tag_list=tag_list,
             shard=effective_shard,
             had_picked=bool(picked),
+            simulator_hint=(
+                None
+                if picked
+                else other_simulator_selection_hint(config, lambda others: bool(pick(others)))
+            ),
         )
 
     enforce_job_limit(config, len(jobs), force=force)

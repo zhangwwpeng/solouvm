@@ -107,7 +107,7 @@ solouvm 由人和 AI 共用同一套命令（N-16）。本文描述以 AI 为主
 ### 5.4 子 agent 的输出
 
 1. **bug**：结论为 `design_bug` 或 `tb_bug` 时，用 `solouvm bug add <case> --job <job_id>` 登记，状态 `open`，复现种子与失败签名自动带上（M-03、M-14）。任务涉及多个 case 时，登记在失败最多的那个 case 下。已有同签名的未解决 bug 时不重复登记，改为用 `note add` 追加一条调试记录。
-2. **调试文档**：`docs/debug/<run_id>/<序号>.md`，入库。内容：现象、排查过程、关键证据、结论、建议的修复方向。由 `solouvm triage write --doc -` 从标准输入读入，校验格式后写入（AI-19）。
+2. **调试文档**默认写入 `docs/debug/<run_id>/<序号>.md`，入库。内容包括现象、排查过程、关键证据、结论和建议的修复方向。`solouvm triage write --doc -` 从标准输入读入，校验格式后写入（AI-19）。
 3. **分诊记录**：`solouvm triage write` 在任务涉及的每个 case 中追加一条 `Triage` 记录，指向调试文档与 bug，并记下分诊时的机械结果（M-24）。
 
 子 agent 没有写文件的工具，所有正文都通过标准输入交给 solouvm，例如：

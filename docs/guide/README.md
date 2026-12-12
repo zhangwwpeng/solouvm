@@ -30,5 +30,5 @@
 
 ## 相关设计文档与 Agent 技能
 
-- 设计定稿：[doc/cli.md](../cli.md)、[doc/config.md](../config.md)、[doc/verdict.md](../verdict.md)、[doc/formats.md](../formats.md)、[doc/ai-workflow.md](../ai-workflow.md)、[doc/uvm-style.md](../uvm-style.md)
+- 设计定稿：[docs/cli.md](../cli.md)、[docs/config.md](../config.md)、[docs/verdict.md](../verdict.md)、[docs/formats.md](../formats.md)、[docs/ai-workflow.md](../ai-workflow.md)、[docs/uvm-style.md](../uvm-style.md)
 - AI Agent 技能包：[skills/solouvm/SKILL.md](../../skills/solouvm/SKILL.md)

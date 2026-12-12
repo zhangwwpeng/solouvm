@@ -19,17 +19,20 @@ import sys
 import termios
 import textwrap
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from solouvm import ui
+from solouvm.backends import BACKENDS
 from solouvm.collect import collect_cases, collect_files, load_filelist
 from solouvm.config import load_config
 from solouvm.errors import BuildError, ConfigError, InfraError
 from solouvm.gen.scripts import LIB_JOB_SH
 from solouvm.history import resolve_run_id, run_dir
 from solouvm.init import init_project
+from solouvm.packages import collect_project_files
 from solouvm.paths import build_path
 from solouvm.pipeline import (
     _launch_pid_alive,
@@ -2010,3 +2013,249 @@ print("UVM_FATAL :    0")
         "sim=locked",
         "judge=unlocked",
     ]
+
+
+def _setup_hook_reuse_project(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    trust_no_output: bool | None = None,
+) -> tuple[Path, Path, Path]:
+    _write(root / "rtl" / "rtl_leaf.sv", "module rtl_leaf; endmodule\n")
+    _write(root / "rtl" / "filelist.py", 'FILES = ["rtl_leaf.sv"]\n')
+    _write(root / "tb" / "tb_top.sv", "module tb_top; rtl_leaf u_leaf(); endmodule\n")
+    _write(root / "tb" / "filelist.py", 'FILES = ["tb_top.sv"]\n')
+    _write(root / "case.py", 'from solouvm import Case\nCASES = [Case(name="smoke", expect=[])]\n')
+    compile_log = root / "compile_runs.log"
+    compile_script = _write(
+        root / "compile_main.sh",
+        f"""\
+        #!/usr/bin/env bash
+        echo "compile" >> {str(compile_log)!r}
+        touch simv
+        """,
+    )
+    compile_script.chmod(0o755)
+    fake_backend = BACKENDS["fake"]
+    compile_command = f"bash {shlex.quote(str(compile_script))}"
+    monkeypatch.setitem(
+        BACKENDS,
+        "fake",
+        replace(
+            fake_backend,
+            build=compile_command,
+            build_with_libs=fake_backend.build_with_libs.replace(
+                fake_backend.build, compile_command
+            ),
+        ),
+    )
+    hook_calls = root / "hook_calls.log"
+    hook_file = _write(
+        root / "hooks" / "pre_hook_build.py",
+        f"""\
+        from pathlib import Path
+        def hook(ctx):
+            with Path({str(hook_calls)!r}).open("a", encoding="utf-8") as fh:
+                fh.write("v1\\n")
+        """,
+    )
+    hooks_entry = (
+        f'\n            "hooks": {{"pre_build": {{"trust_no_output": {trust_no_output!r}}}}},'
+        if trust_no_output is not None
+        else ""
+    )
+    _write(
+        root / "solouvm.conf.py",
+        f"""\
+        CFG = {{
+            "simulators": [{{
+                "name": "fake",
+                "builtin": "fake",
+            }}],
+            "top": "tb_top",
+            "pkgs": {{
+                "rtl": {{"path": "rtl"}},
+                "tb": {{"path": "tb"}},
+            }},
+            "use": [use("rtl", lib=True), use("tb")],
+            "builds": {{"default": {{"reuse": True}}}},{hooks_entry}
+        }}
+        """,
+    )
+    return compile_log, hook_calls, hook_file
+
+
+def _make_pkg_plan(root: Path, run_id: str):
+    cfg = load_config(root)
+    cases = collect_cases(cfg)
+    files = collect_project_files(cfg, auto_fetch=False)
+    plan = build_plan(
+        cases=cases,
+        config=cfg,
+        selection={"case": [], "seeds": "1"},
+        run_id=run_id,
+    )
+    return cfg, files, plan, get_provider(cfg)
+
+
+def test_pre_build_hook_default_trust_no_output_false_rebuilds_without_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solouvm.gen.libraries import library_dirs
+
+    root = tmp_path / "proj"
+    compile_log, hook_calls, _ = _setup_hook_reuse_project(root, monkeypatch)
+
+    cfg1, files1, plan1, prov1 = _make_pkg_plan(root, "def-1")
+    build(config=cfg1, plan=plan1, provider=prov1, files=files1)
+    cap1 = capsys.readouterr()
+    assert "hooks.pre_build.trust_no_output" not in cap1.err
+    assert "hooks.pre_build.trust_no_output" not in cap1.out
+
+    cfg2, files2, plan2, prov2 = _make_pkg_plan(root, "def-2")
+    build(config=cfg2, plan=plan2, provider=prov2, files=files2)
+    cap2 = capsys.readouterr()
+    assert "hooks.pre_build.trust_no_output" not in cap2.err
+    assert "hooks.pre_build.trust_no_output" not in cap2.out
+
+    assert plan2.builds == plan1.builds
+    assert len(hook_calls.read_text(encoding="utf-8").splitlines()) == 2
+    assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 2
+
+    lib_dir = root / library_dirs(plan2, "default")["rtl"]
+    main_dir = root / build_path("default", "fake", plan2.builds["default"])
+    assert "run_id=def-2" in (lib_dir / "job.facts").read_text(encoding="utf-8")
+    assert not (lib_dir / ".build-hook-key").exists()
+    assert not (main_dir / ".build-hook-key").exists()
+
+    ui.setup(json_mode=True)
+    try:
+        cfg3, files3, plan3, prov3 = _make_pkg_plan(root, "def-3")
+        build(config=cfg3, plan=plan3, provider=prov3, files=files3)
+    finally:
+        ui.reset()
+    cap3 = capsys.readouterr()
+    events = [json.loads(line) for line in cap3.out.splitlines() if line.strip().startswith("{")]
+    assert not any(ev.get("event") == "hook_trust_no_output" for ev in events)
+    assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_pre_build_hook_trust_no_output_caches_and_emits_warning_and_json_event(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solouvm import hooks as solouvm_hooks
+    from solouvm.gen.libraries import library_dirs
+
+    root = tmp_path / "proj"
+    compile_log, hook_calls, hook_file = _setup_hook_reuse_project(
+        root, monkeypatch, trust_no_output=True
+    )
+    digest1 = hashlib.sha256(hook_file.read_bytes()).hexdigest()
+    expected_key1 = f"{digest1}:trust-no-output"
+
+    # Disabling hooks selects a separate build key. Warm that cache before counting compiles.
+    solouvm_hooks.set_enabled(False)
+    try:
+        cfg_warm, files_warm, plan_warm, prov_warm = _make_pkg_plan(root, "no-hooks-warm")
+        build(config=cfg_warm, plan=plan_warm, provider=prov_warm, files=files_warm)
+    finally:
+        solouvm_hooks.reset()
+    no_hooks_lib_dir = root / library_dirs(plan_warm, "default")["rtl"]
+    compile_log.unlink()
+    capsys.readouterr()
+
+    # Run 1: builds library + main, records .build-hook-key, emits 1 human warning.
+    cfg1, files1, plan1, prov1 = _make_pkg_plan(root, "trust-1")
+    build(config=cfg1, plan=plan1, provider=prov1, files=files1)
+    cap1 = capsys.readouterr()
+    warn1 = [ln for ln in cap1.err.splitlines() if "hooks.pre_build.trust_no_output" in ln]
+    assert len(warn1) == 1
+    assert "build/dw" in warn1[0]
+    assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 1
+
+    lib_dir = root / library_dirs(plan1, "default")["rtl"]
+    main_dir = root / build_path("default", "fake", plan1.builds["default"])
+    assert (lib_dir / ".build-hook-key").read_text(encoding="utf-8").strip() == expected_key1
+    assert (main_dir / ".build-hook-key").read_text(encoding="utf-8").strip() == expected_key1
+    assert "run_id=trust-1" in (lib_dir / "job.facts").read_text(encoding="utf-8")
+
+    # Run 2: hits cache for both library and main, emits 1 human warning.
+    cfg2, files2, plan2, prov2 = _make_pkg_plan(root, "trust-2")
+    build(config=cfg2, plan=plan2, provider=prov2, files=files2)
+    cap2 = capsys.readouterr()
+    warn2 = [ln for ln in cap2.err.splitlines() if "hooks.pre_build.trust_no_output" in ln]
+    assert len(warn2) == 1
+    assert len(hook_calls.read_text(encoding="utf-8").splitlines()) == 2
+    assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 1
+    assert "run_id=trust-1" in (lib_dir / "job.facts").read_text(encoding="utf-8")
+
+    # Run 3 (--json): hits cache, emits structured JSON event and no human warning.
+    ui.setup(json_mode=True)
+    try:
+        cfg3, files3, plan3, prov3 = _make_pkg_plan(root, "trust-3")
+        build(config=cfg3, plan=plan3, provider=prov3, files=files3)
+    finally:
+        ui.reset()
+    cap3 = capsys.readouterr()
+    assert "hooks.pre_build.trust_no_output" not in cap3.err
+    trust_events = [
+        ev
+        for line in cap3.out.splitlines()
+        if line.strip().startswith("{")
+        and (ev := json.loads(line)).get("event") == "hook_trust_no_output"
+    ]
+    assert len(trust_events) == 1
+    ev = trust_events[0]
+    assert ev["run_id"] == "trust-3"
+    assert ev["phase"] == "pre"
+    assert ev["stage"] == "build"
+    assert ev["path"] == "hooks/pre_hook_build.py"
+    assert ev["setting"] == "hooks.pre_build.trust_no_output"
+    assert "build/dw" in ev["reason"]
+    assert ev["hook_key"] == expected_key1
+    assert ev["modes"] == ["default"]
+    assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 1
+    assert "run_id=trust-1" in (lib_dir / "job.facts").read_text(encoding="utf-8")
+
+    # Run 4: hook content changes -> warning continues, hook key changes -> rebuilds lib & main.
+    hook_file.write_text(
+        hook_file.read_text(encoding="utf-8").replace("v1", "v2"), encoding="utf-8"
+    )
+    digest2 = hashlib.sha256(hook_file.read_bytes()).hexdigest()
+    expected_key2 = f"{digest2}:trust-no-output"
+    assert expected_key2 != expected_key1
+
+    cfg4, files4, plan4, prov4 = _make_pkg_plan(root, "trust-4")
+    build(config=cfg4, plan=plan4, provider=prov4, files=files4)
+    lib_dir = root / library_dirs(plan4, "default")["rtl"]
+    main_dir = root / build_path("default", "fake", plan4.builds["default"])
+    cap4 = capsys.readouterr()
+    warn4 = [ln for ln in cap4.err.splitlines() if "hooks.pre_build.trust_no_output" in ln]
+    assert len(warn4) == 1
+    assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 2
+    assert "run_id=trust-4" in (lib_dir / "job.facts").read_text(encoding="utf-8")
+    assert (lib_dir / ".build-hook-key").read_text(encoding="utf-8").strip() == expected_key2
+    assert (main_dir / ".build-hook-key").read_text(encoding="utf-8").strip() == expected_key2
+
+    # Run 5: --rebuild still forces rebuild of both library and main.
+    cfg5, files5, plan5, prov5 = _make_pkg_plan(root, "trust-5")
+    build(config=cfg5, plan=plan5, provider=prov5, files=files5, rebuild=True)
+    cap5 = capsys.readouterr()
+    assert len([ln for ln in cap5.err.splitlines() if "hooks.pre_build.trust_no_output" in ln]) == 1
+    assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 3
+    assert "run_id=trust-5" in (lib_dir / "job.facts").read_text(encoding="utf-8")
+
+    # Run 6: --no-hooks skips the hook and reuses the warmed cache.
+    calls_before = len(hook_calls.read_text(encoding="utf-8").splitlines())
+    solouvm_hooks.set_enabled(False)
+    try:
+        cfg6, files6, plan6, prov6 = _make_pkg_plan(root, "trust-6")
+        build(config=cfg6, plan=plan6, provider=prov6, files=files6)
+    finally:
+        solouvm_hooks.reset()
+    cap6 = capsys.readouterr()
+    assert "hooks.pre_build.trust_no_output" not in cap6.err
+    assert len(hook_calls.read_text(encoding="utf-8").splitlines()) == calls_before
+    assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 3
+    assert "run_id=trust-5" in (lib_dir / "job.facts").read_text(encoding="utf-8")
+    assert "run_id=no-hooks-warm" in (no_hooks_lib_dir / "job.facts").read_text(encoding="utf-8")

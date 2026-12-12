@@ -276,7 +276,7 @@ def test_init_full_project_validates_and_lints_clean(tmp_path: Path) -> None:
     assert "filelist.py" in created
     assert "tbspec.py" in created
     assert "case.py" in created
-    assert "doc/verif/system.md" in created
+    assert "docs/verif/system.md" in created
     assert "rtl/axi_slv_dummy.sv" in created
     assert "Makefile" in created
     assert ".gitignore" in created
@@ -405,7 +405,7 @@ def test_init_bare_mode(tmp_path: Path) -> None:
     assert set(created) == {"solouvm.conf.py", "filelist.py", "tbspec.py", "case.py", ".gitignore"}
     assert not (tmp_path / "verif").exists()
     assert not (tmp_path / "rtl").exists()
-    assert not (tmp_path / "doc").exists()
+    assert not (tmp_path / "docs").exists()
     assert not (tmp_path / "Makefile").exists()
 
     cfg = load_config(tmp_path)
@@ -434,7 +434,7 @@ def test_init_simulator_option_and_agents(tmp_path: Path) -> None:
 @pytest.mark.parametrize("framework", ["codex", "cursor", "gemini", "generic"])
 def test_init_agents_non_claude_frameworks(tmp_path: Path, framework: str) -> None:
     created = init_project(root=tmp_path, agents=framework)
-    expected_rel = f"doc/ai/{framework}/solouvm-triage.md"
+    expected_rel = f"docs/ai/{framework}/solouvm-triage.md"
     assert expected_rel in created
     assert ".claude/agents/solouvm-triage.md" not in created
     assert not (tmp_path / ".claude/agents/solouvm-triage.md").exists()
@@ -465,8 +465,8 @@ def test_init_agents_comma_separated_preserves_claude(tmp_path: Path) -> None:
     multi_proj = tmp_path / "multi_proj"
     created = init_project(root=multi_proj, agents="claude, codex, generic")
     assert ".claude/agents/solouvm-triage.md" in created
-    assert "doc/ai/codex/solouvm-triage.md" in created
-    assert "doc/ai/generic/solouvm-triage.md" in created
+    assert "docs/ai/codex/solouvm-triage.md" in created
+    assert "docs/ai/generic/solouvm-triage.md" in created
     claude_text = (multi_proj / ".claude/agents/solouvm-triage.md").read_text(encoding="utf-8")
     assert (multi_proj / ".claude/agents/solouvm-triage.md").read_bytes() == expected_claude_bytes
     for required in (
@@ -479,12 +479,12 @@ def test_init_agents_comma_separated_preserves_claude(tmp_path: Path) -> None:
         "Do NOT edit source files directly",
     ):
         assert required in claude_text
-    assert (multi_proj / "doc/ai/codex/solouvm-triage.md").is_file()
-    assert (multi_proj / "doc/ai/generic/solouvm-triage.md").is_file()
+    assert (multi_proj / "docs/ai/codex/solouvm-triage.md").is_file()
+    assert (multi_proj / "docs/ai/generic/solouvm-triage.md").is_file()
 
 
 def test_init_ancestor_file_conflict_writes_nothing(tmp_path: Path) -> None:
-    blocker = tmp_path / "doc" / "ai" / "codex"
+    blocker = tmp_path / "docs" / "ai" / "codex"
     blocker.parent.mkdir(parents=True)
     blocker.write_text("existing file blocking directory creation\n", encoding="utf-8")
     before = _snapshot_tree(tmp_path)
@@ -493,7 +493,7 @@ def test_init_ancestor_file_conflict_writes_nothing(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as exc_info:
         init_project(root=tmp_path, agents="claude,codex")
     assert exc_info.value.code == "CFG_INVALID"
-    assert "doc/ai/codex" in str(exc_info.value)
+    assert "docs/ai/codex" in str(exc_info.value)
     assert _snapshot_tree(tmp_path) == before
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == before_entries
 
@@ -501,14 +501,14 @@ def test_init_ancestor_file_conflict_writes_nothing(tmp_path: Path) -> None:
 def test_init_dangling_symlink_target_refused(tmp_path: Path) -> None:
     proj = tmp_path / "proj"
     outside = tmp_path / "outside_target.md"
-    link = proj / "doc" / "ai" / "codex" / "solouvm-triage.md"
+    link = proj / "docs" / "ai" / "codex" / "solouvm-triage.md"
     link.parent.mkdir(parents=True)
     link.symlink_to(outside)
 
     with pytest.raises(ConfigError) as exc_info:
         init_project(root=proj, agents="codex")
     assert exc_info.value.code == "CFG_INVALID"
-    assert "doc/ai/codex/solouvm-triage.md" in str(exc_info.value)
+    assert "docs/ai/codex/solouvm-triage.md" in str(exc_info.value)
     assert link.is_symlink()
     assert not outside.exists()
     assert not (proj / "solouvm.conf.py").exists()
@@ -564,7 +564,7 @@ def test_init_determinism_and_system_doc_sections(tmp_path: Path) -> None:
 
     assert _snapshot_tree(dir_a) == _snapshot_tree(dir_b)
 
-    sys_doc = (dir_a / "doc/verif/system.md").read_text(encoding="utf-8")
+    sys_doc = (dir_a / "docs/verif/system.md").read_text(encoding="utf-8")
     for heading in (
         "DUT 功能概述与接口",
         "验证环境结构",

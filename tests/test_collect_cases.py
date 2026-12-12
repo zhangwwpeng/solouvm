@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import textwrap
 from pathlib import Path
@@ -9,8 +10,9 @@ from pathlib import Path
 import pytest
 
 from solouvm import Bug, Case, Result, Stage, Suite
+from solouvm.cli import main
 from solouvm.collect import CaseSource, case_file_for, collect_cases, collect_cases_with_sources
-from solouvm.collect.cases import find_case_line
+from solouvm.collect.cases import find_case_line, other_simulator_case_names
 from solouvm.config import Config, load_config
 from solouvm.errors import ConfigError
 
@@ -239,6 +241,81 @@ def test_collect_cases_callable_and_suites_export(project: Path) -> None:
     )
     loaded = collect_cases(_load(project))
     assert [(c.name, c.owner) for c in loaded] == [("from_fn", None), ("in_suite", "bob")]
+
+
+def test_case_sims_filters_catalogue_and_plan(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(
+        project / "solouvm.conf.py",
+        """\
+        CFG = {
+            "default_simulator": "fake",
+            "simulators": [
+                {"name": "fake", "builtin": "fake"},
+                {"name": "questa", "builtin": "fake", "builds": {"debug": {}}},
+                {"name": "other", "builtin": "fake"},
+            ],
+            "top": "tb_top",
+            "case_dirs": ["cases"],
+        }
+        """,
+    )
+    _write(
+        project / "case.py",
+        """\
+        from solouvm import Case, Suite
+
+        def cases():
+            return [
+                Case("shared", sims=()),
+                Case("legacy"),
+                Suite("debug", build="debug", cases=[
+                    Case("debug_smoke", sims=("questa",), alias="short_debug"),
+                ]),
+            ]
+        """,
+    )
+    _write(
+        project / "cases/fake.py",
+        'from solouvm import Case\nCASE = Case("fake_smoke", sims=("fake",))\n',
+    )
+    _write(
+        project / "testplan.py",
+        "from solouvm import Testpoint\n"
+        'TESTPLAN = [Testpoint(name="debug", tests=["debug_smoke"])]\n',
+    )
+
+    config = _load(project)
+    assert [case.name for case in collect_cases(config)] == ["shared", "legacy", "fake_smoke"]
+    names, complete = other_simulator_case_names(config)
+    assert complete
+    assert "debug_smoke" in names
+    assert "fake_smoke" not in names
+
+    for simulator, expected in (
+        ("fake", ["fake_smoke", "legacy", "shared"]),
+        ("questa", ["debug_smoke", "legacy", "shared"]),
+        ("other", ["legacy", "shared"]),
+    ):
+        variant = config.for_simulator(simulator)
+        sources = collect_cases_with_sources(variant)
+        assert sorted(source.case.name for source in sources) == expected
+        args = ["-c", str(project)]
+        assert main([*args, "list", "--sim", simulator, "--json"]) == 0
+        listed = json.loads(capsys.readouterr().out)["data"]["cases"]
+        assert [case["name"] for case in listed] == expected
+
+        assert main([*args, "plan", "--sim", simulator, "--seed", "1", "--json"]) == 0
+        planned = json.loads(capsys.readouterr().out)["data"]
+        assert [job["case"] for job in planned["jobs"]] == expected
+        [feature] = planned["testplan"]["features"]
+        assert feature["jobs"] == (1 if simulator == "questa" else 0)
+
+    assert main(["-c", str(project), "list", "--sim", "fake"]) == 0
+    human = capsys.readouterr().out
+    assert "fake_smoke" in human
+    assert "debug_smoke" not in human
 
 
 def test_collect_cases_from_case_dirs_without_case_py(project: Path) -> None:

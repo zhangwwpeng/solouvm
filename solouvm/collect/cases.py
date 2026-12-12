@@ -8,7 +8,7 @@ import runpy
 import sys
 import traceback
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from difflib import get_close_matches
 from pathlib import Path
@@ -26,6 +26,7 @@ __all__ = [
     "collect_cases_with_sources",
     "find_case_line",
     "other_simulator_case_names",
+    "other_simulator_selection_hint",
     "resolve_case_name",
 ]
 
@@ -191,7 +192,8 @@ def extract_cases(namespace: dict[str, object], path: Path) -> list[Case]:
     return cases
 
 
-def _load_file(path: Path, root: Path) -> list[CaseSource]:
+def _load_file(path: Path, config: Config) -> list[CaseSource]:
+    root = Path(config.root)
     try:
         source = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -237,16 +239,16 @@ def _load_file(path: Path, root: Path) -> list[CaseSource]:
     for case in cases:
         hits = line_map.get(case.name)
         lineno = hits.pop(0) if hits else None
-        out.append(CaseSource(case=case, file=path, line=lineno))
+        if not case.sims or config.active_simulator in case.sims:
+            out.append(CaseSource(case=case, file=path, line=lineno))
     return out
 
 
 def collect_cases_with_sources(config: Config) -> list[CaseSource]:
-    """Load, expand, and validate all cases from ``case.py`` and ``config.case_dirs``."""
-    root = Path(config.root)
+    """Load and expand cases, then validate those for the active simulator."""
     sources: list[CaseSource] = []
     for path in _case_files(config):
-        sources.extend(_load_file(path, root))
+        sources.extend(_load_file(path, config))
 
     seen: dict[str, CaseSource] = {}
     known_builds = ", ".join(sorted(config.builds))
@@ -306,18 +308,9 @@ def collect_cases(config: Config) -> list[Case]:
     return [cs.case for cs in collect_cases_with_sources(config)]
 
 
-def other_simulator_case_names(config: Config) -> tuple[set[str], bool]:
-    """Case names exported by the *other* simulator instances of ``config``.
-
-    The project-level ``testplan.py`` is shared by every instance, so its
-    ``tests`` may name cases that only another instance exports.  ``complete``
-    is ``False`` when any instance's case files could not be loaded; callers
-    then avoid calling names missing from the union dangling.
-    """
+def _other_simulator_sources(config: Config) -> Iterator[tuple[str, list[CaseSource] | None]]:
     from solouvm import runtime
 
-    names: set[str] = set()
-    complete = True
     for name in config.simulators:
         if name == config.active_simulator:
             continue
@@ -326,10 +319,47 @@ def other_simulator_case_names(config: Config) -> tuple[set[str], bool]:
             with runtime.simulator_context(variant.profile):
                 sources = collect_cases_with_sources(variant)
         except SolouvmError:
+            sources = None
+        yield name, sources
+
+
+def other_simulator_case_names(config: Config) -> tuple[set[str], bool]:
+    """Case names available to the *other* simulator instances of ``config``.
+
+    The project-level ``testplan.py`` is shared by every instance, so its
+    ``tests`` may name cases restricted by ``Case.sims`` or by ``cases()``. ``complete``
+    is ``False`` when any instance's case files could not be loaded; callers
+    then avoid calling names missing from the union dangling.
+    """
+    names: set[str] = set()
+    complete = True
+    for _, sources in _other_simulator_sources(config):
+        if sources is None:
             complete = False
             continue
         names.update(source.case.name for source in sources)
     return names, complete
+
+
+def other_simulator_selection_hint(
+    config: Config, matches: Callable[[list[Case]], bool]
+) -> str | None:
+    """Describe other configured instances with matching simulator-specific cases."""
+    simulators = []
+    for name, sources in _other_simulator_sources(config):
+        candidates = [
+            source.case
+            for source in sources or ()
+            if source.case.sims and config.active_simulator not in source.case.sims
+        ]
+        if not candidates:
+            continue
+        try:
+            if matches(candidates):
+                simulators.append(name)
+        except ConfigError:
+            continue
+    return f"defined for simulators: {', '.join(sorted(simulators))}" if simulators else None
 
 
 def resolve_case_name(cases: Iterable[Case], selector: str) -> str | None:

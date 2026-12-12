@@ -14,12 +14,14 @@ import pytest
 
 from solouvm import pipeline, runtime, ui
 from solouvm.backends import _TEMPLATE_FIELDS
+from solouvm.backends.questa import QUESTA
 from solouvm.cli import VERSION, main
 from solouvm.config import load_config
 from solouvm.errors import ConfigError
 from solouvm.gen.placeholders import BUILD_FIELDS, RUN_FIELDS
 from solouvm.init import init_project
 from solouvm.model import Job, Plan
+from solouvm.paths import build_path
 from solouvm.plan import read_plan, write_plan
 from solouvm.report import gates
 
@@ -130,6 +132,40 @@ def test_config_key_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
         "entries": [{"key": "top", "value": load_config(project).top, "source": "conf"}],
         "total": 1,
     }
+
+
+def test_config_serializes_backend_callable_only_in_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "solouvm.conf.py").write_text(
+        textwrap.dedent("""\
+            CFG = {
+                "top": "tb_top",
+                "default_simulator": "questa",
+                "simulators": [
+                    {"name": "questa", "builtin": "questa"},
+                    {"name": "fake", "builtin": "fake"},
+                ],
+            }
+            """),
+        encoding="utf-8",
+    )
+    args = ["-c", str(tmp_path), "config"]
+    assert main([*args, "--sim", "questa", "--limit", "0", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["ok"] is True
+    values = {entry["key"]: entry["value"] for entry in payload["data"]["entries"]}
+    key = "simulators.questa.backend.lib_setup_files"
+    assert values[key] == "<function _library_mappings>"
+    assert values["simulators.fake.backend.lib_setup_files"] is None
+    assert values["top"] == "tb_top"
+
+    assert main([*args, key, "--sim", "questa"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert repr(QUESTA.lib_setup_files) in " ".join(captured.out.split())
 
 
 @pytest.mark.parametrize(
@@ -416,6 +452,146 @@ def test_list_case_catalog(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert main([*argv, "--json", "--owner", "missing", "--allow-empty"]) == 0
     assert json.loads(capsys.readouterr().out)["data"] == {"total_cases": 0, "cases": []}
     assert not (proj / ".solouvm").exists()
+
+
+def test_group_selectors_in_list_and_plan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj = _make_project(
+        tmp_path,
+        textwrap.dedent("""\
+            from solouvm import Suite
+            CASES = [
+                Case("tag_only", tags=("b2b", "fast")),
+                Case("literal_tag", tags=("b2b,fast",)),
+                Case("other_group", groups=("p1a",), tags=("fast",)),
+                Case("negative", groups=("b2b", "neg"), tags=("fast",)),
+                Suite("b2b", cases=[
+                    Case("suite_member", tags=("fast",)),
+                    Case("group_only"),
+                ]),
+            ]
+        """),
+    )
+    for selectors, expected in (
+        (["--group", "b2b"], ["group_only", "negative", "suite_member"]),
+        (
+            ["--group", "b2b", "--group", "p1a"],
+            ["group_only", "negative", "other_group", "suite_member"],
+        ),
+        (
+            ["--group", " b2b, ,p1a ", "--group", ""],
+            ["group_only", "negative", "other_group", "suite_member"],
+        ),
+        (
+            ["--group", "b2b,p1a", "--exclude-group", "neg, p1a", "--exclude-group", ""],
+            ["group_only", "suite_member"],
+        ),
+        (["--group", "b2b", "--exclude-group", "b2b", "--allow-empty"], []),
+        (
+            ["--group", "b2b", "--tag", "fast", "--exclude-group", "neg"],
+            ["suite_member"],
+        ),
+        (["--tag", "b2b"], ["tag_only"]),
+        (["--tag", "b2b,fast"], ["literal_tag"]),
+        (["--group", "", "--exclude-group", " , ", "--tag", "b2b"], ["tag_only"]),
+        (["--tag", "b2b", "--exclude-tag", "b2b,fast"], ["tag_only"]),
+    ):
+        assert main(["-c", str(proj), "list", "--json", *selectors]) == 0
+        listed = json.loads(capsys.readouterr().out)["data"]
+        assert [record["name"] for record in listed["cases"]] == expected
+        assert main(["-c", str(proj), "plan", "--json", "-s", "1", *selectors]) == 0
+        planned = json.loads(capsys.readouterr().out)["data"]
+        assert [job["case"] for job in planned["jobs"]] == expected
+        if selectors[:2] == ["--group", " b2b, ,p1a "]:
+            assert planned["selection"]["group"] == ["b2b", "p1a"]
+        elif "--exclude-group" in selectors and "neg, p1a" in selectors:
+            assert planned["selection"]["exclude_group"] == ["neg", "p1a"]
+        elif selectors[:2] == ["--group", ""]:
+            assert "selection" not in planned
+
+
+@pytest.mark.parametrize("command", ["run", "regress"])
+def test_group_selectors_in_execution_preview(
+    command: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proj = _make_project(
+        tmp_path,
+        textwrap.dedent("""\
+            CASES = [
+                Case("selected", groups=("b2b",)),
+                Case("excluded", groups=("b2b", "neg")),
+                Case("unrelated", tags=("b2b",)),
+            ]
+        """),
+    )
+    run_regression = pipeline.run_regression
+
+    def check_dry_run_plan(**kwargs):
+        assert kwargs["dry_run"]
+        assert [job.case for job in kwargs["plan"].jobs] == ["selected"]
+        return run_regression(**kwargs)
+
+    monkeypatch.setattr(pipeline, "run_regression", check_dry_run_plan)
+    args = ["-c", str(proj), command, "--dry-run", "--json", "-s", "1"]
+    if command == "regress":
+        args.extend(["-i", "*"])
+    if command == "run":
+        assert main([*args, "--group", " , "]) == 2
+        assert json.loads(capsys.readouterr().out)["error"]["code"] == "CFG_INVALID"
+    assert main([*args, "--group", "b2b, ", "--exclude-group", "neg, absent"]) == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["selection"]["group"] == ["b2b"]
+    assert data["selection"]["exclude_group"] == ["neg", "absent"]
+    assert not (proj / ".solouvm").exists()
+
+
+@pytest.mark.parametrize("command", ["list", "plan", "run"])
+def test_simulator_hint_for_empty_case_selection(
+    command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj = _make_project(
+        tmp_path,
+        textwrap.dedent("""\
+            CASES = [
+                Case("shared"),
+                Case("questa_only", alias="q_smoke", sims=("questa",)),
+                Case("remote_smoke", groups=("remote",), sims=("vcs", "questa")),
+            ]
+        """),
+    )
+    (proj / "solouvm.local.py").write_text(
+        textwrap.dedent("""\
+            LOCAL = {"default_simulator": "fake", "simulators": [
+                {"name": "fake", "builtin": "fake"},
+                {"name": "vcs", "builtin": "fake"},
+                {"name": "questa", "builtin": "fake"},
+            ]}
+        """),
+        encoding="utf-8",
+    )
+    args = ["-c", str(proj), command, "--sim", "fake", "--json"]
+    if command == "run":
+        args.append("--dry-run")
+    for selector, hint in (
+        (["-i", "questa_only"], "questa"),
+        (["-i", "q_*"], "questa"),
+        (["--group", "remote"], "questa, vcs"),
+    ):
+        assert main([*args, *selector]) == 2
+        error = json.loads(capsys.readouterr().out)["error"]
+        assert error["code"] == "SELECT_EMPTY", error
+        assert error["hint"] == f"defined for simulators: {hint}"
+
+    for selector in (["-i", "unknown_case"], ["-i", "questa_only", "--group", "remote"]):
+        assert main([*args, *selector]) == 2
+        error = json.loads(capsys.readouterr().out)["error"]
+        assert error["code"] == "SELECT_EMPTY"
+        assert "defined for simulators" not in error["hint"]
+    assert main([*args, "-i", "questa_only", "--allow-empty"]) == 0
 
 
 def test_history_case_alias(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1367,6 +1543,180 @@ def test_cli_invalid_budget_and_max_fail_return_structured_json(
     assert err_m["ok"] is False
     assert err_m["error"]["code"] == "CFG_INVALID"
     assert "--max-fail" in err_m["error"]["message"]
+
+
+@pytest.fixture
+def use_build_project(tmp_path, monkeypatch, capsys):
+    root = _make_project(tmp_path)
+    (root / "case.py").write_text(
+        'from solouvm import Case\nCASES = [Case(name="smoke", expect=[])]\n',
+        encoding="utf-8",
+    )
+    compiler = root / "compiler.sh"
+    compiler.write_text(
+        'echo compile >> "$SOLOUVM_ROOT/compile-count"\n'
+        "pwd > compiled-path\n"
+        'echo "fake compiler completed"\n',
+        encoding="utf-8",
+    )
+    simulator = root / "simulator.sh"
+    simulator.write_text(
+        'cat "$1/compiled-path" || exit 2\necho "SOLOUVM_DONE status=pass"\n',
+        encoding="utf-8",
+    )
+    config = root / "solouvm.conf.py"
+    config.write_text(
+        textwrap.dedent(
+            f"""\
+            CFG = {{
+                "top": "tb_top",
+                "simulators": [{{
+                    "name": "fake", "builtin": "fake",
+                    "overrides": {{
+                        "build": "bash {compiler}",
+                        "run": "bash {simulator} {{build_dir}}",
+                    }},
+                }}],
+                "builds": {{"default": {{}}, "other": {{}}}},
+                "regress": {{"jobs": 1}},
+            }}
+            """
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SOLOUVM_RUN_ID", "source")
+    assert main(["-c", str(root), "run", "-i", "smoke", "-s", "1"]) == 0
+    capsys.readouterr()
+    source_path = root / ".solouvm/runs/source/plan.json"
+    source = read_plan(source_path)
+    directory = root / build_path("default", "fake", source.builds["default"])
+    return root, source_path, directory
+
+
+def test_cli_use_build_from_runs_historical_key_without_compiling(
+    use_build_project, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, source_path, build_dir = use_build_project
+    (build_dir / ".b-root").unlink()
+    source_bytes = source_path.read_bytes()
+    source_build = {path.name: path.read_bytes() for path in build_dir.iterdir() if path.is_file()}
+    key = build_dir.name
+    config = root / "solouvm.conf.py"
+    config.write_text(
+        config.read_text().replace('compiler.sh"', 'compiler.sh changed"'),
+        encoding="utf-8",
+    )
+    cases = [
+        ("implicit", "source", ["run", "-i", "smoke", "-s", "2", "-ru"]),
+        ("explicit", "source", ["run", "-i", "smoke", "-s", "3", "-ru", "source"]),
+        ("regression", "explicit", ["regress", "-s", "4", "--use-build-from", "latest"]),
+        ("repeat", "regression", ["rerun", "--status", "pass", "-ru"]),
+    ]
+    for run_id, source_id, argv in cases:
+        monkeypatch.setenv("SOLOUVM_RUN_ID", run_id)
+        assert main(["-c", str(root), *argv]) == 0
+        terminal = capsys.readouterr().out
+        reuse_lines = [
+            line.split(maxsplit=1) for line in terminal.splitlines() if "reusing build from" in line
+        ]
+        assert reuse_lines == [["[info]", f"reusing build from {source_id}: default={key}"]]
+        run_path = source_path.parent.parent / run_id
+        data = json.loads((run_path / "plan.json").read_text())
+        assert data["build_source"] == {"run_id": source_id, "builds": {"default": key}}
+        assert data["builds"] == {"default": key}
+        job_log = root / data["jobs"][0]["dir"] / "try1" / "sim.log"
+        assert str(build_dir) in job_log.read_text()
+        assert (root / "compile-count").read_text() == "compile\n"
+    assert source_path.read_bytes() == source_bytes
+    assert {path.name: path.read_bytes() for path in build_dir.iterdir() if path.is_file()} == (
+        source_build
+    )
+
+    monkeypatch.setenv("SOLOUVM_RUN_ID", "normal")
+    assert main(["-c", str(root), "run", "-i", "smoke", "-s", "3"]) == 0
+    data = json.loads((source_path.parent.parent / "normal/plan.json").read_text())
+    assert "build_source" not in data
+    assert data["builds"]["default"] != key
+    assert (root / "compile-count").read_text() == "compile\ncompile\n"
+    assert "reusing build from" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("failure", "code", "message"),
+    [
+        ("missing-run", "RUN_NOT_FOUND", "missing"),
+        ("legacy", "CFG_INVALID", "legacy"),
+        ("simulator", "CFG_INVALID", "simulator"),
+        ("sim_builtin", "CFG_INVALID", "vcs"),
+        ("missing-mode", "CFG_INVALID", "no key for mode 'default'"),
+        ("missing-marker", "CFG_INVALID", "/.ok"),
+        ("rebuild", "CFG_INVALID", "--rebuild"),
+    ],
+)
+def test_cli_use_build_from_fails_without_compiling(
+    use_build_project, monkeypatch, capsys, failure: str, code: str, message: str
+) -> None:
+    root, source_path, build_dir = use_build_project
+    data = json.loads(source_path.read_text())
+    args = ["-ru", "source"]
+    if failure == "missing-run":
+        args = ["-ru", "missing"]
+    elif failure == "legacy":
+        data["schema"] = 1
+        del data["simulator"], data["sim_builtin"]
+    elif failure == "simulator":
+        data["simulator"] = "other"
+    elif failure == "sim_builtin":
+        data["sim_builtin"] = "vcs"
+    elif failure == "missing-mode":
+        data["builds"] = {"other": data["builds"]["default"]}
+    elif failure == "missing-marker":
+        (build_dir / ".ok").unlink()
+    else:
+        args.append("--rebuild")
+    source_path.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setenv("SOLOUVM_RUN_ID", "rejected")
+    assert main(["--json", "-c", str(root), "run", "-i", "smoke", *args]) == 2
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["error"]["code"] == code
+    assert message in envelope["error"]["message"]
+    assert not (source_path.parent.parent / "rejected").exists()
+    assert (root / "compile-count").read_text() == "compile\n"
+
+
+@pytest.mark.parametrize("command", ["build", "gen", "plan"])
+@pytest.mark.parametrize("option", ["-ru", "--use-build-from"])
+def test_cli_use_build_from_rejected_for_non_run_commands(capsys, command, option) -> None:
+    with pytest.raises(SystemExit) as err:
+        main([command, option])
+    assert err.value.code == 2
+    assert f"unrecognized arguments: {option}" in capsys.readouterr().err
+
+
+def test_cli_use_build_from_json_preserves_stage_order(
+    use_build_project, monkeypatch, capsys
+) -> None:
+    root, _, build_dir = use_build_project
+    monkeypatch.setenv("SOLOUVM_RUN_ID", "json-reuse")
+    assert main(["--json", "-c", str(root), "run", "-i", "smoke", "-ru"]) == 0
+    event_text, separator, envelope_text = capsys.readouterr().out.partition("\n{\n")
+    assert separator
+    events = [json.loads(line) for line in event_text.splitlines()]
+    envelope = json.loads("{\n" + envelope_text)
+    assert envelope["ok"] is True
+    assert [event["stage"] for event in events if event["event"] == "stage_start"] == [
+        "gen",
+        "push",
+        "build",
+        "run",
+        "judge",
+    ]
+    cached = [event for event in events if event["event"] == "build_cached"]
+    assert len(cached) == 1
+    assert cached[0]["build_source"] == "source"
+    assert cached[0]["build_key"] == build_dir.name
+    assert not any(event["event"] in {"build_start", "build_done"} for event in events)
+    assert (root / "compile-count").read_text() == "compile\n"
 
 
 def test_cli_post_run_commands_follow_plan_provider(

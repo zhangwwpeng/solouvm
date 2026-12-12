@@ -345,11 +345,19 @@ def test_parse_shard_and_sharding_partition(tmp_path: Path) -> None:
 
 def test_write_and_read_plan_format_determinism_and_schema(tmp_path: Path) -> None:
     cfg = _make_config(tmp_path)
-    cases = [Case(name="burst", seeds=[4417], params={"Z": 1, "A": 2}, tags=("nightly", "axi"))]
+    cases = [
+        Case(
+            name="burst",
+            seeds=[4417],
+            params={"Z": 1, "A": 2},
+            tags=("nightly", "axi"),
+            groups=("b2b",),
+        )
+    ]
     plan = build_plan(
         cases=cases,
         config=cfg,
-        selection={"tag": ["nightly"]},
+        selection={"tag": ["nightly"], "group": ("p1a", "b2b"), "exclude_group": "neg"},
         builds={"default": "3c9e1f2a"},
         run_id="20261103-101500-a1b2",
         parent_run="20261102-090000-0000",
@@ -383,6 +391,8 @@ def test_write_and_read_plan_format_determinism_and_schema(tmp_path: Path) -> No
     assert raw["schema"] == 2
     assert raw["simulator"] == raw["sim_builtin"] == "fake"
     assert raw["created_at"] == "2026-11-03T10:15:00+08:00"
+    assert raw["selection"]["group"] == ["p1a", "b2b"]
+    assert raw["selection"]["exclude_group"] == ["neg"]
     assert list(raw["jobs"][0].keys()) == [
         "job_id",
         "case",

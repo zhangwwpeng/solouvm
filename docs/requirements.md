@@ -364,7 +364,7 @@ Case(
 | M-05a | `solouvm notes --next-id <case>` 打印该 case 下一个可用的 bug 编号 | P1 | Q7 |
 | M-06 | `solouvm notes`：跨所有 case 查询记录，默认列出全部未解决的 bug 与 todo | P1 | |
 | M-07 | `notes` 过滤：按类型、状态、case、tag、负责人、日期范围；输出表格或 JSON | P1 | |
-| M-08 | `solouvm doc -o <目录>`：每个 case 导出一个 markdown，另生成总索引，包含全部 case 列表与未解决 bug 汇总；语言由 `CFG["doc"]["lang"]` 决定，默认中文 | P1 | Q8 |
+| M-08 | `solouvm doc -o <目录>`：每个 case 导出一个 markdown，另生成总索引，包含全部 case 列表与未解决 bug 汇总。默认输出到 `docs/cases`，语言由 `CFG["doc"]["lang"]` 决定，默认中文 | P1 | Q8 |
 | M-09 | 导出的 case 文档包含：说明、参数、tag、最近一次回归结果（如有 results.json）、全部记录按时间排序 | P1 | |
 | M-10 | 导出内容确定：同一输入两次导出逐字节相同，便于把导出目录也提交进 git 看 diff | P1 | 对应 N-11 |
 | M-11 | 回归报告联动：失败 job 所属 case 有未解决的 bug，或任一未解决 bug 的签名与之相同时，在报告中标出"已知问题 burst#1" | P2 | 只做标注，不改判定；预期失败仍用 `expect_fail` |
@@ -395,7 +395,7 @@ Case(
 | AI-04 | `solouvm explain <job_id>`：一次给出排查一个结果所需的信息——原因、首条错误、前后日志、源码片段、expect 检查结果、同签名历史、关联 bug、复现命令 | P0 | 人与 AI 共用 |
 | AI-05 | `solouvm triage plan`：按策略生成分诊任务；失败按签名合并为一个任务，一个任务可以跨多个 case；pass 按 stage 与是否改动决定是否分诊；策略可在 `CFG["triage"]` 配置 | P0 | |
 | AI-06 | `solouvm triage packet <task>`：输出任务的上下文包（任务说明、系统文档、case 文档与历史记录、本轮结果、explain 内容），总长度有上限，超出部分给路径与查询命令 | P0 | |
-| AI-07 | `solouvm triage write <task>`：在任务涉及的每个 case 中写入 `Triage` 记录（M-24），并把调试文档校验后放到 `docs/debug/<run_id>/<序号>.md`（入库） | P0 | |
+| AI-07 | `solouvm triage write <task>`：在任务涉及的每个 case 中写入 `Triage` 记录（M-24），并把调试文档校验后写入 `triage.debug_dir`，默认路径为 `docs/debug/<run_id>/<序号>.md`（入库） | P0 | |
 | AI-08 | 子 agent 只能往下判、只能追加：可把 pass 判为 `false_pass`，不能把失败判为通过；只能新增 bug / log / triage 记录与调试文档，不能改 case 的任何其他字段 | P0 | 防止"让 case 变绿" |
 | AI-09 | `solouvm triage review <task> --accept \| --reject 理由`：接受后按结论更新最终状态（`false_pass` 生效、`env_issue` 转 error）；驳回时子 agent 登记的 bug 自动标为 `invalid` 并附理由 | P0 | |
 | AI-10 | 全局参数 `--role triage`：该角色下只允许只读命令与记录写入命令，其余一律拒绝（退出码 2） | P0 | 与 agent 框架的工具白名单叠加 |
@@ -436,7 +436,7 @@ Case(
 | Z-09 | 配置与 case 的变更提示：`gen` 时对比上一轮，提示新增、删除、参数变化的 case | P3 | |
 | Z-10 | `solouvm validate`：只加载与校验配置、文件清单、case、记录，按 `文件:行` 报告问题，不生成任何文件 | P0 | 改完 case 立即自检 |
 | Z-11 | `solouvm schema [config\|case\|results\|...]`：打印对应结构的 JSON Schema | P1 | |
-| Z-12 | `solouvm help <主题>`：内置离线文档，内容与 `doc/` 一致 | P2 | |
+| Z-12 | `solouvm help <主题>`：内置离线文档，内容与 `docs/` 一致 | P2 | |
 
 ## 21. UVM 环境生成（U）
 
@@ -555,7 +555,7 @@ duration_s=398
 
 **推荐**：slang 永远全量，不做增量；增量编译（E-06 至 E-08）只针对 vcs / xrun，保持 P2。
 
-先实现 E-01 至 E-03，在实际工程上测出全量 slang 的耗时，写进 `doc/fast-compile.md`。只有当实测超过 30 秒时，再评估 slang 增量。
+先实现 E-01 至 E-03，在实际工程上测出全量 slang 的耗时，写进 `docs/fast-compile.md`。只有当实测超过 30 秒时，再评估 slang 增量。
 
 **理由**：slang 解析一般很快，增量带来的依赖分析复杂度远大于收益；真正慢的是商用仿真器的编译和 elab。
 

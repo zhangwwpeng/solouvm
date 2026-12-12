@@ -15,7 +15,7 @@ solouvm [全局参数] <命令> [命令参数]
 | 码 | 含义 |
 |----|------|
 | 0 | 成功；对回归类命令表示全部通过（含 xfail） |
-| 1 | 有不算通过的结果：fail / timeout / killed / error / incomplete / xpass / false_pass；`check` 发现代码错误；`lint-style` 发现违规；`triage status` 有未审查的任务 |
+| 1 | 有不算通过的结果：fail / timeout / killed / error / incomplete / xpass / false_pass；`check` 发现代码错误；`lint-style` 发现违规；`fmt --check` 或 `fmt --diff` 发现格式差异；`triage status` 有未审查的任务 |
 | 2 | 配置、环境或编译错误；选择条件为空；角色不允许；hook 抛出异常 |
 | 130 | 被 Ctrl-C 中断 |
 
@@ -48,6 +48,8 @@ solouvm [全局参数] <命令> [命令参数]
 | `--case PATTERN`（短写 `-i`） | 按 case 名或别名选，支持通配，可重复（T-09） |
 | `--tag TAG` | 只选带此 tag 的 case，可重复；多个 tag 之间为"或" |
 | `--exclude-tag TAG` | 排除带此 tag 的 case，可重复，优先于 `--tag` |
+| `--group GROUPS` | `list`、`plan`、`run`、`regress` 按组名精确选择，支持逗号分隔和重复传参，多个组之间取并集 |
+| `--exclude-group GROUPS` | `list`、`plan`、`run`、`regress` 按组名精确排除，支持逗号分隔和重复传参，优先于 `--group` |
 | `--stage LIST` | 按开发阶段选，如 `ready,signoff`；默认 `wip,ready,signoff`（T-19、M-18） |
 | `--seed N`（短写 `-s`） / `--seeds SPEC` | 覆盖 case 和全局配置的种子。`SPEC` 如 `"1-5,42"` 或 `"random:10"` |
 | `--build MODE` | 只选使用该编译配置的 case |
@@ -55,7 +57,11 @@ solouvm [全局参数] <命令> [命令参数]
 | `--shard-seed KEY` | 分片展开 `random:N` 时的共享随机序列标识（未传时回退 `SOLOUVM_SHARD_SEED` 环境变量或 `run_id`） |
 | `--allow-empty` | 选择结果为空时返回 0 而不是 2（T-17） |
 
-选择顺序：先按 `--stage` 过滤，再按 `--case`、`--tag`、`--exclude-tag`、`--build`，然后展开种子成 job，最后分片。`--case` 选中 `planned` 的 case 时报错，选中 `deprecated` 的 case 时照跑并警告（config.md §5.1）。
+先按 `--stage` 过滤，再按 `--case`、`--tag`、`--exclude-tag`、`--group`、`--exclude-group`、`--build`，然后展开种子成 job，最后分片。`--group` 匹配 `Case.groups`，可与匹配 `Case.tags` 的 `--tag` 同时使用，两者取交集。`--case` 选中 `planned` 的 case 时报错，选中 `deprecated` 的 case 时照跑并警告（config.md §5.1）。
+
+`--group b2b,p1a` 等同于 `--group b2b --group p1a`。组名首尾空白和空项会被忽略。标签参数中的逗号仍是标签值的一部分。
+
+当前实例选不到用例，而其它已配置实例中有符合选择条件的 `Case.sims` 专属用例时，`SELECT_EMPTY` 的提示会列出实例名，如 `defined for simulators: questa, vcs`。
 
 `--order duration` 按各 case 最近一轮完整结果中的最大 job 耗时降序排列。没有历史数据的 case 排在末尾，同耗时按名称和种子排序。
 
@@ -113,6 +119,15 @@ solouvm [全局参数] <命令> [命令参数]
 | `--budget DUR` | 总回归时间预算（如 `"30m"`、`"2h"`），超时后中止派发并标记未完成 |
 | `--dry-run` | 只打印将要 push 的文件与在 B 上执行的命令（Z-03） |
 | `--rebuild` | 强制重编包级库和主构建。开启复用的 mode 重建稳定键目录，其余 mode 写入新目录 |
+| `-ru, --use-build-from [RUN_ID]` | 仅用于 `run`、`regress`、`rerun`。跳过本轮编译，沿用来源的编译键。省略 `RUN_ID` 时取 `latest`，与 `--rebuild` 互斥 |
+
+例如 `solouvm run -i smoke -ru`、`solouvm regress -ru 20261212-083000-1a2b` 和
+`solouvm rerun --status fail -ru latest`。`rerun --run` 选择要重跑的 job，`-ru` 独立选择编译来源。
+
+来源必须是同一仿真器实例及内建后端的非 legacy 轮次，并覆盖本轮使用的全部编译模式。
+当前执行端的来源编译目录必须存在 `.ok`。校验失败时退出 2，停止本轮执行。
+沿用成功时，终端显示一条包含来源与各模式编译键的 `[info]`，本轮 `plan.json` 的
+`build_source` 保存 `run_id` 和 `builds`。如果共享编译目录已被原地重建，job 使用目录中的当前产物。
 
 ## 2. 准备与查看
 
@@ -124,7 +139,7 @@ solouvm [全局参数] <命令> [命令参数]
 |------|------|
 | `DIR` | 目标项目目录（可选，默认当前目录） |
 | `--simulator NAME` | 示例配置使用的后端，默认 `fake` |
-| `--agents FRAMEWORK` | 同时生成子 agent 定义模板，支持逗号分隔多值，可选 `claude`、`codex`、`cursor`、`gemini`、`generic`（`claude` 生成 `.claude/agents/solouvm-triage.md`，其余生成 `doc/ai/<framework>/solouvm-triage.md`）（AI-12） |
+| `--agents FRAMEWORK` | 同时生成子 agent 定义模板，支持逗号分隔多值，可选 `claude`、`codex`、`cursor`、`gemini`、`generic`（`claude` 生成 `.claude/agents/solouvm-triage.md`，其余生成 `docs/ai/<framework>/solouvm-triage.md`）（AI-12） |
 | `--bare` | 只生成配置文件，不生成示例环境 |
 | `--from-existing` | 接入已有 RTL/UVM 工程（详见 [02b-existing-project.md](guide/02b-existing-project.md)）；配套接受 `--dotf`、`--top-dotf`、`--dotf-mode f\|F`、`--top`、`--uvm-test`、`--compile-opts`、`--sim-opts`、`-s/--seed` |
 
@@ -177,7 +192,7 @@ solouvm.conf.py:12: error: unknown key 'regres' in CFG; did you mean 'regress'?
 
 ### `solouvm list`
 
-按名称排序，列出所有阶段的 case。`ALIAS` 显示别名，未设置时显示 `-`。`GROUP` 显示 Suite 名，`FILE` 显示项目根相对路径和可知的定义行号，`BUGS` 统计该 case 中 `open` 与 `fixed` 的 Bug。
+按名称排序，列出所有阶段的 case。`ALIAS` 显示别名，未设置时显示 `-`。`GROUP` 显示用例分组，包括 Suite 展开时加入的套件名。`FILE` 显示项目根相对路径和可知的定义行号，`BUGS` 统计该 case 中 `open` 与 `fixed` 的 Bug。
 
 ```text
 CASE   ALIAS   GROUP    FILE              STAGE  TAGS         OWNER  BUGS
@@ -185,13 +200,15 @@ burst  tb_000  nightly  cases/burst.py:8  wip    nightly,axi  lchen     2
 smoke  -       -        case.py:4         ready  -            -         0
 ```
 
-可用 `--case`、`--tag`、`--exclude-tag`、`--stage`、`--build` 及 `--owner` 筛选。`--owner` 精确匹配负责人。空选择报 `SELECT_EMPTY`，加 `--allow-empty` 可返回空目录。种子、分片和 `--order duration` 参数请传给 `solouvm plan`。
+可用 `--case`、`--tag`、`--exclude-tag`、`--group`、`--exclude-group`、`--stage`、`--build` 及 `--owner` 筛选。`--owner` 精确匹配负责人。空选择报 `SELECT_EMPTY`，加 `--allow-empty` 可返回空目录。种子、分片和 `--order duration` 参数请传给 `solouvm plan`。
 
-`--json` 的 `data` 包含 `total_cases` 和 `cases`。每项包含 `name`、`alias`（未设置时为 `null`）、`group`（Suite 名数组，未分组为空数组）、`file`、`line`（未知时为 `null`）、`stage`、`tags`、`owner`（未指定时为 `null`）、`bugs`（`open`、`fixed` 和两者之和 `total`）。`--limit` 截断 `cases`，`total_cases` 仍为匹配总数。
+`--json` 的 `data` 包含 `total_cases` 和 `cases`。每项包含 `name`、`alias`（未设置时为 `null`）、`group`（组名数组，未分组为空数组）、`file`、`line`（未知时为 `null`）、`stage`、`tags`、`owner`（未指定时为 `null`）、`bugs`（`open`、`fixed` 和两者之和 `total`）。`--limit` 截断 `cases`，`total_cases` 仍为匹配总数。
 
 ### `solouvm plan`
 
 预览即将执行的 job（case × seed）。命令接受 §1.3 的全部 job 选择参数。`--json` 的 `data` 包含 `total_jobs`、`total_cases` 和 `jobs`，每条 job 包含 `job_id`、`case`、`alias`（未设置时为 `null`）、`seed`、`build`、`tags`、`stage`。job ID 和产物路径使用 case 原名。
+
+使用组筛选时，`plan`、`run` 和 `regress` 的 JSON 响应通过 `data.selection.group` 和 `data.selection.exclude_group` 记录组名数组。生成的 `plan.json` 在 `selection` 中保存同名字段。
 
 ```text
 JOB          CASE   ALIAS   SEED  BUILD    TAGS         STAGE
@@ -263,6 +280,62 @@ fifo_reset   V1     -              0  gap
 
 按 uvm-style.md 检查目录、命名、消息 ID 与禁止事项（U-08），问题按 `文件:行` 报告。
 
+### `solouvm fmt`
+
+格式化项目中的 Python（`.py`）和 SystemVerilog（`.sv`、`.svh`、`.v`、`.vh`）文件。默认写回修改。
+
+| 参数 | 说明 |
+|------|------|
+| `PATH ...` | 项目根内的文件或目录，支持项目根相对路径与绝对路径 |
+| `--check` | 检查格式，发现差异时返回 1 |
+| `--diff` | 输出 unified diff，发现差异时返回 1 |
+| `--json` | `data.files` 为项目相对路径，`data.changed` 与 `data.would_change` 分别为实际写回和预览中的文件数，`--diff` 附带 `data.diff` |
+
+`--check` 和 `--diff` 均为只读。`fmt` 跳过 main hook。Git 工程中的目录按 Git 跟踪文件筛选，其他工程递归扫描。显式指定的文件也可处理尚未跟踪的文件。外部包目录与指向项目外的路径不参与格式化，扫描跳过符号链接及 `.git`、`.venv`、`venv`、`env`、`__pycache__`、`.solouvm`、`build`、`dist`、`node_modules`。
+
+Python 优先使用 `SOLOUVM_RUFF`，其次使用项目 `.venv/bin/ruff`，最后使用 `PATH` 上的 `ruff`。存在 `ruff.toml`、`.ruff.toml` 或 `pyproject.toml` 中的 `[tool.ruff]` 配置时由 Ruff 处理，其他项目默认 100 列。SystemVerilog 优先使用 `SOLOUVM_SVFMT`，其次使用 `PATH` 上的 `svfmt`。
+
+命令成功返回 0。所选文件需要的工具缺失时返回 2 和 `TOOL_MISSING`，并提示安装位置或环境变量。单文件处理失败时继续处理其余文件，最终返回 2，JSON 的 `data.failed` 通过 `file` 和 `stderr` 记录失败。
+
+格式化 SystemVerilog 时，`fmt` 读取当前仿真器的配置与本地文件清单。对每层字面量 include，依次查找当前文件所在目录、文件清单的 include 目录和配置的 `incdirs`。从源文件起最多追踪三层 `.svh` 或 `.sv`，跳过循环引用。宏按配置 `defines`、文件清单定义、include 链中的单行对象式定义依次收集，同名取首次定义。
+
+函数式宏跳过并计入 JSON 的 `data.skipped_function_macros`，同一头文件被不同源文件引用时分别计数。续行定义略过。由于 svfmt 用逗号分隔 `--define` 的宏列表，含逗号的宏值跳过并计入 `data.skipped_comma_macros`。空格、`#` 等字符随参数直接传递。
+
+使用 `SOLOUVM_SVFMT_ARGS` 可按空格追加 svfmt 选项，支持引号保留值中的空格。例如 `SOLOUVM_SVFMT_ARGS='--column_limit 110' solouvm fmt --check`。该版本的 svfmt 对重复 `--define` 使用最后一个列表，环境变量中的 `--define` 会覆盖自动收集的宏列表。
+
+`svfmt` 使用团队 Neovim 配置中的参数，通过 `--stdin_name` 接收项目相对路径。
+
+```text
+--failsafe_success=false
+--verify_convergence=false
+--column_limit 120
+-indentation_spaces 4
+--alignment_group_boundary blank-lines-and-separator-comments
+--assignment_statement_alignment=align
+--case_items_alignment=align
+--class_member_variable_alignment=align
+--distribution_items_alignment=align
+--enum_assignment_statement_alignment=align
+--formal_parameters_alignment=align
+--module_parameter_align_commas
+--module_net_variable_alignment=align
+--named_parameter_alignment=align
+--named_parameter_align_closing_parentheses
+--named_port_alignment=align
+--named_port_align_closing_parentheses
+--named_connection_min_spacing=4
+--port_declarations_alignment=align
+--module_port_align_commas
+--struct_union_members_alignment=align
+--formal_parameters_indentation=indent
+--named_parameter_indentation=indent
+--named_port_indentation=indent
+--port_declarations_indentation=indent
+--port_declarations_right_align_packed_dimensions=true
+--max_dimension_padding=3
+--port_declarations_right_align_unpacked_dimensions=true
+```
+
 ## 4. 生成与执行
 
 ### `solouvm gen`
@@ -302,7 +375,7 @@ gen → push → build → run → judge → report。两者流程相同，区�
 | 命令 | 不带选择参数时 |
 |------|----------------|
 | `regress` | 选择全部可回归的 case（见 config.md §5.1 的 stage 表） |
-| `run` | 报错，要求至少给出 `--case` 或 `--tag`，避免误跑全量 |
+| `run` | 报错，要求至少给出 `--case`、`--tag`、`--group` 或 `--stage`，避免误跑全量 |
 
 默认阻塞，按顺序显示 `Generate`、`Sync`、`Compile`、`Simulate` 和 `Judge`。对应的内部阶段名 `gen`、`push`、`build`、`run`、`judge` 用于 hook 脚本 `pre_hook_<阶段>.py` / `post_hook_<阶段>.py` 与 `--json` 事件。交互终端在固定高度的视口里滚动显示 hook 与编译、仿真日志，底部状态栏显示当前进度与耗时。阶段成功后自动收起，失败时保留尾部日志，`-v` 可保持展开。结束时汇总运行与 job 结果。管道模式打印阶段行与简洁状态行，`-v` 可实时输出完整编译和仿真日志。`--json` 输出 `stage_*`、`hook_*`、`build_*`、`progress` 与 `job_done` 等 JSON Lines 事件（H-13）。
 
@@ -575,7 +648,7 @@ solouvm --role triage triage write 20261103-101500-a1b2/1 \
 | `--summary` | 不超过 200 字 |
 | `--evidence` | 至少一条；格式 `log:行号`、`文件:行号`、`wave:时间 信号` |
 | `--bug` | 关联的 bug，可重复 |
-| `--doc FILE` | 调试文档；`--doc -` 从标准输入读（AI-19）。校验必需章节后写到 `docs/debug/<run_id>/<序号>.md` |
+| `--doc FILE` | 调试文档。`--doc -` 从标准输入读（AI-19）。校验必需章节后写到 `triage.debug_dir` 下，默认路径为 `docs/debug/<run_id>/<序号>.md` |
 | `--run RUN_ID` | 默认 `latest` |
 | `--author NAME` | 写入者标识，不写时为角色名 |
 
@@ -611,11 +684,13 @@ EOF
 
 | 参数 | 说明 |
 |------|------|
-| `-o DIR` | 输出目录，默认 `CFG["doc"]["out"]` |
+| `-o DIR` | 覆盖 `CFG["doc"]["out"]`，默认输出到 `docs/cases` |
 | `--lang zh\|en` | 覆盖 `CFG["doc"]["lang"]` |
 | `--with-results` | 附带最近一轮回归结果（默认开启；`--no-results` 关闭） |
 
 导出内容：`index.md`（进度总览、未解决 bug 汇总、case 列表）+ 每个 case 一个 `<case>.md`。目录中由 solouvm 生成、但本次不再产生的旧文件会被删除；非 solouvm 生成的文件不动。
+
+旧工程可用 <code>-o doc&#47;cases</code> 保持原输出路径，也可在项目配置中设置 `doc.out`。使用新默认目录时，已有 `doc/` 文件保留在原位。
 
 ### `solouvm progress`（M4）
 
@@ -656,7 +731,7 @@ EOF
 
 ### `solouvm help TOPIC`（M4）
 
-输出内置的离线文档（Z-12），内容与 `doc/` 一致，例如 `solouvm help verdict`。不带参数时列出主题。
+输出内置的离线文档（Z-12），内容与 `docs/` 一致，例如 `solouvm help verdict`。不带参数时列出主题。
 
 ### `solouvm update`
 
