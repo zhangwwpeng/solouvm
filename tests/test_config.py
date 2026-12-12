@@ -21,6 +21,7 @@ from solouvm.config import (
     find_config,
     load_config,
 )
+from solouvm.config.schema import SVFMT_DEFAULT_ARGS
 from solouvm.errors import ConfigError
 from solouvm.model import Checks, Waiver
 
@@ -206,6 +207,8 @@ def test_minimal_config_loads(project: Path) -> None:
     assert cfg.doc.lang == "zh"
     assert cfg.triage.pass_policy == "changed"
     assert cfg.uvm.templates is None
+    assert cfg.fmt.exclude == []
+    assert cfg.sources["fmt.exclude"] == "default"
 
 
 def test_defaults_match_doc_table() -> None:
@@ -219,6 +222,7 @@ def test_defaults_match_doc_table() -> None:
     assert DEFAULTS["triage"]["pass_policy"] == "changed"
     assert DEFAULTS["triage"]["packet_limit"] == 20000
     assert DEFAULTS["check"]["slang"] == "slang"
+    assert DEFAULTS["fmt"]["exclude"] == []
     assert DEFAULTS["builds"] == {"default": {}}
     assert DEFAULTS["simulators"] == []
     assert DEFAULTS["default_simulator"] is None
@@ -271,10 +275,99 @@ def test_configs_do_not_share_lists(project: Path) -> None:
     a = load_config(project)
     a.incdirs.append("x")
     a.regress.retry_on.append("timeout")
+    a.fmt.exclude.append("gen/**")
+    a.fmt.svfmt.args.clear()
+    a.fmt.ruff.args.append("--preview")
     b = load_config(project)
     assert b.incdirs == []
     assert b.regress.retry_on == ["error"]
+    assert b.fmt.exclude == []
+    assert b.fmt.svfmt.args == list(SVFMT_DEFAULT_ARGS)
+    assert b.fmt.ruff.args == []
     assert DEFAULTS["incdirs"] == []
+    assert DEFAULTS["fmt"]["exclude"] == []
+
+
+def test_fmt_exclude_layers_and_validation(project: Path) -> None:
+    conf(
+        project,
+        MINIMAL + 'CFG["fmt"] = {"exclude": ["verif/svt_tb/**", "**/generated_*.sv"]}\n',
+    )
+    cfg = load_config(project)
+    assert cfg.fmt.exclude == ["verif/svt_tb/**", "**/generated_*.sv"]
+    assert cfg.sources["fmt.exclude"] == "conf"
+
+    write(project / "solouvm.local.py", 'LOCAL = {"fmt": {"exclude": ["rtl/*.v"]}}\n')
+    cfg = load_config(project)
+    assert cfg.fmt.exclude == ["rtl/*.v"]
+    assert cfg.sources["fmt.exclude"] == "local"
+    assert load_config(project, cli={"fmt": {"exclude": []}}).fmt.exclude == []
+
+    for bad, message in (
+        ('CFG["fmt"] = {"exclude": "rtl/*.v"}', "fmt.exclude"),
+        ('CFG["fmt"] = {"exclude": [1]}', "fmt.exclude"),
+        ('CFG["fmt"] = []', "fmt"),
+    ):
+        conf(project, MINIMAL + bad + "\n")
+        assert message in raises("CFG_INVALID", load_config, project).message
+
+    conf(project, MINIMAL + 'CFG["fmt"] = {"exclud": []}\n')
+    error = raises("CFG_UNKNOWN_KEY", load_config, project)
+    assert error.message.startswith("unknown key 'fmt.exclud'")
+    assert "did you mean 'fmt.exclude'?" in error.message
+
+
+def test_fmt_tool_config_layers_and_sources(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = load_config(project)
+    assert asdict(config.fmt) == {
+        "exclude": [],
+        "svfmt": {"command": None, "args": list(SVFMT_DEFAULT_ARGS)},
+        "ruff": {"command": None, "args": []},
+    }
+    conf(
+        project,
+        MINIMAL
+        + 'CFG["fmt"] = {"svfmt": {"command": "tools/svfmt", "args": ["--column_limit", "80"]},'
+        ' "ruff": {"args": ["--line-length", "120"]}}\n',
+    )
+    write(project / "solouvm.local.py", 'LOCAL = {"fmt": {"svfmt": {"args": []}}}\n')
+    config = load_config(project)
+    assert config.fmt.svfmt.command == "tools/svfmt"
+    assert config.fmt.svfmt.args == []
+    assert config.fmt.ruff.args == ["--line-length", "120"]
+    assert config.sources["fmt.svfmt.command"] == "conf"
+    assert config.sources["fmt.svfmt.args"] == "local"
+    assert config.sources["fmt.ruff.command"] == "default"
+    assert config.sources["fmt.ruff.args"] == "conf"
+    restored = load_config(project, cli={"fmt": {"svfmt": {"args": None, "command": None}}})
+    assert restored.fmt.svfmt.command is None
+    assert restored.fmt.svfmt.args == list(SVFMT_DEFAULT_ARGS)
+
+    assert main(["-c", str(project), "config", "fmt.svfmt.args", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["entries"] == [
+        {"key": "fmt.svfmt.args", "value": [], "source": "local"}
+    ]
+
+
+@pytest.mark.parametrize("tool", ["svfmt", "ruff"])
+@pytest.mark.parametrize(
+    ("values", "code", "key"),
+    [
+        ({"command": ""}, "CFG_INVALID", "command"),
+        ({"command": " "}, "CFG_INVALID", "command"),
+        ({"command": 1}, "CFG_INVALID", "command"),
+        ({"args": "--preview"}, "CFG_INVALID", "args"),
+        ({"args": ["--line-length", 80]}, "CFG_INVALID", "args"),
+        ({"extra": []}, "CFG_UNKNOWN_KEY", "extra"),
+    ],
+)
+def test_fmt_tool_config_rejects_invalid_values(
+    project: Path, tool: str, values: dict[str, object], code: str, key: str
+) -> None:
+    conf(project, MINIMAL + f'CFG["fmt"] = {{{tool!r}: {values!r}}}\n')
+    assert f"fmt.{tool}.{key}" in raises(code, load_config, project).message
 
 
 def test_full_example_loads(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:

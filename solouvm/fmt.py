@@ -11,8 +11,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+from fnmatch import fnmatchcase
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from solouvm import output, ui
@@ -24,39 +25,6 @@ if TYPE_CHECKING:
 if sys.version_info >= (3, 11):
     import tomllib
 
-SVFMT_ARGS = (
-    "--failsafe_success=false",
-    "--verify_convergence=false",
-    "--column_limit",
-    "120",
-    "-indentation_spaces",
-    "4",
-    "--alignment_group_boundary",
-    "blank-lines-and-separator-comments",
-    "--assignment_statement_alignment=align",
-    "--case_items_alignment=align",
-    "--class_member_variable_alignment=align",
-    "--distribution_items_alignment=align",
-    "--enum_assignment_statement_alignment=align",
-    "--formal_parameters_alignment=align",
-    "--module_parameter_align_commas",
-    "--module_net_variable_alignment=align",
-    "--named_parameter_alignment=align",
-    "--named_parameter_align_closing_parentheses",
-    "--named_port_alignment=align",
-    "--named_port_align_closing_parentheses",
-    "--named_connection_min_spacing=4",
-    "--port_declarations_alignment=align",
-    "--module_port_align_commas",
-    "--struct_union_members_alignment=align",
-    "--formal_parameters_indentation=indent",
-    "--named_parameter_indentation=indent",
-    "--named_port_indentation=indent",
-    "--port_declarations_indentation=indent",
-    "--port_declarations_right_align_packed_dimensions=true",
-    "--max_dimension_padding=3",
-    "--port_declarations_right_align_unpacked_dimensions=true",
-)
 _TOOLS = {".py": "ruff", **dict.fromkeys((".sv", ".svh", ".v", ".vh"), "svfmt")}
 _EXCLUDED = {
     ".git",
@@ -80,7 +48,15 @@ class ToolMissingError(SolouvmError):
         return 2
 
 
-def _tool(root: Path, name: str) -> str:
+def _tool(root: Path, name: str, command: str | None) -> str:
+    if command is not None:
+        path = root / os.path.expanduser(command)
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+        raise ToolMissingError(
+            f"{name} executable not found or not executable: {path}",
+            hint=f"set fmt.{name}.command to an executable path or None for automatic lookup",
+        )
     env_var = f"SOLOUVM_{name.upper()}"
     candidates = [os.environ.get(env_var)]
     if name == "ruff":
@@ -117,53 +93,92 @@ def _walk_error(exc: OSError) -> None:
     raise exc
 
 
-def _walk_files(root: Path, directories: list[Path]) -> set[Path]:
+def _matches_glob(parts: tuple[str, ...], pattern: tuple[str, ...]) -> bool:
+    """Match the full path, with ** consuming zero or more path components."""
+    offsets = {0}
+    for segment in pattern:
+        if segment == "**":
+            offsets = set(range(min(offsets), len(parts) + 1))
+        else:
+            offsets = {
+                offset + 1
+                for offset in offsets
+                if offset < len(parts) and fnmatchcase(parts[offset], segment)
+            }
+        if not offsets:
+            return False
+    return len(parts) in offsets
+
+
+def _walk_files(
+    root: Path, directories: list[Path], excluded_subtrees: list[tuple[str, ...]]
+) -> set[Path]:
     files: set[Path] = set()
     for directory in directories:
         for parent, dirs, names in os.walk(root / directory, onerror=_walk_error):
-            dirs[:] = [name for name in dirs if name not in _EXCLUDED]
-            files.update((Path(parent) / name).relative_to(root) for name in names)
+            relative = Path(parent).relative_to(root)
+            dirs[:] = [
+                name
+                for name in dirs
+                if name not in _EXCLUDED
+                and not any(
+                    _matches_glob((*relative.parts, name), pattern) for pattern in excluded_subtrees
+                )
+            ]
+            files.update(relative / name for name in names)
     return files
 
 
-def _files(root: Path, paths: list[str]) -> list[Path]:
+def _files(root: Path, paths: list[str], exclude: list[str]) -> tuple[list[Path], list[Path]]:
+    """Collect the files to format and the requested paths excluded by config."""
+    patterns = [parts for glob in exclude if (parts := PurePosixPath(glob).parts)]
+    excluded_subtrees = [pattern for pattern in patterns if pattern[-1] == "**"]
     explicit: set[Path] = set()
     directories: list[Path] = []
+    skipped: set[Path] = set()
     for value in paths or ["."]:
         path = root / value
         resolved = path.resolve()
         if not resolved.is_relative_to(root):
             raise ConfigError("format path must be inside the project root", file=path)
         relative = resolved.relative_to(root)
-        if _EXCLUDED.intersection(relative.parts) or _EXCLUDED.intersection(
-            os.path.relpath(path, root).split(os.sep)
-        ):
+        requested = Path(os.path.relpath(path, root))
+        if _EXCLUDED.intersection(relative.parts) or _EXCLUDED.intersection(requested.parts):
             continue
-        if resolved.is_dir():
-            directories.append(relative)
-        elif resolved.is_file():
-            explicit.add(relative)
-        else:
+        is_dir = resolved.is_dir()
+        if not is_dir and not resolved.is_file():
             raise ConfigError("format path does not exist or is not a regular file", file=path)
+        if any(
+            _matches_glob(relative.parts, pattern) or _matches_glob(requested.parts, pattern)
+            for pattern in (excluded_subtrees if is_dir else patterns)
+        ):
+            if paths:
+                skipped.add(requested)
+        elif is_dir:
+            directories.append(relative)
+        else:
+            explicit.add(relative)
 
     if directories:
         tracked = _tracked_files(root)
         if tracked is None:
-            explicit.update(_walk_files(root, directories))
+            explicit.update(_walk_files(root, directories, excluded_subtrees))
         else:
             explicit.update(
                 path
                 for path in tracked
                 if any(path.is_relative_to(folder) for folder in directories)
             )
-    return sorted(
+    files = sorted(
         path
         for path in explicit
         if path.suffix in _TOOLS
         and not _EXCLUDED.intersection(path.parts)
+        and not any(_matches_glob(path.parts, pattern) for pattern in patterns)
         and (root / path).resolve() == root / path
         and (root / path).is_file()
     )
+    return files, sorted(skipped)
 
 
 def _has_ruff_config(directory: Path) -> bool:
@@ -182,8 +197,9 @@ def _has_ruff_config(directory: Path) -> bool:
     return bool(_RUFF_TABLE.search(text))
 
 
-def _ruff_command(executable: str, file: Path, has_config: bool) -> list[str]:
-    width_args = [] if has_config else ["--line-length", "100"]
+def _ruff_command(executable: str, file: Path, has_config: bool, args: list[str]) -> list[str]:
+    has_width = any(arg == "--line-length" or arg.startswith("--line-length=") for arg in args)
+    width_args = [] if has_config or has_width else ["--line-length", "100"]
     return [
         executable,
         "format",
@@ -192,6 +208,7 @@ def _ruff_command(executable: str, file: Path, has_config: bool) -> list[str]:
         *width_args,
         "--stdin-filename",
         file.as_posix(),
+        *args,
         "-",
     ]
 
@@ -236,11 +253,15 @@ def _diff(file: Path, original: bytes, formatted: bytes) -> str:
 def format_project(config: Config, paths: list[str], *, check: bool, show_diff: bool) -> int:
     try:
         root = config.root.resolve()
-        files = _files(root, paths)
+        files, skipped = _files(root, paths, config.fmt.exclude)
     except (OSError, RuntimeError, ValueError) as exc:
         raise ConfigError(f"cannot enumerate format files: {exc}") from exc
 
-    tools = {name: _tool(root, name) for name in sorted({_TOOLS[file.suffix] for file in files})}
+    formatters = {"ruff": config.fmt.ruff, "svfmt": config.fmt.svfmt}
+    tools = {
+        name: _tool(root, name, formatters[name].command)
+        for name in sorted({_TOOLS[file.suffix] for file in files})
+    }
     sv_extra_args = _sv_extra_args() if "svfmt" in tools else []
     has_ruff_config = lru_cache(maxsize=None)(_has_ruff_config)
     preview = check or show_diff
@@ -255,11 +276,11 @@ def format_project(config: Config, paths: list[str], *, check: bool, show_diff: 
             original = path.read_bytes()
             if name == "ruff":
                 configured = any(has_ruff_config(root / parent) for parent in file.parents)
-                command = _ruff_command(tools[name], file, configured)
+                command = _ruff_command(tools[name], file, configured, config.fmt.ruff.args)
             else:
                 command = [
                     tools[name],
-                    *SVFMT_ARGS,
+                    *config.fmt.svfmt.args,
                     *sv_extra_args,
                     "--inplace=false",
                     "--stdin_name",
@@ -295,6 +316,8 @@ def format_project(config: Config, paths: list[str], *, check: bool, show_diff: 
         "changed": changed,
         "would_change": would_change,
     }
+    if skipped:
+        data["skipped"] = [path.as_posix() for path in skipped]
     if failed:
         data["failed"] = failed
     if show_diff:
@@ -304,6 +327,8 @@ def format_project(config: Config, paths: list[str], *, check: bool, show_diff: 
     else:
         for failure in failed:
             ui.error(f"{failure['file']}: {failure['stderr']}")
+        for path in skipped:
+            ui.warning(f"skipping {path.as_posix()} (fmt.exclude)")
         if show_diff:
             print("".join(diffs), end="", flush=True)
         elif preview:

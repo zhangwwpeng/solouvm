@@ -361,6 +361,12 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
     p = _add_sub(sub, "check", "check", handlers, common, "Run fast compile checks")
     p.add_argument("--where", choices=("local", "remote"), default=None)
     p.add_argument("--format", dest="fmt", choices=("text", "gcc", "json"), default="text")
+    p.add_argument(
+        "--linters",
+        action="append",
+        default=[],
+        help="Enable local SV linters (verible, svlint, verilator); comma-separated or repeatable",
+    )
 
     # Monitoring, logs, post-run
     p = _add_sub(sub, "status", "status", handlers, common, "Show run progress")

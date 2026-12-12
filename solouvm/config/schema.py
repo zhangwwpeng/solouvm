@@ -15,6 +15,42 @@ from solouvm.model import Checks, Waiver
 from solouvm.seeds import parse_seeds
 from solouvm.units import parse_duration
 
+CHECK_LINTERS = ("verible", "svlint", "verilator")
+
+SVFMT_DEFAULT_ARGS = (
+    "--failsafe_success=false",
+    "--verify_convergence=false",
+    "--column_limit",
+    "120",
+    "-indentation_spaces",
+    "4",
+    "--alignment_group_boundary",
+    "blank-lines-and-separator-comments",
+    "--assignment_statement_alignment=align",
+    "--case_items_alignment=align",
+    "--class_member_variable_alignment=align",
+    "--distribution_items_alignment=align",
+    "--enum_assignment_statement_alignment=align",
+    "--formal_parameters_alignment=align",
+    "--module_parameter_align_commas",
+    "--module_net_variable_alignment=align",
+    "--named_parameter_alignment=align",
+    "--named_parameter_align_closing_parentheses",
+    "--named_port_alignment=align",
+    "--named_port_align_closing_parentheses",
+    "--named_connection_min_spacing=4",
+    "--port_declarations_alignment=align",
+    "--module_port_align_commas",
+    "--struct_union_members_alignment=align",
+    "--formal_parameters_indentation=indent",
+    "--named_parameter_indentation=indent",
+    "--named_port_indentation=indent",
+    "--port_declarations_indentation=indent",
+    "--port_declarations_right_align_packed_dimensions=true",
+    "--max_dimension_padding=3",
+    "--port_declarations_right_align_unpacked_dimensions=true",
+)
+
 # ------------------------------------------------ 默认值（与 config.md §2.2 ~ §2.10 逐项对应）
 
 # None 表示"必填"或"无默认值"；必填键在合并后检查
@@ -60,6 +96,14 @@ DEFAULTS: dict[str, object] = {
         "uvm_src": "${UVM_HOME}/src",
         "exclude": [],
         "where": "auto",
+        "linters": [],
+        "linter_args": {},
+        "svlint_config": None,
+    },
+    "fmt": {
+        "exclude": [],
+        "svfmt": {"command": None, "args": list(SVFMT_DEFAULT_ARGS)},
+        "ruff": {"command": None, "args": []},
     },
     "case_dirs": [],
     "system_doc": [],
@@ -191,6 +235,12 @@ def v_choice(*choices: object) -> Validator:
         return value
 
     return check
+
+
+def v_check_linters(path: str, value: object) -> object:
+    items = v_str_list(path, value)
+    check = v_choice(*CHECK_LINTERS)
+    return [check(path, item) for item in items]  # type: ignore[union-attr]
 
 
 def v_duration(path: str, value: object) -> object:
@@ -340,6 +390,17 @@ SPEC: dict[str, object] = {
         "uvm_src": v_str,
         "exclude": v_str_list,
         "where": v_choice("local", "remote", "auto"),
+        "linters": v_check_linters,
+        "linter_args": dict.fromkeys(CHECK_LINTERS, v_str_list),
+        "svlint_config": v_optional(v_nonempty_str, "non-empty str"),
+    },
+    "fmt": {
+        "exclude": v_str_list,
+        "svfmt": {
+            "command": v_optional(v_nonempty_str, "non-empty str"),
+            "args": v_optional(v_str_list, "list[str]"),
+        },
+        "ruff": {"command": v_optional(v_nonempty_str, "non-empty str"), "args": v_str_list},
     },
     "case_dirs": v_str_list,
     "system_doc": v_str_list,
@@ -458,6 +519,35 @@ class CheckConfig:
     where: str = "auto"
     enabled: bool = True
     reason: str = ""
+    linters: list[str] = field(default_factory=list)
+    linter_args: dict[str, list[str]] = field(default_factory=dict)
+    svlint_config: str | None = None
+
+
+@dataclass
+class FormatterConfig:
+    command: str | None = None
+    args: list[str] = field(default_factory=list)
+
+
+@dataclass
+class FmtConfig:
+    exclude: list[str] = field(default_factory=list)
+    svfmt: FormatterConfig = field(
+        default_factory=lambda: FormatterConfig(args=list(SVFMT_DEFAULT_ARGS))
+    )
+    ruff: FormatterConfig = field(default_factory=FormatterConfig)
+
+    def __post_init__(self) -> None:
+        if isinstance(self.svfmt, dict):
+            values = self.svfmt
+            args = values.get("args")
+            self.svfmt = FormatterConfig(
+                command=values.get("command"),
+                args=list(SVFMT_DEFAULT_ARGS) if args is None else args,
+            )
+        if isinstance(self.ruff, dict):
+            self.ruff = FormatterConfig(**self.ruff)
 
 
 @dataclass
@@ -625,6 +715,7 @@ class Config:
     _pkg_uses: dict[str, tuple[PackageUse, ...]] = field(default_factory=dict, repr=False)
     gates: dict[str, GateConfig] = field(default_factory=dict)
     hooks: HooksConfig = field(default_factory=HooksConfig)
+    fmt: FmtConfig = field(default_factory=FmtConfig)
 
     @property
     def pkg_use(self) -> tuple[PackageUse, ...]:

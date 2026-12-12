@@ -17,6 +17,7 @@ from pathlib import Path
 
 from solouvm import __version__, hooks, output, pipeline, runtime, ui
 from solouvm.check import CheckResult, format_check_result, run_check
+from solouvm.check.linters import run_linters, select_linters
 from solouvm.check.slang import REMOTE_FALLBACK_WARNING
 from solouvm.cli_parser import Handler, build_parser
 from solouvm.collect import collect_cases, collect_cases_with_sources
@@ -1087,6 +1088,7 @@ def _cmd_rerun(args: argparse.Namespace) -> int:
 
 def _cmd_check(args: argparse.Namespace) -> int:
     config = args.project_config
+    linters = select_linters(config.check, args.linters)
     if config.check.enabled:
         config, provider, flist = _collect_execution_files(args)
         res, code = run_check(
@@ -1096,6 +1098,17 @@ def _cmd_check(args: argparse.Namespace) -> int:
             where=args.where,
             fmt=args.fmt,
         )
+        if linters:
+            res.linters = run_linters(config, flist, linters)
+            for name, linter in res.linters.items():
+                if linter.skip_reason:
+                    continue
+                res.layers.append(name)
+                res.diagnostics.extend(linter.diagnostics)
+                res.error_count += linter.errors
+                res.warning_count += linter.warnings
+                if linter.errors:
+                    res.ok, code = False, 2
     else:
         res, code = (
             CheckResult(

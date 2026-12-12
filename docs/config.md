@@ -122,6 +122,7 @@ CFG = {
 | `providers` | dict | `{}` | 命名 provider，见 2.8 | H-01a |
 | `provider` | str | `"local"` | 默认使用哪个 provider；通常留给 `solouvm.local.py` 设置 | |
 | `check` | dict | 见 2.9 | fast compile 参数 | E |
+| `fmt` | dict | 见 2.14 | `solouvm fmt` 的文件排除规则和格式化工具配置 | |
 | `case_dirs` | list[str] | `[]` | 自动收集 `cases/*.py` 的目录 | M-15 |
 | `pkgs` | dict | 隐式 `project` | 包声明，见 §2.6 | |
 | `use` | list | `[use("project")]`（省略 `pkgs` 时） | 生效包列表，显式声明 `pkgs` 时在全局或每个实例提供 | |
@@ -421,13 +422,20 @@ push 按显式清单进行（H-08、H-09）：
 
 | 键 | 默认值 | 说明 |
 |----|--------|------|
-| `enabled` | `True` | 是否启用 slang 静态检查；可在顶层或单个仿真器实例中设为 `False` 以友好跳过（如加密 VIP 实例） |
+| `enabled` | `True` | 是否运行 `solouvm check`。可在顶层或单个仿真器实例中设为 `False` 以跳过检查 |
 | `reason` | `""` | `enabled=False` 时打印的跳过原因说明 |
 | `slang` | `"slang"` | slang 可执行文件 |
 | `slang_args` | `[]` | 追加参数，如 `["-Wno-unused"]` |
 | `uvm_src` | `"${UVM_HOME}/src"` | UVM 源码目录，slang 解析 `uvm_pkg` 时需要（E-11） |
-| `exclude` | `[]` | 不交给 slang 的文件 glob（加密 IP 等） |
-| `where` | `"auto"` | `local` / `remote` / `auto`（A 上有 slang 就本地跑） |
+| `exclude` | `[]` | slang 和单文件检查共用的文件排除 glob（加密 IP 等） |
+| `where` | `"auto"` | slang 的运行位置 `local` / `remote` / `auto`（A 上有 slang 就本地跑） |
+| `linters` | `[]` | 在 A 端额外运行的单文件检查，可选 `verible`、`svlint`、`verilator` |
+| `linter_args` | `{}` | 按工具指定完整参数列表，显式的空列表也会替换默认参数 |
+| `svlint_config` | `None` | `.svlint.toml` 的项目根相对路径或绝对路径。`None` 时由 svlint 按自身规则查找配置 |
+
+Verible 默认使用 `--parse_fatal=false --lint_fatal=false --rules=-always-comb,-parameter-name-style,-parameter-type-name-style,-line-length`。svlint 默认使用 `--oneline`。Verilator 默认使用 `-sv -Wall --bbox-sys --bbox-unsup --lint-only -Wno-MODMISSING -Wno-PROCASSINIT`。
+
+启用的工具逐个检查展开的编译清单中项目自有的 `.sv` 和 `.v` 文件（包括 `-v` 指定的文件），并应用 `check.exclude`。`.svh` 和 `.vh` 作为 include 依赖参与解析。输入过滤跳过外部包、托管 Git 包以及 `.solouvm`、`.git`、`build`、`dist`、`node_modules`、`__pycache__` 目录。没有符合条件的文件时，可用工具报告 `ok`，计数为零。svlint 和 Verilator 自动接收文件清单、项目及默认构建的 include 目录和宏定义，单文件报告只收录项目检查范围内的诊断。Verible 的预处理诊断按告警计数。工具在本地 `PATH` 中查找。
 
 ### 2.10 `triage`
 
@@ -495,6 +503,37 @@ CFG = {
 - 每次运行若未探测到 `build/dw` 输出树，人类输出会打印一条带开关名与原因的警告，`--json` 模式输出结构化 `hook_trust_no_output` 事件。
 - hook 脚本本身内容修改时，`.build-hook-key` 会随之变化并触发重编；但若 hook 外部生成的文件发生变化且未被文件清单追踪，构建缓存不会自动感知，需要时请显式传 `--rebuild`。
 - `--rebuild` 仍强制重编；`--no-hooks` 行为不变。
+
+### 2.14 `fmt`
+
+| 键 | 类型 | 默认值 | 说明 |
+|----|------|--------|------|
+| `exclude` | list[str] | `[]` | `solouvm fmt` 的文件排除 glob |
+| `svfmt.command` | str \| None | `None` | svfmt 可执行文件路径，`None` 启用自动查找 |
+| `svfmt.args` | list[str] \| None | 团队参数，见 [CLI 参考](cli.md#solouvm-fmt) | 显式列表整体替换团队参数，`[]` 使用工具自身默认值，`None` 恢复团队参数 |
+| `ruff.command` | str \| None | `None` | Ruff 可执行文件路径，`None` 启用自动查找 |
+| `ruff.args` | list[str] | `[]` | 追加到 `ruff format` 调用的选项 |
+
+`command` 接受绝对路径和项目根相对路径，支持 `~`。指定的路径必须可执行。自动模式下，svfmt 依次查找 `SOLOUVM_SVFMT` 和 `PATH`，Ruff 依次查找 `SOLOUVM_RUFF`、项目 `.venv/bin/ruff` 和 `PATH`。`args` 每项是一个独立参数，值含空格时仍放在一个字符串中。可用 `solouvm config fmt --json` 查询生效值及来源。
+
+`exclude` 按大小写匹配完整的项目根相对路径，分隔符使用 `/`。Python（ruff）和 SystemVerilog（svfmt）共用这份列表。下面是一段可选配置。
+
+```python
+CFG = {
+    # ...
+    "fmt": {
+        "exclude": ["**/generated_*.sv"],
+        "svfmt": {"args": ["--column_limit", "80"]},
+        "ruff": {"command": ".venv/bin/ruff", "args": ["--line-length", "120"]},
+    },
+}
+```
+
+- `*`、`?` 和 `[...]` 在单个路径片段内匹配。例如 `rtl/*.v` 只匹配 `rtl/` 的直属文件。
+- 单独的 `**` 片段匹配零层或多层。例如 `rtl/**/*.v` 同时匹配 `rtl/top.v` 和 `rtl/ip/core.v`，`**/generated_*.sv` 同时匹配项目根和子目录中的生成文件。
+- `verif/svt_tb/**` 排除该目录下所有层级的文件。
+
+高优先级配置中的 `fmt.exclude` 整体替换低优先级的列表。设为 `[]` 可清空该配置项。显式传入被排除的文件或被 `/**` 整体排除的目录时，命令会给出跳过提示，详见 [cli.md](cli.md#solouvm-fmt)。
 
 ## 3. 本地配置覆盖
 

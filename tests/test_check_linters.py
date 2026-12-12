@@ -1,0 +1,320 @@
+"""Checks for optional local linters and their CLI reports."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import shutil
+from pathlib import Path
+
+import pytest
+
+from solouvm.cli import main
+
+
+def _tool(path: Path, commands: str) -> None:
+    path.write_text(f"#!/bin/sh\n{commands}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _project(root: Path, *, check: dict | None = None) -> Path:
+    slang = root / "slang-stub"
+    _tool(slang, "printf '[]\\n'")
+    config = {
+        "default_simulator": "questa",
+        "simulators": [{"name": "questa", "builtin": "questa"}],
+        "top": "check_top",
+        "check": {"slang": str(slang), "where": "local", "uvm_src": "", **(check or {})},
+    }
+    path = root / "solouvm.conf.py"
+    path.write_text(f"CFG = {config!r}\n", encoding="utf-8")
+    return path
+
+
+def _filelist(root: Path, entries: list[str]) -> None:
+    (root / "filelist.py").write_text(f"FILES = {{'rtl': {entries!r}}}\n", encoding="utf-8")
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", str(bin_dir))
+    _filelist(tmp_path, ["check_top.sv"])
+    (tmp_path / "check_top.sv").write_text("module check_top; endmodule\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_linter_report_and_arguments(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = _project(
+        project,
+        check={
+            "linters": ["verible"],
+            "linter_args": {"verible": ["--rules=-line-length"], "svlint": []},
+            "svlint_config": "lint rules.toml",
+            "exclude": ["**/excluded.sv"],
+        },
+    )
+    (project / "inc").mkdir()
+    _filelist(
+        project,
+        ["+incdir+inc", "+define+FLAG=2", "check_top.sv", "excluded.sv", "ignored.txt"],
+    )
+    for path in ("excluded.sv", "ignored.txt", "lint rules.toml"):
+        (project / path).touch()
+    tools = {
+        "verible-verilog-lint": (
+            "check_top.sv:2:4-9: Remove trailing spaces. [Style: trailing-spaces]\n"
+            'check_top.sv:3:2: preprocessing error at token "`ifdef"\n',
+            0,
+        ),
+        "svlint": (
+            "\x1b[91mFail\x1b[0m: default_nettype_none\n   --> check_top.sv:1:1\n",
+            1,
+        ),
+        "verilator": (
+            "%Warning-UNUSEDSIGNAL: check_top.sv:4:7: Signal is not used\n"
+            "%Error: Exiting due to 1 warning(s)\n",
+            1,
+        ),
+    }
+    for binary, (diagnostic, code) in tools.items():
+        _tool(
+            project / "bin" / binary,
+            f"printf '%s\\n' \"$@\" >> {binary}.args\n"
+            f"printf '%s' {shlex.quote(diagnostic)} >&2\nexit {code}",
+        )
+    argv = [
+        "-c",
+        str(config),
+        "check",
+        "--linters",
+        "svlint,verilator",
+        "--linters",
+        "verible",
+    ]
+    assert main([*argv, "--json"]) == 2
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["ok"] is False
+    assert data["layers"] == ["slang", "verible", "svlint", "verilator"]
+    assert (data["error_count"], data["warning_count"]) == (1, 3)
+    assert [item["linter"] for item in data["diagnostics"]] == [
+        "verible",
+        "verible",
+        "svlint",
+        "verilator",
+    ]
+    assert [item["col"] for item in data["diagnostics"]] == [4, 2, 1, 7]
+    assert {
+        name: (result["status"], result["errors"], result["warnings"])
+        for name, result in data["linters"].items()
+    } == {"verible": ("ok", 0, 2), "svlint": ("failed", 1, 0), "verilator": ("ok", 0, 1)}
+    assert (project / "verible-verilog-lint.args").read_text().splitlines() == [
+        "--rules=-line-length",
+        "check_top.sv",
+    ]
+    assert (project / "svlint.args").read_text().splitlines() == [
+        "--config",
+        "lint rules.toml",
+        "-I",
+        "inc",
+        "-D",
+        "FLAG=2",
+        "check_top.sv",
+    ]
+    assert (project / "verilator.args").read_text().splitlines() == [
+        "-sv",
+        "-Wall",
+        "--bbox-sys",
+        "--bbox-unsup",
+        "--lint-only",
+        "-Wno-MODMISSING",
+        "-Wno-PROCASSINIT",
+        "-Iinc",
+        "-DFLAG=2",
+        "check_top.sv",
+    ]
+
+    assert main(argv) == 2
+    text = capsys.readouterr().out
+    assert "check_top.sv:1:1: [svlint] error: default_nettype_none" in text
+    assert "slang: 0 errors, 0 warnings" in text
+    assert text.splitlines()[-3:] == [
+        "verible: 0 errors, 2 warnings",
+        "svlint: 1 error, 0 warnings",
+        "verilator: 0 errors, 1 warning",
+    ]
+
+
+def test_linter_selection_errors_and_skips(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["-c", str(_project(project)), "check"]
+    assert main([*argv, "--format", "json"]) == 0
+    default_data = json.loads(capsys.readouterr().out)
+    assert "linters" not in default_data
+    assert default_data["layers"] == ["slang"]
+
+    _project(project, check={"linters": ["svlint"]})
+    assert main([*argv, "--format", "json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is True
+    assert data["linters"]["svlint"] == {
+        "status": "skipped",
+        "errors": 0,
+        "warnings": 0,
+        "diagnostics": [],
+    }
+    assert main(argv) == 0
+    assert "svlint: skipped (svlint not found on PATH)" in capsys.readouterr().out
+
+    assert main([*argv, "--json", "--linters", "svlint"]) == 2
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == "CHECK_UNAVAILABLE"
+    assert "svlint" in error["message"]
+
+    assert main([*argv, "--json", "--linters", "doesnotexist"]) == 2
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == "CFG_INVALID"
+    assert "doesnotexist" in error["message"]
+    assert "verible, svlint, verilator" in error["message"]
+
+    _project(project, check={"linters": ["doesnotexist"]})
+    assert main([*argv, "--json"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "CFG_INVALID"
+
+
+def test_linter_checks_only_project_compile_sources(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    external = project.parent / "external-ip"
+    external.mkdir()
+    external_source = external / "external.sv"
+    external_source.touch()
+    for path in (
+        ".solouvm/packages/managed/managed.svh",
+        ".git/ignored.sv",
+        "rtl/build/generated.v",
+        "dist/ignored.vh",
+        "node_modules/ignored.sv",
+        "__pycache__/ignored.sv",
+        "mirror/mirrored.sv",
+        "local/local.sv",
+        "manifest/expanded.sv",
+        "manifest/library.v",
+        "headers/listed.svh",
+        "headers/listed.vh",
+        "headers/unlisted.svh",
+        "unlisted.sv",
+        "skip/excluded.sv",
+    ):
+        source = project / path
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.touch()
+    (project / "linked_external.sv").symlink_to(external_source)
+    (project / "linked_managed.svh").symlink_to(".solouvm/packages/managed/managed.svh")
+    (project / "manifest/sources.f").write_text("expanded.sv\n-v library.v\n", encoding="utf-8")
+    _filelist(
+        project,
+        [
+            "check_top.sv",
+            "-F manifest/sources.f",
+            "headers/listed.svh",
+            "headers/listed.vh",
+            "skip/excluded.sv",
+            "rtl/build/generated.v",
+        ],
+    )
+    config = _project(project, check={"linters": ["verilator"], "exclude": ["skip/**"]})
+    packages = {
+        "project": {"path": "."},
+        "local": {"path": "local", "files": ["local.sv"]},
+        "mirror": {"path": "mirror", "b_path": "/remote/mirror", "files": ["mirrored.sv"]},
+        "external": {
+            "path": str(external),
+            "b_path": "/remote/external",
+            "files": ["external.sv"],
+        },
+    }
+    with config.open("a") as stream:
+        stream.write(f"CFG['pkgs'] = {packages!r}\n")
+        stream.write("CFG['use'] = [use(name) for name in CFG['pkgs']]\n")
+    excluded_diagnostics = "\n".join(
+        f"%Error: {path}:1:1: from an excluded include"
+        for path in (
+            str(external_source),
+            "mirror/mirrored.sv",
+            ".solouvm/packages/managed/managed.svh",
+            "linked_managed.svh",
+            "skip/excluded.sv",
+        )
+    )
+    _tool(
+        project / "bin" / "verilator",
+        "for source do :; done\n"
+        "printf '%s\\n' \"$source\" >> lint-targets\n"
+        f"printf '%s\\n' {shlex.quote(excluded_diagnostics)} >&2\n"
+        "printf '%%Warning: %s:2:1: project warning\\n' \"$source\" >&2\n"
+        "exit 1",
+    )
+
+    assert main(["-c", str(config), "check", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)["data"]["linters"]["verilator"]
+    check_file = (project / ".solouvm/check/questa/check.f").read_text()
+    assert str(external_source.resolve()) in check_file
+    assert str((project / "mirror/mirrored.sv").resolve()) in check_file
+    assert "headers/listed.svh" in check_file
+    assert "headers/listed.vh" in check_file
+    assert "rtl/build/generated.v" in check_file
+    expected = ["check_top.sv", "manifest/expanded.sv", "local/local.sv", "manifest/library.v"]
+    assert (project / "lint-targets").read_text().splitlines() == expected
+    assert [item["file"] for item in report["diagnostics"]] == expected
+    assert (report["status"], report["errors"], report["warnings"]) == ("ok", 0, len(expected))
+
+
+def test_linter_with_no_project_sources(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = _project(project, check={"linters": ["verible"]})
+    (project / "only_header.svh").touch()
+    _filelist(project, ["only_header.svh"])
+    _tool(project / "bin" / "verible-verilog-lint", ": > linter-ran\nexit 1")
+    assert main(["-c", str(config), "check", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)["data"]["linters"]
+    assert report == {"verible": {"status": "ok", "errors": 0, "warnings": 0, "diagnostics": []}}
+    assert not (project / "linter-ran").exists()
+
+
+@pytest.mark.parametrize("name", ["svlint", "verilator"])
+def test_real_linter_include_and_define(
+    name: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if shutil.which(name) is None:
+        pytest.skip(f"{name} is not installed")
+    config = _project(tmp_path, check={"svlint_config": str(tmp_path / "rules.toml")})
+    (tmp_path / "rules.toml").write_text("[rules]\n", encoding="utf-8")
+    (tmp_path / "inc").mkdir()
+    (tmp_path / "inc" / "defs.svh").write_text(
+        "`ifndef EXPECTED_MACRO\n  logic = ;\n`endif\n", encoding="utf-8"
+    )
+    (tmp_path / "check_top.sv").write_text(
+        'module check_top;\n  `include "defs.svh"\nendmodule\n', encoding="utf-8"
+    )
+    argv = ["-c", str(config), "check", "--linters", name, "--json"]
+
+    _filelist(tmp_path, ["check_top.sv"])
+    assert main(argv) == 2
+    data = json.loads(capsys.readouterr().out)["data"]["linters"][name]
+    assert any("include" in item["message"] for item in data["diagnostics"])
+
+    _filelist(tmp_path, ["+incdir+inc", "check_top.sv"])
+    assert main(argv) == 2
+    data = json.loads(capsys.readouterr().out)["data"]["linters"][name]
+    assert any(
+        "parse error" in item["message"] or "syntax error" in item["message"]
+        for item in data["diagnostics"]
+    )
+
+    _filelist(tmp_path, ["+incdir+inc", "+define+EXPECTED_MACRO", "check_top.sv"])
+    assert main(argv) == 0
+    data = json.loads(capsys.readouterr().out)["data"]["linters"][name]
+    assert data["status"] == "ok"
+    assert data["errors"] == 0

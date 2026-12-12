@@ -35,6 +35,7 @@ from solouvm.providers.base import log_command
 from solouvm.providers.transport_local import LocalTransport
 
 if TYPE_CHECKING:
+    from solouvm.check.linters import LinterResult
     from solouvm.collect.files import FileEntry, FileList
     from solouvm.config.schema import Config
     from solouvm.providers.base import Provider, Transport
@@ -80,7 +81,7 @@ _MISSING_BIN_PATTERNS: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class CheckDiagnostic:
-    """Single diagnostic from the slang check."""
+    """Single diagnostic from a check tool."""
 
     file: str
     line: int
@@ -88,10 +89,11 @@ class CheckDiagnostic:
     severity: str
     message: str
     hint: str | None = None
+    linter: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Serialize diagnostic to a JSON-compatible dict."""
-        return {
+        data: dict[str, object] = {
             "file": self.file,
             "line": self.line,
             "col": self.col,
@@ -99,6 +101,9 @@ class CheckDiagnostic:
             "message": self.message,
             "hint": self.hint,
         }
+        if self.linter is not None:
+            data["linter"] = self.linter
+        return data
 
 
 @dataclass
@@ -118,10 +123,11 @@ class CheckResult:
     skipped: bool = False
     skip_reason: str = ""
     sim: str = ""
+    linters: dict[str, LinterResult] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         """Serialize result to a deterministic JSON-compatible dict."""
-        return {
+        data: dict[str, object] = {
             "schema": 1,
             "ok": self.ok,
             "status": "skipped" if self.skipped else ("passed" if self.ok else "failed"),
@@ -138,6 +144,9 @@ class CheckResult:
             "warnings": list(self.warnings),
             "diagnostics": [diag.to_dict() for diag in self.diagnostics],
         }
+        if self.linters:
+            data["linters"] = {name: linter.to_dict() for name, linter in self.linters.items()}
+        return data
 
 
 def resolve_in_root(root: Path, resolved_root: Path, raw: str) -> tuple[str, bool]:
@@ -990,6 +999,10 @@ def run_slang(
 
 
 def _format_diag_line(diag: CheckDiagnostic, *, gcc_mode: bool) -> str:
+    if diag.linter is not None:
+        return (
+            f"{diag.file}:{diag.line}:{diag.col}: [{diag.linter}] {diag.severity}: {diag.message}"
+        )
     if diag.file and diag.line > 0:
         loc = f"{diag.file}:{diag.line}:{diag.col}" if diag.col > 0 else f"{diag.file}:{diag.line}"
     elif diag.file:
@@ -1036,9 +1049,18 @@ def format_check_result(result: CheckResult, fmt: str = "text") -> str:
         lines.append("check: unavailable")
         return "\n".join(lines)
 
-    err_word = "1 error" if result.error_count == 1 else f"{result.error_count} errors"
-    warn_word = "1 warning" if result.warning_count == 1 else f"{result.warning_count} warnings"
+    errors = result.error_count - sum(linter.errors for linter in result.linters.values())
+    warnings = result.warning_count - sum(linter.warnings for linter in result.linters.values())
+    err_word = "1 error" if errors == 1 else f"{errors} errors"
+    warn_word = "1 warning" if warnings == 1 else f"{warnings} warnings"
     lines.append(
         f"slang: {err_word}, {warn_word} in {result.duration_s:.1f}s ({result.files_checked} files)"
     )
+    for name, linter in result.linters.items():
+        if linter.skip_reason:
+            lines.append(f"{name}: skipped ({linter.skip_reason})")
+        else:
+            err_word = "1 error" if linter.errors == 1 else f"{linter.errors} errors"
+            warn_word = "1 warning" if linter.warnings == 1 else f"{linter.warnings} warnings"
+            lines.append(f"{name}: {err_word}, {warn_word}")
     return "\n".join(lines)

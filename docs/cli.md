@@ -15,8 +15,8 @@ solouvm [全局参数] <命令> [命令参数]
 | 码 | 含义 |
 |----|------|
 | 0 | 成功；对回归类命令表示全部通过（含 xfail） |
-| 1 | 有不算通过的结果：fail / timeout / killed / error / incomplete / xpass / false_pass；`check` 发现代码错误；`lint-style` 发现违规；`fmt --check` 或 `fmt --diff` 发现格式差异；`triage status` 有未审查的任务 |
-| 2 | 配置、环境或编译错误；选择条件为空；角色不允许；hook 抛出异常 |
+| 1 | 有不算通过的结果：fail / timeout / killed / error / incomplete / xpass / false_pass；slang 检查发现错误；`lint-style` 发现违规；`fmt --check` 或 `fmt --diff` 发现格式差异；`triage status` 有未审查的任务 |
+| 2 | 配置、环境或编译错误；单文件 linter 检查发现错误；选择条件为空；角色不允许；hook 抛出异常 |
 | 130 | 被 Ctrl-C 中断 |
 
 ### 1.2 全局参数
@@ -293,15 +293,19 @@ fifo_reset   V1     -              0  gap
 
 `--check` 和 `--diff` 均为只读。`fmt` 跳过 main hook。Git 工程中的目录按 Git 跟踪文件筛选，其他工程递归扫描。显式指定的文件也可处理尚未跟踪的文件。外部包目录与指向项目外的路径不参与格式化，扫描跳过符号链接及 `.git`、`.venv`、`venv`、`env`、`__pycache__`、`.solouvm`、`build`、`dist`、`node_modules`。
 
-Python 优先使用 `SOLOUVM_RUFF`，其次使用项目 `.venv/bin/ruff`，最后使用 `PATH` 上的 `ruff`。存在 `ruff.toml`、`.ruff.toml` 或 `pyproject.toml` 中的 `[tool.ruff]` 配置时由 Ruff 处理，其他项目默认 100 列。SystemVerilog 优先使用 `SOLOUVM_SVFMT`，其次使用 `PATH` 上的 `svfmt`。
+`fmt.exclude` 默认是 `[]`，可配置按项目根相对路径匹配的排除 glob。命中的文件在读取源码和调用格式化工具之前就被过滤。`--check` 计数、`--diff` 补丁和 JSON 的 `data.files` 均省略这些文件。显式传入被排除的文件或整个排除目录时，终端在 stderr 提示 `skipping PATH (fmt.exclude)`，JSON 则在 `data.skipped` 数组中列出项目根相对路径。跳过本身的退出码为 0。匹配规则见 [config.md](config.md) §2.14。
+
+`fmt.ruff.command` 和 `fmt.svfmt.command` 可直接选择可执行文件。默认值 `None` 启用自动查找。Ruff 依次使用 `SOLOUVM_RUFF`、项目 `.venv/bin/ruff` 和 `PATH` 上的 `ruff`。svfmt 依次使用 `SOLOUVM_SVFMT` 和 `PATH` 上的 `svfmt`。
+
+`fmt.ruff.args` 追加选项到 `ruff format`，例如 `["--line-length", "120"]`。显式列宽优先。省略列宽选项时，Ruff 使用 `ruff.toml`、`.ruff.toml` 或 `pyproject.toml` 中的 `[tool.ruff]` 配置。检测不到这些配置时，`solouvm fmt` 传入 100 列作为回退值。
 
 命令成功返回 0。所选文件需要的工具缺失时返回 2 和 `TOOL_MISSING`，并提示安装位置或环境变量。单文件处理失败时继续处理其余文件，最终返回 2，JSON 的 `data.failed` 通过 `file` 和 `stderr` 记录失败。
 
 格式化 SystemVerilog 时，`fmt` 直接把原文从 stdin 交给 `svfmt`，并通过 `--stdin_name` 传入项目相对路径；不扫描 include 链、不收集宏，也不传 `--define`/`--incdir`。依赖 include 中宏定义的文件由 `svfmt` 自行解析，失败时记入 `data.failed` 并保留原文件，最终返回 2。
 
-使用 `SOLOUVM_SVFMT_ARGS` 可按空格追加 svfmt 选项，支持引号保留值中的空格。例如 `SOLOUVM_SVFMT_ARGS='--column_limit 110' solouvm fmt --check`。
+`fmt.svfmt.args` 的显式列表整体替换团队参数。`[]` 使用工具自身默认值，省略该键或设为 `None` 时使用下面的团队参数。`SOLOUVM_SVFMT_ARGS` 仍追加到生效的参数列表之后，支持引号保留值中的空格。`--inplace=false` 和 stdin 所需参数由 `fmt` 添加。
 
-`svfmt` 使用团队 Neovim 配置中的参数，通过 `--stdin_name` 接收项目相对路径。
+默认团队参数来自团队 Neovim 配置。
 
 ```text
 --failsafe_success=false
@@ -402,14 +406,17 @@ gen → push → build → run → judge → report。两者流程相同，区�
 
 ### `solouvm check`（M3）
 
-fast compile：slang 检查。详见 [fast-compile.md](fast-compile.md)。
+`check` 用 slang 检查整个编译清单，还可在本地用 Verible、svlint 和 Verilator 逐个检查编译清单中项目自有的 `.sv` 和 `.v` 文件。`.svh` 和 `.vh` 作为 include 依赖参与解析。单文件检查默认关闭，并跳过第三方包和构建目录。slang 的用法见 [fast-compile.md](fast-compile.md)。
 
 | 参数 | 说明 |
 |------|------|
-| `--where local\|remote` | 覆盖 `check.where` |
-| `--format text\|gcc\|json` | 诊断输出格式；`gcc` 为 `file:line:col: error: msg`，便于编辑器解析（E-10） |
+| `--where local\|remote` | 覆盖 slang 的 `check.where` |
+| `--format text\|gcc\|json` | 诊断输出格式。`gcc` 输出诊断行，便于编辑器解析（E-10） |
+| `--linters NAME[,NAME...]` | 启用 `verible`、`svlint` 或 `verilator`，可重复指定。与 `check.linters` 取并集 |
 
-发现代码错误时退出码 1；slang 无法运行时退出码 2。
+例如 `solouvm check --linters verible,svlint --linters verilator` 会启用三个工具。仅在配置中启用的工具缺失时记为 `skipped`。显式指定的工具缺失、名称无效、slang 无法运行或单文件检查出现错误时退出码为 2。只有 slang 报出错误时退出码为 1。
+
+单文件诊断的文本格式为 `file:line:col: [linter] severity: message`。默认文本末尾按工具汇总计数。`--json` 的 `data.linters` 按工具提供 `status`（`ok`、`skipped` 或 `failed`）、`errors`、`warnings`、`diagnostics`。`--format json` 将同一份数据直接输出。
 
 ## 5. 运行中与运行后
 
