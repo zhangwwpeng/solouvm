@@ -397,8 +397,9 @@ def _resolve_uvm_lines(
     config: Config,
     root: Path,
     resolved_root: Path,
-    provider: Provider,
+    provider: Provider | None,
     expand_local: bool,
+    base_rel: str,
 ) -> list[str]:
     raw_uvm = config.check.uvm_src.strip()
     if not raw_uvm:
@@ -426,7 +427,7 @@ def _resolve_uvm_lines(
         if is_outside:
             formatted = Path(os.path.normpath(str(uvm_dir))).as_posix()
         else:
-            formatted = relpath(root_rel, check_path(config.active_simulator))
+            formatted = relpath(root_rel, base_rel)
         pkg_path = posixpath.join(formatted, "uvm_pkg.sv")
         return [f"+incdir+{formatted}", pkg_path]
 
@@ -441,6 +442,7 @@ def _resolve_uvm_lines(
         return [f"+incdir+{formatted}", f"{formatted}/uvm_pkg.sv"]
 
     uvm_pkg_probe = posixpath.join(raw_uvm.rstrip("/"), "uvm_pkg.sv")
+    assert provider is not None
     if not provider.transport.exists(uvm_pkg_probe):
         return []
     formatted = format_check_path(
@@ -448,7 +450,7 @@ def _resolve_uvm_lines(
         resolved_root,
         raw_uvm,
         expand_local=False,
-        base_rel=check_path(config.active_simulator),
+        base_rel=base_rel,
     )
     return [f"+incdir+{formatted}", posixpath.join(formatted, "uvm_pkg.sv")]
 
@@ -462,11 +464,29 @@ def generate_check_dotf(
 ) -> tuple[Path, int]:
     """Generate ``.solouvm/check/check.f`` and return ``(path, files_checked)``."""
     root = Path(os.path.normpath(Path(config.root).absolute()))
-    resolved_root = root.resolve()
     check_rel = check_path(config.active_simulator)
     check_dir = root / check_rel
     check_dir.mkdir(parents=True, exist_ok=True)
 
+    lines, count = _check_file_lines(
+        config, files, provider=provider, expand_local=expand_local, base_rel=check_rel
+    )
+    dotf_path = check_dir / "check.f"
+    dotf_path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    return dotf_path, count
+
+
+def _check_file_lines(
+    config: Config,
+    files: FileList,
+    *,
+    provider: Provider | None = None,
+    expand_local: bool = True,
+    base_rel: str = ".",
+) -> tuple[list[str], int]:
+    """Render the selected compile inputs relative to the tool's working directory."""
+    root = Path(os.path.normpath(Path(config.root).absolute()))
+    resolved_root = root.resolve()
     exclude_pats = [_expand_if_needed(pat) if expand_local else pat for pat in config.check.exclude]
     files = package_files(config, files, local=expand_local)
     if isinstance(files, PkgFileList):
@@ -498,7 +518,7 @@ def generate_check_dotf(
             root=root,
             resolved_root=resolved_root,
             files=view,
-            base_rel=check_rel,
+            base_rel=base_rel,
             extra_defines=[_expand_if_needed(value) for value in defines]
             if expand_local
             else defines,
@@ -512,13 +532,11 @@ def generate_check_dotf(
             resolved_root=resolved_root,
             provider=provider,
             expand_local=expand_local,
+            base_rel=base_rel,
         )
-        dotf_path = check_dir / "check.f"
-        dotf_path.write_text(
-            "".join(f"{line}\n" for line in _dedupe_directives([*uvm_lines, *merged])),
-            encoding="utf-8",
+        return _dedupe_directives([*uvm_lines, *merged]), len(entries) + sum(
+            item.path is not None for item in libs
         )
-        return dotf_path, len(entries) + sum(item.path is not None for item in libs)
 
     outside_map = {entry.path: entry.outside_root for entry in files.entries}
 
@@ -529,7 +547,7 @@ def generate_check_dotf(
         lines.append(f"+define+{val}")
     for incdir in config.incdirs:
         formatted = format_check_path(
-            root, resolved_root, incdir, expand_local=expand_local, base_rel=check_rel
+            root, resolved_root, incdir, expand_local=expand_local, base_rel=base_rel
         )
         lines.append(f"+incdir+{formatted}")
 
@@ -540,6 +558,7 @@ def generate_check_dotf(
             resolved_root=resolved_root,
             provider=provider,
             expand_local=expand_local,
+            base_rel=base_rel,
         )
     )
 
@@ -551,7 +570,7 @@ def generate_check_dotf(
             lines.append(f"+define+{val}")
         for incdir in files.incdirs.get(group, []):
             formatted = format_check_path(
-                root, resolved_root, incdir, expand_local=expand_local, base_rel=check_rel
+                root, resolved_root, incdir, expand_local=expand_local, base_rel=base_rel
             )
             lines.append(f"+incdir+{formatted}")
         for lib in files.libs.get(group, []):
@@ -561,12 +580,12 @@ def generate_check_dotf(
                 if _is_excluded(target, exclude_pats):
                     continue
                 formatted = format_check_path(
-                    root, resolved_root, target, expand_local=expand_local, base_rel=check_rel
+                    root, resolved_root, target, expand_local=expand_local, base_rel=base_rel
                 )
                 lines.append(f"-v {formatted}")
             elif lib.startswith("-y "):
                 formatted = format_check_path(
-                    root, resolved_root, lib[3:], expand_local=expand_local, base_rel=check_rel
+                    root, resolved_root, lib[3:], expand_local=expand_local, base_rel=base_rel
                 )
                 lines.append(f"-y {formatted}")
             else:
@@ -580,15 +599,12 @@ def generate_check_dotf(
                 file_path,
                 expand_local=expand_local,
                 outside=outside_map.get(file_path),
-                base_rel=check_rel,
+                base_rel=base_rel,
             )
             lines.append(formatted)
             files_checked += 1
 
-    deduped = _dedupe_directives(lines)
-    dotf_path = check_dir / "check.f"
-    dotf_path.write_text("\n".join(deduped) + "\n" if deduped else "", encoding="utf-8")
-    return dotf_path, files_checked
+    return _dedupe_directives(lines), files_checked
 
 
 def _normalize_severity(raw: object) -> str | None:

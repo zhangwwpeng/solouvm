@@ -16,7 +16,7 @@ solouvm [全局参数] <命令> [命令参数]
 |----|------|
 | 0 | 成功；对回归类命令表示全部通过（含 xfail） |
 | 1 | 有不算通过的结果：fail / timeout / killed / error / incomplete / xpass / false_pass；slang 检查发现错误；`lint-style` 发现违规；`fmt --check` 或 `fmt --diff` 发现格式差异；`triage status` 有未审查的任务 |
-| 2 | 配置、环境或编译错误；单文件 linter 检查发现错误；选择条件为空；角色不允许；hook 抛出异常 |
+| 2 | 配置、环境或编译错误；linter 检查发现错误；选择条件为空；角色不允许；hook 抛出异常 |
 | 130 | 被 Ctrl-C 中断 |
 
 ### 1.2 全局参数
@@ -406,7 +406,7 @@ gen → push → build → run → judge → report。两者流程相同，区�
 
 ### `solouvm check`（M3）
 
-`check` 用 slang 检查整个编译清单，还可在本地用 Verible、svlint 和 Verilator 逐个检查编译清单中项目自有的 `.sv` 和 `.v` 文件。`.svh` 和 `.vh` 作为 include 依赖参与解析。单文件检查默认关闭，并跳过第三方包和构建目录。slang 的用法见 [fast-compile.md](fast-compile.md)。
+`check` 用 slang 检查整个编译清单，还可在本地运行 Verible、svlint 和 Verilator。Verilator 按完整编译单元解析依赖并报告项目诊断。Verible 和 svlint 检查清单中项目自有的 `.sv` 和 `.v` 文件，`.svh` 和 `.vh` 通过 include 参与解析。额外检查默认关闭。slang 的用法见 [fast-compile.md](fast-compile.md)。
 
 | 参数 | 说明 |
 |------|------|
@@ -414,9 +414,9 @@ gen → push → build → run → judge → report。两者流程相同，区�
 | `--format text\|gcc\|json` | 诊断输出格式。`gcc` 输出诊断行，便于编辑器解析（E-10） |
 | `--linters NAME[,NAME...]` | 启用 `verible`、`svlint` 或 `verilator`，可重复指定。与 `check.linters` 取并集 |
 
-例如 `solouvm check --linters verible,svlint --linters verilator` 会启用三个工具。仅在配置中启用的工具缺失时记为 `skipped`。显式指定的工具缺失、名称无效、slang 无法运行或单文件检查出现错误时退出码为 2。只有 slang 报出错误时退出码为 1。
+例如 `solouvm check --linters verible,svlint --linters verilator` 会启用三个工具。仅在配置中启用的工具缺失时记为 `skipped`。显式指定的工具缺失、名称无效、slang 无法运行或 linter 检查出现错误时退出码为 2。只有 slang 报出错误时退出码为 1。
 
-单文件诊断的文本格式为 `file:line:col: [linter] severity: message`。默认文本末尾按工具汇总计数。`--json` 的 `data.linters` 按工具提供 `status`（`ok`、`skipped` 或 `failed`）、`errors`、`warnings`、`diagnostics`。`--format json` 将同一份数据直接输出。
+额外检查诊断的文本格式为 `file:line:col: [linter] severity: message`。默认文本末尾按工具汇总计数。`--json` 的 `data.linters` 按工具提供 `status`（`ok`、`skipped` 或 `failed`）、`errors`、`warnings`、`diagnostics`。`--format json` 将同一份数据直接输出。
 
 ## 5. 运行中与运行后
 

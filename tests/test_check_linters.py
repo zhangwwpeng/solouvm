@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 from pathlib import Path
@@ -79,9 +80,17 @@ def test_linter_report_and_arguments(project: Path, capsys: pytest.CaptureFixtur
         ),
     }
     for binary, (diagnostic, code) in tools.items():
+        capture_manifest = (
+            "for manifest do :; done\n"
+            'while IFS= read -r line; do printf \'%s\\n\' "$line"; done < "$manifest" '
+            "> verilator.manifest\n"
+            if binary == "verilator"
+            else ""
+        )
         _tool(
             project / "bin" / binary,
             f"printf '%s\\n' \"$@\" >> {binary}.args\n"
+            f"{capture_manifest}"
             f"printf '%s' {shlex.quote(diagnostic)} >&2\nexit {code}",
         )
     argv = [
@@ -111,6 +120,7 @@ def test_linter_report_and_arguments(project: Path, capsys: pytest.CaptureFixtur
     } == {"verible": ("ok", 0, 2), "svlint": ("failed", 1, 0), "verilator": ("ok", 0, 1)}
     assert (project / "verible-verilog-lint.args").read_text().splitlines() == [
         "--rules=-line-length",
+        "--parse_fatal=true",
         "check_top.sv",
     ]
     assert (project / "svlint.args").read_text().splitlines() == [
@@ -122,7 +132,7 @@ def test_linter_report_and_arguments(project: Path, capsys: pytest.CaptureFixtur
         "FLAG=2",
         "check_top.sv",
     ]
-    assert (project / "verilator.args").read_text().splitlines() == [
+    assert (project / "verilator.args").read_text().splitlines()[:-1] == [
         "-sv",
         "-Wall",
         "--bbox-sys",
@@ -130,9 +140,13 @@ def test_linter_report_and_arguments(project: Path, capsys: pytest.CaptureFixtur
         "--lint-only",
         "-Wno-MODMISSING",
         "-Wno-PROCASSINIT",
-        "-Iinc",
-        "-DFLAG=2",
+        "-f",
+    ]
+    assert (project / "verilator.manifest").read_text().splitlines() == [
+        "+define+FLAG=2",
+        "+incdir+inc",
         "check_top.sv",
+        "ignored.txt",
     ]
 
     assert main(argv) == 2
@@ -225,7 +239,7 @@ def test_linter_checks_only_project_compile_sources(
             "rtl/build/generated.v",
         ],
     )
-    config = _project(project, check={"linters": ["verilator"], "exclude": ["skip/**"]})
+    config = _project(project, check={"linters": ["svlint"], "exclude": ["skip/**"]})
     packages = {
         "project": {"path": "."},
         "local": {"path": "local", "files": ["local.sv"]},
@@ -240,7 +254,7 @@ def test_linter_checks_only_project_compile_sources(
         stream.write(f"CFG['pkgs'] = {packages!r}\n")
         stream.write("CFG['use'] = [use(name) for name in CFG['pkgs']]\n")
     excluded_diagnostics = "\n".join(
-        f"%Error: {path}:1:1: from an excluded include"
+        f"Fail\t{path}:1:1\tfrom an excluded include"
         for path in (
             str(external_source),
             "mirror/mirrored.sv",
@@ -250,16 +264,16 @@ def test_linter_checks_only_project_compile_sources(
         )
     )
     _tool(
-        project / "bin" / "verilator",
+        project / "bin" / "svlint",
         "for source do :; done\n"
         "printf '%s\\n' \"$source\" >> lint-targets\n"
         f"printf '%s\\n' {shlex.quote(excluded_diagnostics)} >&2\n"
-        "printf '%%Warning: %s:2:1: project warning\\n' \"$source\" >&2\n"
+        "printf 'Warn\\t%s:2:1\\tproject warning\\n' \"$source\" >&2\n"
         "exit 1",
     )
 
     assert main(["-c", str(config), "check", "--json"]) == 0
-    report = json.loads(capsys.readouterr().out)["data"]["linters"]["verilator"]
+    report = json.loads(capsys.readouterr().out)["data"]["linters"]["svlint"]
     check_file = (project / ".solouvm/check/questa/check.f").read_text()
     assert str(external_source.resolve()) in check_file
     assert str((project / "mirror/mirrored.sv").resolve()) in check_file
@@ -318,3 +332,111 @@ def test_real_linter_include_and_define(
     data = json.loads(capsys.readouterr().out)["data"]["linters"][name]
     assert data["status"] == "ok"
     assert data["errors"] == 0
+
+
+def test_real_verilator_preserves_macro_and_interface_context(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if shutil.which("verilator") is None:
+        pytest.skip("verilator is not installed")
+    cfg = _project(tmp_path)
+    (tmp_path / "inc").mkdir()
+    (tmp_path / "inc/bus.svh").write_text("`define BUS_WIDTH 4\n", encoding="utf-8")
+    (tmp_path / "bus_if.sv").write_text(
+        '`include "bus.svh"\ninterface bus_if;\n  logic [`BUS_WIDTH-1:0] data;\nendinterface\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "consumer.sv").write_text(
+        "module consumer(bus_if bus);\n"
+        "  logic [`BUS_WIDTH-1:0] received;\n"
+        "  assign received = 9'h1ff;\n"
+        "  assign bus.data = received;\nendmodule\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "check_top.sv").write_text(
+        "module check_top(output logic [3:0] data);\n"
+        "  bus_if bus();\n  consumer inst(bus);\n"
+        "  assign data = bus.data;\nendmodule\n",
+        encoding="utf-8",
+    )
+    _filelist(tmp_path, ["+incdir+inc", "bus_if.sv", "consumer.sv", "check_top.sv"])
+    argv = ["-c", str(cfg), "check", "--linters", "verilator", "--json"]
+    assert main(argv) == 0
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["verilator"]
+    assert result["errors"] == 0
+    assert any(
+        diag["file"] == "consumer.sv" and diag["line"] == 3 and diag["severity"] == "warning"
+        for diag in result["diagnostics"]
+    )
+
+    (tmp_path / "inc/bus.svh").write_text("`define DIFFERENT_MACRO 4\n", encoding="utf-8")
+    assert main(argv) == 2
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["verilator"]
+    assert any("BUS_WIDTH" in diag["message"] for diag in result["diagnostics"])
+
+    (tmp_path / "inc/bus.svh").write_text("`define BUS_WIDTH 4\n", encoding="utf-8")
+    (tmp_path / "bus_if.sv").write_text(
+        "interface bus_if;\n  logic [`BUS_WIDTH-1:0] data;\nendinterface\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "vendor/unsupported.sv").write_text(
+        '`include "bus.svh"\npackage unsupported;\n  logic = ;\nendpackage\n',
+        encoding="utf-8",
+    )
+    with cfg.open("a", encoding="utf-8") as stream:
+        stream.write(
+            "CFG['pkgs'] = {'vendor': {'path': 'vendor', 'b_path': '/remote/vendor', "
+            "'files': ['unsupported.sv']}, 'project': {'path': '.'}}\n"
+            "CFG['use'] = [use('vendor'), use('project')]\n"
+        )
+    assert main(argv) == 2
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["verilator"]
+    assert any(
+        diag["severity"] == "error" and "Dependency unsupported.sv:3" in diag["message"]
+        for diag in result["diagnostics"]
+    )
+    assert any(
+        diag["file"] == "consumer.sv" and diag["line"] == 3 and diag["severity"] == "warning"
+        for diag in result["diagnostics"]
+    )
+
+
+def test_verible_retries_with_real_preprocessing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if shutil.which("verilator") is None:
+        pytest.skip("verilator is not installed")
+    cfg = _project(tmp_path)
+    (tmp_path / "bin").mkdir()
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    (tmp_path / "inc").mkdir()
+    (tmp_path / "inc/macros.svh").write_text("`define PROJECT_VALUE 37\n", encoding="utf-8")
+    (tmp_path / "first.sv").write_text('`include "macros.svh"\n', encoding="utf-8")
+    (tmp_path / "check_top.sv").write_text(
+        "module check_top;\n  localparam int Value = `PROJECT_VALUE;\nendmodule\n",
+        encoding="utf-8",
+    )
+    _filelist(tmp_path, ["+incdir+inc", "first.sv", "check_top.sv"])
+    _tool(
+        tmp_path / "bin/verible-verilog-lint",
+        "for source do :; done\n"
+        'case "$source" in\n'
+        "  first.sv) exit 0 ;;\n"
+        "  check_top.sv) printf '%s\\n' \"$source:2:24: preprocessing error at token\"; exit 1 ;;\n"
+        "esac\n"
+        "line=0\n"
+        "while IFS= read -r text; do\n"
+        "  line=$((line + 1))\n"
+        '  case "$text" in\n'
+        '    *"Value = 37;"*) printf \'%s:%s:3: retained rule warning\\n\' "$source" "$line"; '
+        "exit 0 ;;\n"
+        "  esac\n"
+        'done < "$source"\n'
+        "exit 2",
+    )
+    assert main(["-c", str(cfg), "check", "--linters", "verible", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["verible"]
+    assert [(diag["file"], diag["line"], diag["message"]) for diag in result["diagnostics"]] == [
+        ("check_top.sv", 2, "retained rule warning")
+    ]

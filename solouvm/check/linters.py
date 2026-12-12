@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
-from dataclasses import dataclass, field
+import tempfile
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from solouvm.check.slang import (
     CheckDiagnostic,
+    _check_file_lines,
     _expand_if_needed,
     _is_excluded,
     normalize_diag_path,
@@ -59,6 +62,7 @@ _SVLINT_MULTILINE = re.compile(r"^(Fail|Error|Warning): (.+)\n[ \t]+--> (.+?:\d+
 _SVLINT_GLOBAL = re.compile(r"^(?P<level>Fail|Error|Warning):\s*(?P<message>.+)$")
 _VERILATOR_DIAG = re.compile(r"^%(?P<level>Error|Warning)(?:-[\w]+)?:\s*(?P<message>.+)$")
 _VERILATOR_SUMMARY = re.compile(r"^Exiting due to \d+ (?P<kind>error|warning)\(s\)")
+_LINE_DIRECTIVE = re.compile(r'^`line\s+(\d+)\s+"(.*)"\s+([012])\s*$')
 
 
 @dataclass
@@ -114,9 +118,6 @@ def _linter_args(name: str, config: Config, incdirs: list[str], defines: list[st
             args.extend(["--config", _expand_if_needed(config.check.svlint_config)])
         args.extend(arg for path in incdirs for arg in ("-I", path))
         args.extend(arg for define in defines for arg in ("-D", define))
-    elif name == "verilator":
-        args.extend(f"-I{path}" for path in incdirs)
-        args.extend(f"-D{define}" for define in defines)
     return args
 
 
@@ -248,10 +249,164 @@ class _ProjectSources:
         )
 
 
+def _run(argv: list[str], root: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        argv, cwd=root, capture_output=True, text=True, errors="replace", check=False
+    )
+
+
+def _lint(
+    name: str,
+    argv: list[str],
+    file: str,
+    root: Path,
+) -> tuple[list[CheckDiagnostic], int]:
+    try:
+        proc = _run(argv, root)
+    except OSError as exc:
+        return [CheckDiagnostic(file, 0, 0, "error", str(exc), linter=name)], 1
+    text = "\n".join((proc.stdout, proc.stderr))
+    return _parse_output(name, text, proc.returncode, file, root), proc.returncode
+
+
+def _manifest_source(line: str, root: Path) -> str | None:
+    if line.startswith("-v "):
+        line = line[3:]
+    elif line.startswith(("-", "+")):
+        return None
+    if line.startswith('"'):
+        line = shlex.split(line)[0]
+    return normalize_diag_path(line, root, check_rel=".")
+
+
+def _write_manifest(path: Path, lines: list[str]) -> None:
+    path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+def _expand_source(
+    file: str,
+    root: Path,
+    preprocessor: str,
+    manifest: list[str],
+    scratch: Path,
+) -> list[str]:
+    primary = normalize_diag_path(file, root, check_rel=".")
+    entries = [_manifest_source(line, root) for line in manifest]
+    if primary not in entries:
+        return []
+    end = entries.index(primary)
+    prefix = scratch / "prefix.f"
+    _write_manifest(
+        prefix,
+        [line for index, line in enumerate(manifest) if index <= end or entries[index] is None],
+    )
+    try:
+        expanded = _run([preprocessor, "-E", "--preproc-comments", "-f", str(prefix)], root)
+    except OSError:
+        return []
+    if expanded.returncode:
+        return []
+    lines = expanded.stdout.splitlines()
+    for index in range(len(lines) - 1, -1, -1):
+        marker = _LINE_DIRECTIVE.match(lines[index])
+        if marker and marker[3] == "1":
+            source = normalize_diag_path(marker[2], root, check_rel=".")
+            if source == primary:
+                return lines[index:]
+    return []
+
+
+def _retry_verible(
+    argv: list[str],
+    file: str,
+    root: Path,
+    preprocessor: str,
+    manifest: list[str],
+    scratch: Path,
+) -> list[CheckDiagnostic] | None:
+    primary = normalize_diag_path(file, root, check_rel=".")
+    content: list[str] = []
+    locations: list[tuple[str, int]] = []
+    source, line_number = "", 0
+    for line in _expand_source(file, root, preprocessor, manifest, scratch):
+        marker = _LINE_DIRECTIVE.match(line)
+        if marker:
+            line_number = int(marker[1])
+            source = normalize_diag_path(marker[2], root, check_rel=".")
+        else:
+            content.append(line if line.strip() else "")
+            locations.append((source, line_number))
+            line_number += 1
+    if not any(content):
+        return None
+
+    contextual = scratch / Path(primary).name
+    contextual.write_text("\n".join(content) + "\n", encoding="utf-8")
+    diagnostics, _ = _lint("verible", [*argv, str(contextual)], primary, root)
+    return [
+        replace(diag, file=locations[diag.line - 1][0], line=locations[diag.line - 1][1])
+        if 0 < diag.line <= len(locations)
+        else replace(diag, file=primary)
+        for diag in diagnostics
+    ]
+
+
+def _lint_verilator(
+    argv: list[str],
+    manifest: list[str],
+    project: _ProjectSources,
+    files: FileList,
+    scratch: Path,
+) -> list[CheckDiagnostic]:
+    manifest_path = scratch / "lint.f"
+    _write_manifest(manifest_path, manifest)
+    full, _ = _lint("verilator", [*argv, "-f", str(manifest_path)], "", project.root)
+    diagnostics = [diag for diag in full if project.contains(diag.file)]
+    dependency_error = next(
+        (diag for diag in full if diag.severity == "error" and not project.contains(diag.file)),
+        None,
+    )
+    if dependency_error is None:
+        return diagnostics
+
+    diagnostics.append(
+        CheckDiagnostic(
+            "",
+            0,
+            0,
+            "error",
+            f"Verilator could not check the full compilation unit. "
+            f"Dependency {Path(dependency_error.file).name}:{dependency_error.line}: "
+            f"{dependency_error.message}",
+            linter="verilator",
+        )
+    )
+    rtl = dict.fromkeys(
+        normalize_diag_path(path, project.root, check_rel=".")
+        for path in files.groups.get("rtl", [])
+        if Path(path).suffix.lower() in _SOURCE_SUFFIXES and project.contains(path)
+    )
+    rtl_files = []
+    for file in rtl:
+        content = _expand_source(file, project.root, argv[0], manifest, scratch)
+        if not content:
+            return diagnostics
+        contextual = scratch / "rtl" / file
+        contextual.parent.mkdir(parents=True, exist_ok=True)
+        _write_manifest(contextual, content)
+        rtl_files.append(str(contextual))
+    if rtl_files:
+        partial, _ = _lint("verilator", [*argv, *rtl_files], "", project.root)
+        diagnostics.extend(
+            diag for diag in partial if diag not in diagnostics and project.contains(diag.file)
+        )
+    return diagnostics
+
+
 def run_linters(
     config: Config, files: FileList, selected: dict[str, str | None]
 ) -> dict[str, LinterResult]:
-    """Check each eligible file with each available tool."""
+    """Check the project sources using the active compilation unit when needed."""
     results = {
         name: LinterResult(skip_reason="" if executable else f"{_COMMANDS[name]} not found on PATH")
         for name, executable in selected.items()
@@ -276,33 +431,34 @@ def run_linters(
         *(build.defines if build is not None else []),
         *(value for group in GROUPS for value in files.defines.get(group, [])),
     ]
-    if selected.get("svlint") or selected.get("verilator"):
+    if selected.get("svlint"):
         incdirs = list(dict.fromkeys(map(_expand_if_needed, incdirs)))
         defines = list(dict.fromkeys(map(_expand_if_needed, defines)))
-    for name, executable in selected.items():
-        if executable is None:
-            continue
-        args = _linter_args(name, config, incdirs, defines)
-        for path in sources:
-            file = f"./{path}" if path.startswith("-") else path
-            try:
-                proc = subprocess.run(
-                    [executable, *args, file],
-                    cwd=config.root,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    errors="replace",
-                    check=False,
+    preprocessor = shutil.which("verilator") if selected.get("verible") else None
+    manifest, _ = (
+        _check_file_lines(config, files) if preprocessor or selected.get("verilator") else ([], 0)
+    )
+    with tempfile.TemporaryDirectory(prefix="solouvm-lint-") as directory:
+        scratch = Path(directory)
+        for name, executable in selected.items():
+            if executable is None:
+                continue
+            argv = [executable, *_linter_args(name, config, incdirs, defines)]
+            if name == "verilator":
+                results[name].diagnostics = _lint_verilator(argv, manifest, project, files, scratch)
+                continue
+
+            contextual = name == "verible" and preprocessor is not None
+            if contextual:
+                argv.append("--parse_fatal=true")
+            for path in sources:
+                file = f"./{path}" if path.startswith("-") else path
+                diagnostics, rc = _lint(name, [*argv, file], file, config.root)
+                if rc == 1 and contextual and preprocessor is not None:
+                    retry = _retry_verible(argv, file, config.root, preprocessor, manifest, scratch)
+                    if retry is not None:
+                        diagnostics = retry
+                results[name].diagnostics.extend(
+                    diag for diag in diagnostics if project.contains(diag.file)
                 )
-            except OSError as exc:
-                results[name].diagnostics.append(
-                    CheckDiagnostic(file, 0, 0, "error", str(exc), linter=name)
-                )
-                break
-            results[name].diagnostics.extend(
-                diag
-                for diag in _parse_output(name, proc.stdout, proc.returncode, file, config.root)
-                if project.contains(diag.file)
-            )
     return results

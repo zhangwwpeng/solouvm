@@ -427,15 +427,17 @@ push 按显式清单进行（H-08、H-09）：
 | `slang` | `"slang"` | slang 可执行文件 |
 | `slang_args` | `[]` | 追加参数，如 `["-Wno-unused"]` |
 | `uvm_src` | `"${UVM_HOME}/src"` | UVM 源码目录，slang 解析 `uvm_pkg` 时需要（E-11） |
-| `exclude` | `[]` | slang 和单文件检查共用的文件排除 glob（加密 IP 等） |
+| `exclude` | `[]` | slang 和 linter 共用的文件排除 glob（加密 IP 等） |
 | `where` | `"auto"` | slang 的运行位置 `local` / `remote` / `auto`（A 上有 slang 就本地跑） |
-| `linters` | `[]` | 在 A 端额外运行的单文件检查，可选 `verible`、`svlint`、`verilator` |
+| `linters` | `[]` | 在 A 端额外运行的检查，可选 `verible`、`svlint`、`verilator` |
 | `linter_args` | `{}` | 按工具指定完整参数列表，显式的空列表也会替换默认参数 |
 | `svlint_config` | `None` | `.svlint.toml` 的项目根相对路径或绝对路径。`None` 时由 svlint 按自身规则查找配置 |
 
 Verible 默认使用 `--parse_fatal=false --lint_fatal=false --rules=-always-comb,-parameter-name-style,-parameter-type-name-style,-line-length`。svlint 默认使用 `--oneline`。Verilator 默认使用 `-sv -Wall --bbox-sys --bbox-unsup --lint-only -Wno-MODMISSING -Wno-PROCASSINIT`。
 
-启用的工具逐个检查展开的编译清单中项目自有的 `.sv` 和 `.v` 文件（包括 `-v` 指定的文件），并应用 `check.exclude`。`.svh` 和 `.vh` 作为 include 依赖参与解析。输入过滤跳过外部包、托管 Git 包以及 `.solouvm`、`.git`、`build`、`dist`、`node_modules`、`__pycache__` 目录。没有符合条件的文件时，可用工具报告 `ok`，计数为零。svlint 和 Verilator 自动接收文件清单、项目及默认构建的 include 目录和宏定义，单文件报告只收录项目检查范围内的诊断。Verible 的预处理诊断按告警计数。工具在本地 `PATH` 中查找。
+检查目标来自展开的编译清单中项目自有的 `.sv` 和 `.v` 文件（包括 `-v` 指定的文件）。`check.exclude` 继续生效。`.svh` 和 `.vh` 通过 include 参与解析。没有项目目标时，可用工具报告 `ok`，计数为零。工具在本地 `PATH` 中查找。
+
+Verilator 使用与 slang 同源的本地清单一次分析整个编译单元，获得完整的宏、包及接口上下文。依赖导致整个单元分析失败时，报告依赖阻塞并补查项目 `rtl` 组。svlint 逐文件使用配置和清单中的宏及 include 目录。Verible 优先检查原文件。原文件解析失败且本地有 Verilator 时，用编译顺序和 include 上下文预处理后重试，并把诊断位置映射回源码。预处理失败时保留原工具输出。
 
 ### 2.10 `triage`
 
