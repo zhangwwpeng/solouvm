@@ -99,6 +99,47 @@ def test_check_enabled_requires_bool(project: Path, enabled: object, target: str
     assert "check.enabled" in error.message
 
 
+def test_check_ignore_inheritance_and_override(project: Path) -> None:
+    assert load_config(project).check.ignore == []
+    entry = {"linter": "verilator", "file": "./rtl/*.sv", "reason": "Optional signals"}
+    conf(
+        project,
+        MINIMAL
+        + f'CFG["check"] = {{"ignore": [{entry!r}]}}\n'
+        + 'CFG["default_simulator"] = "fake"\n'
+        + 'CFG["simulators"].append({"name": "other", "builtin": "fake", "check": {"ignore": []}})',
+    )
+    config = load_config(project)
+    assert config.check.ignore == [{**entry, "file": "rtl/*.sv"}]
+    assert config.for_simulator("other").check.ignore == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "field", "error_code"),
+    [
+        ({}, "reason", "CFG_INVALID"),
+        ({"reason": ""}, "reason", "CFG_INVALID"),
+        ({"reason": " \t "}, "reason", "CFG_INVALID"),
+        ({"reason": "test", "file": ""}, "file", "CFG_INVALID"),
+        ({"reason": "test", "file": "/rtl/*.sv"}, "file", "CFG_INVALID"),
+        ({"reason": "test", "file": "../rtl/*.sv"}, "file", "CFG_INVALID"),
+        ({"reason": "test", "linter": "slang"}, "linter", "CFG_INVALID"),
+        ({"reason": "test", "rule": ""}, "rule", "CFG_INVALID"),
+        ({"reason": "test", "line": 0}, "line", "CFG_INVALID"),
+        ({"reason": "test", "line": True}, "line", "CFG_INVALID"),
+        ({"reason": "test", "lines": 1}, "lines", "CFG_UNKNOWN_KEY"),
+    ],
+)
+def test_check_ignore_rejects_invalid_entries(
+    project: Path, overrides: dict, field: str, error_code: str
+) -> None:
+    entry = {"linter": "verilator", "file": "rtl/*.sv", **overrides}
+    conf(project, MINIMAL + f'CFG["check"] = {{"ignore": [{entry!r}]}}\n')
+    error = raises(error_code, load_config, project)
+    assert "check.ignore[0]" in error.message
+    assert field in error.message
+
+
 def test_instance_checks_rejects_enabled(project: Path) -> None:
     conf(project, MINIMAL + 'CFG["simulators"][0]["checks"] = {"enabled": False}\n')
     error = raises("CFG_INVALID", load_config, project)

@@ -432,12 +432,32 @@ push 按显式清单进行（H-08、H-09）：
 | `linters` | `[]` | 在 A 端额外运行的检查，可选 `verible`、`svlint`、`verilator` |
 | `linter_args` | `{}` | 按工具指定完整参数列表，显式的空列表也会替换默认参数 |
 | `svlint_config` | `None` | `.svlint.toml` 的项目根相对路径或绝对路径。`None` 时由 svlint 按自身规则查找配置 |
+| `ignore` | `[]` | 按工具、文件、规则和行号忽略已定位的 linter 诊断 |
 
 Verible 默认使用 `--parse_fatal=false --lint_fatal=false --rules=-always-comb,-parameter-name-style,-parameter-type-name-style,-line-length`。svlint 默认使用 `--oneline`。Verilator 默认使用 `-sv -Wall --bbox-sys --bbox-unsup --lint-only -Wno-MODMISSING -Wno-PROCASSINIT`。
 
 检查目标来自展开的编译清单中项目自有的 `.sv` 和 `.v` 文件（包括 `-v` 指定的文件）。`check.exclude` 继续生效。`.svh` 和 `.vh` 通过 include 参与解析。没有项目目标时，可用工具报告 `ok`，计数为零。工具在本地 `PATH` 中查找。
 
 Verilator 使用与 slang 同源的本地清单一次分析整个编译单元，获得完整的宏、包及接口上下文。依赖导致整个单元分析失败时，报告依赖阻塞并补查项目 `rtl` 组。svlint 逐文件使用配置和清单中的宏及 include 目录。Verible 优先检查原文件。原文件解析失败且本地有 Verilator 时，用编译顺序和 include 上下文预处理后重试，并把诊断位置映射回源码。预处理失败时保留原工具输出。
+
+`check.ignore` 中每项需要 `linter`（`verible`、`svlint` 或 `verilator`）、`file`（从项目根匹配的文件路径或 glob）和非空的 `reason`。`*`、`?` 和 `[]` 匹配单层路径，`**` 可匹配零层或多层目录。可加 `rule` 精确匹配规则标识，或加 `line` 匹配从 1 开始的行号。省略 `rule` 匹配该位置上的所有规则，省略 `line` 匹配整个文件。
+
+```python
+"check": {
+    "ignore": [
+        {"linter": "verilator", "file": "rtl/axi4_slave_fixture.sv",
+         "rule": "UNUSED", "reason": "AXI 可选信号故意不用"},
+        {"linter": "verible", "file": "verif/tb/*.sv",
+         "rule": "always-ff-non-blocking", "reason": "有意保留局部阻塞赋值"},
+        {"linter": "svlint", "file": "rtl/axi4_router_fixture.sv",
+         "line": 123, "reason": "保留接口兼容写法"},
+    ],
+}
+```
+
+Verible 使用输出末尾方括号内的标识，svlint 使用规则名（如 `blocking_assignment_in_always_ff`），Verilator 使用 `%Warning-` 或 `%Error-` 后的标识。Verilator 的 `UNUSED` 同时匹配 `UNUSEDSIGNAL`、`UNUSEDPARAM` 和 `UNUSEDGENVAR`，`WIDTH` 同时匹配 `WIDTHDIGITS`、`WIDTHEXPAND`、`WIDTHTRUNC` 和 `WIDTHXZEXPAND`。
+
+忽略规则仅应用于带源码位置的 linter 诊断。slang 诊断和工具运行失败继续报告。多条规则命中同一诊断时只计一次。仿真器实例可通过 `simulators[].check.ignore` 覆盖整份列表。
 
 ### 2.10 `triage`
 

@@ -177,6 +177,7 @@ def test_linter_selection_errors_and_skips(
         "status": "skipped",
         "errors": 0,
         "warnings": 0,
+        "ignored": 0,
         "diagnostics": [],
     }
     assert main(argv) == 0
@@ -293,8 +294,190 @@ def test_linter_with_no_project_sources(project: Path, capsys: pytest.CaptureFix
     _tool(project / "bin" / "verible-verilog-lint", ": > linter-ran\nexit 1")
     assert main(["-c", str(config), "check", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)["data"]["linters"]
-    assert report == {"verible": {"status": "ok", "errors": 0, "warnings": 0, "diagnostics": []}}
+    assert report == {
+        "verible": {"status": "ok", "errors": 0, "warnings": 0, "ignored": 0, "diagnostics": []}
+    }
     assert not (project / "linter-ran").exists()
+
+
+def test_ignore_matches_file_glob_rule_and_line(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ignore = [
+        {
+            "linter": "verible",
+            "file": "verif/tb/*.sv",
+            "rule": "trailing-spaces",
+            "line": 2,
+            "reason": "Keep alignment",
+        },
+        {
+            "linter": "verible",
+            "file": "./verif/**/example.sv",
+            "rule": "trailing-spaces",
+            "line": 2,
+            "reason": "Same exception via recursive glob",
+        },
+        {"linter": "svlint", "file": "check_top.sv", "line": 123, "reason": "Intentional"},
+    ]
+    config = _project(project, check={"linters": ["verible", "svlint"], "ignore": ignore})
+    direct = str(project / "verif/tb/example.sv")
+    diagnostics = (
+        f"{direct}:2:1: Align here. [Style: trailing-spaces]\n"
+        f"{direct}:3:1: Align here. [Style: trailing-spaces]\n"
+        f"{direct}:2:1: Missing newline. [posix-eof]\n"
+        "verif/tb/nested/other.sv:2:1: Align here. [trailing-spaces]\n"
+    )
+    _tool(project / "bin/verible-verilog-lint", f"printf '%s' {shlex.quote(diagnostics)}")
+    _tool(project / "bin/svlint", "printf 'Fail\\tcheck_top.sv:123:1\\tstyle_indent\\n'\nexit 1")
+    slang = json.dumps(
+        [
+            {
+                "file": direct,
+                "line": 2,
+                "severity": "warning",
+                "message": "slang warning",
+            }
+        ]
+    )
+    _tool(project / "slang-stub", f"printf '%s' {shlex.quote(slang)}")
+    argv = ["-c", str(config), "check"]
+
+    assert main([*argv, "--json"]) == 0
+    captured = capsys.readouterr()
+    assert "ignored by check.ignore" not in captured.err
+    data = json.loads(captured.out)["data"]
+    assert data["linters"]["verible"]["ignored"] == 1
+    assert data["linters"]["svlint"]["ignored"] == 1
+    assert data["linters"]["svlint"]["status"] == "ok"
+    assert data["linters"]["svlint"]["diagnostics"] == []
+    assert (data["error_count"], data["warning_count"]) == (0, 4)
+    assert [(diag["file"], diag["line"], diag["message"]) for diag in data["diagnostics"]] == [
+        ("verif/tb/example.sv", 2, "slang warning"),
+        ("verif/tb/example.sv", 3, "Align here. [Style: trailing-spaces]"),
+        ("verif/tb/example.sv", 2, "Missing newline. [posix-eof]"),
+        ("verif/tb/nested/other.sv", 2, "Align here. [trailing-spaces]"),
+    ]
+
+    assert main(argv) == 0
+    captured = capsys.readouterr()
+    assert "verible: 1 ignored by check.ignore" in captured.err
+    assert "svlint: 1 ignored by check.ignore" in captured.err
+    assert "check_top.sv:123" not in captured.out
+
+    assert main([*argv, "--format", "json"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["linters"] == data["linters"]
+
+    _project(project, check={"linters": ["verible", "svlint"]})
+    _tool(project / "slang-stub", f"printf '%s' {shlex.quote(slang)}")
+    assert main([*argv, "--format", "json"]) == 2
+    restored = json.loads(capsys.readouterr().out)
+    assert (restored["error_count"], restored["warning_count"]) == (1, 5)
+    assert all(result["ignored"] == 0 for result in restored["linters"].values())
+
+
+def test_ignore_uses_verilator_rule_groups(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _project(
+        project,
+        check={
+            "linters": ["verilator"],
+            "ignore": [
+                {
+                    "linter": "verilator",
+                    "file": "rtl/axi4_slave_fixture.sv",
+                    "rule": "UNUSED",
+                    "reason": "Optional AXI signals",
+                },
+            ],
+        },
+    )
+    warnings = [
+        f"%Warning-UNUSEDSIGNAL: rtl/axi4_slave_fixture.sv:{line}:9: Signal is not used"
+        for line in range(29, 42)
+    ]
+    warnings.extend(
+        [
+            "%Warning-UNUSEDLOOP: rtl/axi4_slave_fixture.sv:29:9: Loop is never executed",
+            "%Warning-UNUSEDSIGNAL: rtl/other.sv:29:9: Signal is not used",
+            "%Warning-WIDTHEXPAND: rtl/axi4_slave_fixture.sv:30:9: Value expanded",
+        ]
+    )
+    output = "\n".join([*warnings, "%Error: Exiting due to 16 warning(s)"])
+    _tool(project / "bin/verilator", f"printf '%s' {shlex.quote(output)}\nexit 1")
+
+    assert main(["-c", str(config), "check", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["verilator"]
+    assert (result["ignored"], result["errors"], result["warnings"]) == (13, 0, 3)
+    assert [diag["message"] for diag in result["diagnostics"]] == [
+        "Loop is never executed",
+        "Signal is not used",
+        "Value expanded",
+    ]
+    assert [diag["file"] for diag in result["diagnostics"]] == [
+        "rtl/axi4_slave_fixture.sv",
+        "rtl/other.sv",
+        "rtl/axi4_slave_fixture.sv",
+    ]
+    assert "rule" not in result["diagnostics"][0]
+
+
+def test_ignore_preserves_svlint_process_failure(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _project(
+        project,
+        check={
+            "linters": ["svlint"],
+            "ignore": [{"linter": "svlint", "file": "*.sv", "reason": "Legacy code"}],
+        },
+    )
+    _tool(project / "bin/svlint", "exit 3")
+
+    assert main(["-c", str(config), "check", "--json"]) == 2
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["svlint"]
+    assert (result["ignored"], result["errors"]) == (0, 1)
+    assert result["diagnostics"][0]["message"] == "svlint exited with status 3"
+
+
+def test_real_svlint_ignore_preserves_messages(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if shutil.which("svlint") is None:
+        pytest.skip("svlint is not installed")
+    _filelist(tmp_path, ["check_top.sv"])
+    (tmp_path / "check_top.sv").write_text("module mismatch; endmodule\n", encoding="utf-8")
+    (tmp_path / ".svlint.toml").write_text(
+        "[syntaxrules]\ndefault_nettype_none = true\nmodule_identifier_matches_filename = true\n",
+        encoding="utf-8",
+    )
+    check = {"linters": ["svlint"]}
+    argv = ["-c", str(_project(tmp_path, check=check)), "check", "--json"]
+    assert main(argv) == 2
+    baseline = json.loads(capsys.readouterr().out)["data"]["linters"]["svlint"]
+    assert baseline["errors"] == 2
+    _project(
+        tmp_path,
+        check={
+            **check,
+            "ignore": [
+                {
+                    "linter": "svlint",
+                    "file": "check_top.sv",
+                    "rule": "default_nettype_none",
+                    "reason": "Use tool default",
+                },
+            ],
+        },
+    )
+    assert main(argv) == 2
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["svlint"]
+    assert (result["ignored"], result["errors"]) == (1, 1)
+    assert result["diagnostics"] == [
+        diag for diag in baseline["diagnostics"] if "default_nettype" not in diag["message"]
+    ]
 
 
 @pytest.mark.parametrize("name", ["svlint", "verilator"])

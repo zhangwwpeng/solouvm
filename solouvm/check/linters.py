@@ -9,9 +9,10 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
+from solouvm import ui
 from solouvm.check.slang import (
     CheckDiagnostic,
     _check_file_lines,
@@ -22,6 +23,7 @@ from solouvm.check.slang import (
 from solouvm.collect.files import GROUPS
 from solouvm.config.schema import CHECK_LINTERS
 from solouvm.errors import ConfigError, InfraError
+from solouvm.fmt import _matches_glob
 from solouvm.gen.pkg import package_files
 
 if TYPE_CHECKING:
@@ -56,19 +58,37 @@ _EXCLUDED_DIRS = {".solouvm", ".git", "build", "dist", "node_modules", "__pycach
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\([A-Z])")
 _LOCATION = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?::(?P<col>\d+)(?:-\d+)?)?:(?P<message>.*)$")
 _SVLINT_ONELINE = re.compile(
-    r"^(?P<level>Fail|Error|Warn(?:ing)?)\t(?P<location>.+?:\d+:\d+)\t(?P<detail>.*)$"
+    r"^(?P<level>Fail|Error|Warn(?:ing)?)\t(?P<location>.+?:\d+:\d+)\t"
+    r"(?:rule: (?P<rule>[\w-]+)\t)?(?P<detail>.*)$"
 )
-_SVLINT_MULTILINE = re.compile(r"^(Fail|Error|Warning): (.+)\n[ \t]+--> (.+?:\d+:\d+)$", re.M)
+_SVLINT_MULTILINE = re.compile(
+    r"^(?P<level>Fail|Error|Warning): (?P<description>[^\n]+)\n"
+    r"[ \t]+--> (?P<location>.+?:\d+:\d+)$"
+    r"(?:\n[ \t]+\|\n[ \t]*\d+ \|[^\n]*\n[ \t]+\|[ \t]*\^*[ \t]+"
+    r"hint[ \t]*: (?P<hint>[^\n]+))?",
+    re.M,
+)
 _SVLINT_GLOBAL = re.compile(r"^(?P<level>Fail|Error|Warning):\s*(?P<message>.+)$")
-_VERILATOR_DIAG = re.compile(r"^%(?P<level>Error|Warning)(?:-[\w]+)?:\s*(?P<message>.+)$")
+_VERIBLE_RULE = re.compile(r"\[(?:Style: )?([\w-]+)\]$")
+_VERILATOR_DIAG = re.compile(r"^%(?P<level>Error|Warning)(?:-(?P<rule>\w+))?:\s*(?P<message>.+)$")
 _VERILATOR_SUMMARY = re.compile(r"^Exiting due to \d+ (?P<kind>error|warning)\(s\)")
+_VERILATOR_RULE_GROUPS = {
+    "UNUSED": {"UNUSED", "UNUSEDGENVAR", "UNUSEDPARAM", "UNUSEDSIGNAL"},
+    "WIDTH": {"WIDTH", "WIDTHDIGITS", "WIDTHEXPAND", "WIDTHTRUNC", "WIDTHXZEXPAND"},
+}
 _LINE_DIRECTIVE = re.compile(r'^`line\s+(\d+)\s+"(.*)"\s+([012])\s*$')
+
+
+@dataclass(frozen=True)
+class _LinterDiagnostic(CheckDiagnostic):
+    rule: str | None = None
 
 
 @dataclass
 class LinterResult:
     diagnostics: list[CheckDiagnostic] = field(default_factory=list)
     skip_reason: str = ""
+    ignored: int = 0
 
     @property
     def errors(self) -> int:
@@ -83,6 +103,7 @@ class LinterResult:
             "status": "skipped" if self.skip_reason else ("failed" if self.errors else "ok"),
             "errors": self.errors,
             "warnings": self.warnings,
+            "ignored": self.ignored,
             "diagnostics": [diag.to_dict() for diag in self.diagnostics],
         }
 
@@ -121,20 +142,33 @@ def _linter_args(name: str, config: Config, incdirs: list[str], defines: list[st
     return args
 
 
+def _svlint_record(match: re.Match[str], *, prefer_hint: bool) -> str:
+    description = match["description"]
+    rule = ""
+    if match["level"] == "Fail" and re.fullmatch(r"[\w-]+", description):
+        rule = f"rule: {description}\t"
+    message = (match["hint"] if prefer_hint else None) or description
+    return f"{match['level']}\t{match['location']}\t{rule}{message}"
+
+
 def _parse_output(
-    name: str, output: str, returncode: int, file: str, root: Path
+    name: str, output: str, returncode: int, file: str, root: Path, *, svlint_hints: bool = False
 ) -> list[CheckDiagnostic]:
     diagnostics = []
     warning_exit = False
     clean = _ANSI.sub("", output)
     if name == "svlint":
-        clean = _SVLINT_MULTILINE.sub(r"\1\t\3\t\2", clean)
+        clean = _SVLINT_MULTILINE.sub(
+            lambda match: _svlint_record(match, prefer_hint=svlint_hints), clean
+        )
     lines = clean.splitlines()
     for line in lines:
         severity = "warning"
+        rule = None
         if name == "svlint":
             match = _SVLINT_ONELINE.match(line)
             if match:
+                rule = match["rule"]
                 detail = match["detail"]
                 message = detail.partition("\thint: ")[2] or detail
                 location = _LOCATION.match(f"{match['location']}:{message}")
@@ -150,6 +184,7 @@ def _parse_output(
             match = _VERILATOR_DIAG.match(line)
             if not match:
                 continue
+            rule = match["rule"]
             message = match["message"]
             summary = _VERILATOR_SUMMARY.match(message)
             if summary:
@@ -165,9 +200,11 @@ def _parse_output(
             message = location["message"].strip()
             if message.startswith(("syntax error", "lexical error")):
                 severity = "error"
+            elif match := _VERIBLE_RULE.search(message):
+                rule = match[1]
 
         diagnostics.append(
-            CheckDiagnostic(
+            _LinterDiagnostic(
                 file=normalize_diag_path(
                     location["file"] if location else file, root, check_rel="."
                 ),
@@ -176,6 +213,7 @@ def _parse_output(
                 severity=severity,
                 message=(location["message"] if location else message).strip(),
                 linter=name,
+                rule=rule,
             )
         )
     if (
@@ -260,13 +298,17 @@ def _lint(
     argv: list[str],
     file: str,
     root: Path,
+    *,
+    svlint_hints: bool = False,
 ) -> tuple[list[CheckDiagnostic], int]:
     try:
         proc = _run(argv, root)
     except OSError as exc:
         return [CheckDiagnostic(file, 0, 0, "error", str(exc), linter=name)], 1
     text = "\n".join((proc.stdout, proc.stderr))
-    return _parse_output(name, text, proc.returncode, file, root), proc.returncode
+    return _parse_output(
+        name, text, proc.returncode, file, root, svlint_hints=svlint_hints
+    ), proc.returncode
 
 
 def _manifest_source(line: str, root: Path) -> str | None:
@@ -403,6 +445,32 @@ def _lint_verilator(
     return diagnostics
 
 
+def _filter_ignored(name: str, result: LinterResult, entries: list[dict]) -> None:
+    selectors = []
+    for entry in entries:
+        rule = entry.get("rule")
+        rules = _VERILATOR_RULE_GROUPS.get(rule, {rule}) if name == "verilator" else {rule}
+        selectors.append((PurePosixPath(entry["file"]).parts, rules, entry.get("line")))
+
+    kept = []
+    for diag in result.diagnostics:
+        if (
+            isinstance(diag, _LinterDiagnostic)
+            and diag.file
+            and diag.line > 0
+            and any(
+                (line is None or diag.line == line)
+                and (None in rules or diag.rule in rules)
+                and _matches_glob(PurePosixPath(diag.file).parts, pattern)
+                for pattern, rules, line in selectors
+            )
+        ):
+            result.ignored += 1
+        else:
+            kept.append(diag)
+    result.diagnostics = kept
+
+
 def run_linters(
     config: Config, files: FileList, selected: dict[str, str | None]
 ) -> dict[str, LinterResult]:
@@ -438,12 +506,22 @@ def run_linters(
     manifest, _ = (
         _check_file_lines(config, files) if preprocessor or selected.get("verilator") else ([], 0)
     )
+    ignores = {
+        name: [entry for entry in config.check.ignore if entry["linter"] == name]
+        for name in selected
+    }
     with tempfile.TemporaryDirectory(prefix="solouvm-lint-") as directory:
         scratch = Path(directory)
         for name, executable in selected.items():
             if executable is None:
                 continue
-            argv = [executable, *_linter_args(name, config, incdirs, defines)]
+            args = _linter_args(name, config, incdirs, defines)
+            svlint_hints = False
+            if name == "svlint" and any("rule" in entry for entry in ignores[name]):
+                oneline = {"-1", "--oneline"}
+                svlint_hints = bool(oneline.intersection(args))
+                args = [arg for arg in args if arg not in oneline]
+            argv = [executable, *args]
             if name == "verilator":
                 results[name].diagnostics = _lint_verilator(argv, manifest, project, files, scratch)
                 continue
@@ -453,7 +531,9 @@ def run_linters(
                 argv.append("--parse_fatal=true")
             for path in sources:
                 file = f"./{path}" if path.startswith("-") else path
-                diagnostics, rc = _lint(name, [*argv, file], file, config.root)
+                diagnostics, rc = _lint(
+                    name, [*argv, file], file, config.root, svlint_hints=svlint_hints
+                )
                 if rc == 1 and contextual and preprocessor is not None:
                     retry = _retry_verible(argv, file, config.root, preprocessor, manifest, scratch)
                     if retry is not None:
@@ -461,4 +541,10 @@ def run_linters(
                 results[name].diagnostics.extend(
                     diag for diag in diagnostics if project.contains(diag.file)
                 )
+    for name, entries in ignores.items():
+        if entries:
+            result = results[name]
+            _filter_ignored(name, result, entries)
+            if result.ignored:
+                ui.raw(f"{name}: {result.ignored} ignored by check.ignore", stderr=True)
     return results

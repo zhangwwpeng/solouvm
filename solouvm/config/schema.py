@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from solouvm.backends.base import SimulatorProfile
 from solouvm.config.pkg import PackageUse, Pkg
@@ -99,6 +99,7 @@ DEFAULTS: dict[str, object] = {
         "linters": [],
         "linter_args": {},
         "svlint_config": None,
+        "ignore": [],
     },
     "fmt": {
         "exclude": [],
@@ -241,6 +242,41 @@ def v_check_linters(path: str, value: object) -> object:
     items = v_str_list(path, value)
     check = v_choice(*CHECK_LINTERS)
     return [check(path, item) for item in items]  # type: ignore[union-attr]
+
+
+def v_check_ignore_file(path: str, value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise invalid(path, "non-empty project-relative glob", value)
+    pattern = PurePosixPath(value.replace("\\", "/"))
+    if not pattern.parts or pattern.is_absolute() or PureWindowsPath(value).drive:
+        raise invalid(path, "project-relative file glob", value)
+    if ".." in pattern.parts:
+        raise invalid(path, "project-relative file glob without '..'", value)
+    return pattern.as_posix()
+
+
+def v_check_ignore(path: str, value: object) -> object:
+    if not isinstance(value, (list, tuple)):
+        raise invalid(path, "list of check.ignore entries", value)
+    required = {
+        "linter": v_choice(*CHECK_LINTERS),
+        "file": v_check_ignore_file,
+        "reason": v_nonempty_str,
+    }
+    validators = {**required, "rule": v_nonempty_str, "line": v_int(1)}
+    entries = []
+    for index, entry in enumerate(value):
+        item_path = f"{path}[{index}]"
+        if not isinstance(entry, dict):
+            raise invalid(item_path, "dict", entry)
+        for key in required.keys() - entry.keys():
+            raise ConfigError(f"{item_path}.{key}: required", code="CFG_INVALID")
+        for key in entry.keys() - validators.keys():
+            raise ConfigError(f"{item_path}: unknown field {key!r}", code="CFG_UNKNOWN_KEY")
+        entries.append(
+            {key: validators[key](f"{item_path}.{key}", item) for key, item in entry.items()}
+        )
+    return entries
 
 
 def v_duration(path: str, value: object) -> object:
@@ -393,6 +429,7 @@ SPEC: dict[str, object] = {
         "linters": v_check_linters,
         "linter_args": dict.fromkeys(CHECK_LINTERS, v_str_list),
         "svlint_config": v_optional(v_nonempty_str, "non-empty str"),
+        "ignore": v_check_ignore,
     },
     "fmt": {
         "exclude": v_str_list,
@@ -522,6 +559,7 @@ class CheckConfig:
     linters: list[str] = field(default_factory=list)
     linter_args: dict[str, list[str]] = field(default_factory=dict)
     svlint_config: str | None = None
+    ignore: list[dict] = field(default_factory=list)
 
 
 @dataclass
