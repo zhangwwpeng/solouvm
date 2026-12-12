@@ -970,3 +970,68 @@ def test_check_path_helpers_handle_sibling_rtl(tmp_path: Path) -> None:
     assert formatted == "../../../rtl/dut.sv"
     assert normalize_diag_path("../../../rtl/dut.sv", dv_dir) == "../rtl/dut.sv"
     assert normalize_diag_path(str(dut), dv_dir) == Path(os.path.normpath(str(dut))).as_posix()
+
+
+def test_slang_dependency_warnings_are_not_counted(tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    files = _make_stub_project(proj)
+    stub = _write_exec(
+        tmp_path / "bin" / "slang_dep",
+        "#!/usr/bin/env bash\n"
+        'echo "../../../.solouvm/packages/uvm-questa-1.2/src/base/uvm_resource.svh:1666:1: '
+        'warning: for loop has empty body"\n'
+        'echo "../../../.solouvm/packages/uvm-questa-1.2/src/seq/uvm_sequencer.svh:171:1: '
+        'warning: while loop has empty body"\n'
+        "echo \"../../../rtl/axi_slv.sv:12:5: warning: unused variable 'cnt'\"\n"
+        "exit 0\n",
+    )
+    cfg = _make_config(proj, check=CheckConfig(slang=str(stub)))
+    res, rc = run_check(config=cfg, files=files, provider=_local_provider(proj))
+
+    assert rc == 0
+    assert res.ok
+    assert res.error_count == 0
+    assert res.warning_count == 1
+    assert [d.file for d in res.diagnostics] == ["rtl/axi_slv.sv"]
+    assert [d.file for d in res.dependency_warnings] == [
+        ".solouvm/packages/uvm-questa-1.2/src/base/uvm_resource.svh",
+        ".solouvm/packages/uvm-questa-1.2/src/seq/uvm_sequencer.svh",
+    ]
+
+    text_out = format_check_result(res, fmt="text")
+    assert "uvm_resource.svh" not in text_out
+    assert "rtl/axi_slv.sv:12:5: warning: unused variable 'cnt'" in text_out
+    assert "slang: 0 errors, 1 warning" in text_out
+    assert "2 dependency warnings under .solouvm not counted" in text_out
+
+    payload = json.loads(format_check_result(res, fmt="json"))
+    assert payload["warning_count"] == 1
+    assert payload["dependency_warning_count"] == 2
+    assert [d["file"] for d in payload["dependency_warnings"]] == [
+        ".solouvm/packages/uvm-questa-1.2/src/base/uvm_resource.svh",
+        ".solouvm/packages/uvm-questa-1.2/src/seq/uvm_sequencer.svh",
+    ]
+
+
+def test_slang_dependency_errors_are_still_counted(tmp_path: Path) -> None:
+    proj = tmp_path / "proj"
+    files = _make_stub_project(proj)
+    stub = _write_exec(
+        tmp_path / "bin" / "slang_dep_err",
+        "#!/usr/bin/env bash\n"
+        'echo "../../../.solouvm/packages/uvm-questa-1.2/src/dpi/uvm_dpi.svh:5:1: '
+        'error: failed to include dependency header"\n'
+        "exit 1\n",
+    )
+    cfg = _make_config(proj, check=CheckConfig(slang=str(stub)))
+    res, rc = run_check(config=cfg, files=files, provider=_local_provider(proj))
+
+    assert rc == 1
+    assert not res.ok
+    assert res.error_count == 1
+    assert res.warning_count == 0
+    assert res.dependency_warnings == []
+    assert res.diagnostics[0].file == ".solouvm/packages/uvm-questa-1.2/src/dpi/uvm_dpi.svh"
+    text_out = format_check_result(res, fmt="text")
+    assert "failed to include dependency header" in text_out
+    assert "slang: 1 error, 0 warnings" in text_out

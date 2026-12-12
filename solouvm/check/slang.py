@@ -118,6 +118,7 @@ class CheckResult:
     diagnostics: list[CheckDiagnostic] = field(default_factory=list)
     error_count: int = 0
     warning_count: int = 0
+    dependency_warnings: list[CheckDiagnostic] = field(default_factory=list)
     layers: list[str] = field(default_factory=lambda: ["slang"])
     warnings: list[str] = field(default_factory=list)
     skipped: bool = False
@@ -140,6 +141,8 @@ class CheckResult:
             "duration_s": round(self.duration_s, 3),
             "error_count": self.error_count,
             "warning_count": self.warning_count,
+            "dependency_warning_count": len(self.dependency_warnings),
+            "dependency_warnings": [diag.to_dict() for diag in self.dependency_warnings],
             "layers": list(self.layers),
             "warnings": list(self.warnings),
             "diagnostics": [diag.to_dict() for diag in self.diagnostics],
@@ -235,6 +238,14 @@ def normalize_diag_path(raw_file: str, root: Path, *, check_rel: str = CHECK_REL
     if (check_dir / text).is_file() and not (norm_root / text).is_file():
         return posixpath.normpath(f"{check_rel}/{text}")
     return posixpath.normpath(text)
+
+
+DEPENDENCY_DIR = ".solouvm"
+
+
+def _is_dependency_path(file: str) -> bool:
+    """Return whether ``file`` lies under the dependency/generated ``.solouvm`` tree."""
+    return DEPENDENCY_DIR in posixpath.normpath(file.replace("\\", "/")).split("/")
 
 
 def _is_local_transport(transport: Transport) -> bool:
@@ -968,7 +979,14 @@ def run_slang(
     duration_s = time.monotonic() - start
 
     stdout, stderr = _slang_output(effective_setup, marker, rc, stdout, stderr)
-    diagnostics = parse_slang_diagnostics(stdout, stderr, root, check_rel=check_rel)
+    parsed = parse_slang_diagnostics(stdout, stderr, root, check_rel=check_rel)
+    dependency_warnings: list[CheckDiagnostic] = []
+    diagnostics: list[CheckDiagnostic] = []
+    for diag in parsed:
+        if diag.severity == "warning" and _is_dependency_path(diag.file):
+            dependency_warnings.append(diag)
+        else:
+            diagnostics.append(diag)
     error_count = sum(1 for d in diagnostics if d.severity == "error")
     warning_count = sum(1 for d in diagnostics if d.severity == "warning")
 
@@ -1009,6 +1027,7 @@ def run_slang(
         diagnostics=diagnostics,
         error_count=error_count,
         warning_count=warning_count,
+        dependency_warnings=dependency_warnings,
         warnings=warnings,
         sim=config.active_simulator,
     )
@@ -1072,6 +1091,10 @@ def format_check_result(result: CheckResult, fmt: str = "text") -> str:
     lines.append(
         f"slang: {err_word}, {warn_word} in {result.duration_s:.1f}s ({result.files_checked} files)"
     )
+    if result.dependency_warnings:
+        count = len(result.dependency_warnings)
+        noun = "dependency warning" if count == 1 else "dependency warnings"
+        lines.append(f"slang: {count} {noun} under .solouvm not counted")
     for name, linter in result.linters.items():
         if linter.skip_reason:
             lines.append(f"{name}: skipped ({linter.skip_reason})")

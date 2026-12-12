@@ -416,6 +416,8 @@ gen → push → build → run → judge → report。两者流程相同，区�
 
 例如 `solouvm check --linters verible,svlint --linters verilator` 会启用三个工具。仅在配置中启用的工具缺失时记为 `skipped`。显式指定的工具缺失、名称无效、slang 无法运行或 linter 检查出现错误时退出码为 2。只有 slang 报出错误时退出码为 1。
 
+slang 对 `.solouvm/` 下依赖与生成目录（`packages/`、`build/` 等）里的诊断按路径区分：`warning` 不计入 `warning_count`、不在默认视图逐条打印，单独保存在 `data.dependency_warnings` 并汇总为 `data.dependency_warning_count`；`error` 照常计入并打印，依赖损坏仍会让 `check` 失败。
+
 额外检查诊断的文本格式为 `file:line:col: [linter] severity: message`。默认文本末尾按工具汇总计数。`--json` 的 `data.linters` 按工具提供 `status`（`ok`、`skipped` 或 `failed`）、`errors`、`warnings`、`diagnostics` 和 `ignored`。`--format json` 将同一份数据直接输出。
 
 `check.ignore` 可按工具、项目文件 glob、规则名和行号忽略 linter 诊断。命中的诊断从各输出格式的诊断列表移除，计入对应工具的 `ignored`。错误数、警告数和退出码按剩余诊断计算。忽略数量大于零时，终端在 stderr 显示 `verilator: 13 ignored by check.ignore` 一类的摘要。`--json` 通过 `ignored` 提供计数。配置见 [config.md](config.md) §2.9。
