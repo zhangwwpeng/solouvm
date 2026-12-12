@@ -432,7 +432,7 @@ push 按显式清单进行（H-08、H-09）：
 | `linters` | `[]` | 在 A 端额外运行的检查，可选 `verible`、`svlint`、`verilator` |
 | `linter_args` | `{}` | 按工具指定完整参数列表，显式的空列表也会替换默认参数 |
 | `svlint_config` | `None` | `.svlint.toml` 的项目根相对路径或绝对路径。`None` 时由 svlint 按自身规则查找配置 |
-| `ignore` | `[]` | 按工具、文件、规则和行号忽略已定位的 linter 诊断 |
+| `ignore` | `[]` | 按工具、文件、规则、行号和消息片段忽略已定位的 linter 诊断 |
 
 Verible 默认使用 `--parse_fatal=false --lint_fatal=false --rules=-always-comb,-parameter-name-style,-parameter-type-name-style,-line-length`。svlint 默认使用 `--oneline`。Verilator 默认使用 `-sv -Wall --bbox-sys --bbox-unsup --lint-only -Wno-MODMISSING -Wno-PROCASSINIT`。
 
@@ -440,7 +440,11 @@ Verible 默认使用 `--parse_fatal=false --lint_fatal=false --rules=-always-com
 
 Verilator 使用与 slang 同源的本地清单一次分析整个编译单元，获得完整的宏、包及接口上下文。依赖导致整个单元分析失败时，报告依赖阻塞并补查项目 `rtl` 组。svlint 逐文件使用配置和清单中的宏及 include 目录。Verible 优先检查原文件。原文件解析失败且本地有 Verilator 时，用编译顺序和 include 上下文预处理后重试，并把诊断位置映射回源码。预处理失败时保留原工具输出。
 
-`check.ignore` 中每项需要 `linter`（`verible`、`svlint` 或 `verilator`）、`file`（从项目根匹配的文件路径或 glob）和非空的 `reason`。`*`、`?` 和 `[]` 匹配单层路径，`**` 可匹配零层或多层目录。可加 `rule` 精确匹配规则标识，或加 `line` 匹配从 1 开始的行号。省略 `rule` 匹配该位置上的所有规则，省略 `line` 匹配整个文件。
+`check.ignore` 中每项需要 `linter`（`verible`、`svlint` 或 `verilator`）、非空的 `reason`，以及 `file` 或 `message` 至少一个。`file` 是从项目根匹配的文件路径或 glob，`*`、`?` 和 `[]` 匹配单层路径，`**` 可匹配零层或多层目录；`message` 匹配诊断消息的子串（不区分大小写，省略即不限制消息）。可加 `rule` 精确匹配规则标识，`line` 匹配从 1 开始的行号。省略 `rule` 匹配该位置上的所有规则；省略 `line` 匹配整个文件，包括 `line = 0` 的文件级诊断（如 `Include error`）。
+
+省略 `file` 而给出 `message` 时，匹配所有文件的诊断，包括 `file` 为空串、`line` 为 0 的工具级诊断（如 verilator 的 `Verilator could not check the full compilation unit`）。给出 `file` 时行为与以往一致：空 `file` 的诊断不会命中。既没有 `file` 也没有 `message` 的条目无法通过配置校验。
+
+工具退出失败（如 `svlint exited with status 3`）和 slang 诊断不会被 `check.ignore` 隐藏。
 
 ```python
 "check": {
@@ -451,6 +455,10 @@ Verilator 使用与 slang 同源的本地清单一次分析整个编译单元，
          "rule": "always-ff-non-blocking", "reason": "有意保留局部阻塞赋值"},
         {"linter": "svlint", "file": "rtl/axi4_router_fixture.sv",
          "line": 123, "reason": "保留接口兼容写法"},
+        {"linter": "svlint", "file": "verif/tests/axi4/gen_index.sv",
+         "message": "Include error", "reason": "自动生成的索引文件，依赖缺失可忽略"},
+        {"linter": "verilator", "message": "could not check the full compilation unit",
+         "reason": "外部依赖缺失时的整单元阻塞，单独跟踪"},
     ],
 }
 ```

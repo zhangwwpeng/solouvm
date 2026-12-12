@@ -260,10 +260,15 @@ def v_check_ignore(path: str, value: object) -> object:
         raise invalid(path, "list of check.ignore entries", value)
     required = {
         "linter": v_choice(*CHECK_LINTERS),
-        "file": v_check_ignore_file,
         "reason": v_nonempty_str,
     }
-    validators = {**required, "rule": v_nonempty_str, "line": v_int(1)}
+    validators = {
+        **required,
+        "file": v_check_ignore_file,
+        "rule": v_nonempty_str,
+        "line": v_int(1),
+        "message": v_nonempty_str,
+    }
     entries = []
     for index, entry in enumerate(value):
         item_path = f"{path}[{index}]"
@@ -273,6 +278,10 @@ def v_check_ignore(path: str, value: object) -> object:
             raise ConfigError(f"{item_path}.{key}: required", code="CFG_INVALID")
         for key in entry.keys() - validators.keys():
             raise ConfigError(f"{item_path}: unknown field {key!r}", code="CFG_UNKNOWN_KEY")
+        if "file" not in entry and "message" not in entry:
+            raise ConfigError(
+                f"{item_path}: one of 'file' or 'message' is required", code="CFG_INVALID"
+            )
         entries.append(
             {key: validators[key](f"{item_path}.{key}", item) for key, item in entry.items()}
         )

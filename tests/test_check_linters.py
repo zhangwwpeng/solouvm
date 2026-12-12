@@ -623,3 +623,175 @@ def test_verible_retries_with_real_preprocessing(
     assert [(diag["file"], diag["line"], diag["message"]) for diag in result["diagnostics"]] == [
         ("check_top.sv", 2, "retained rule warning")
     ]
+
+
+def test_ignore_matches_message_substring_case_insensitive(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _project(
+        project,
+        check={
+            "linters": ["verible"],
+            "ignore": [
+                {
+                    "linter": "verible",
+                    "file": "check_top.sv",
+                    "message": "INCLUDE ERROR",
+                    "reason": "Generated include index",
+                },
+            ],
+        },
+    )
+    diagnostics = (
+        "check_top.sv:0:1: include error in generated index\n"
+        "check_top.sv:2:1: Align here. [Style: trailing-spaces]\n"
+    )
+    _tool(project / "bin/verible-verilog-lint", f"printf '%s' {shlex.quote(diagnostics)}")
+
+    assert main(["-c", str(config), "check", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["verible"]
+    assert result["ignored"] == 1
+    assert [(diag["line"], diag["message"]) for diag in result["diagnostics"]] == [
+        (2, "Align here. [Style: trailing-spaces]")
+    ]
+
+
+def test_ignore_message_does_not_match_other_diagnostics(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _project(
+        project,
+        check={
+            "linters": ["verible"],
+            "ignore": [
+                {
+                    "linter": "verible",
+                    "file": "check_top.sv",
+                    "message": "include error",
+                    "reason": "Generated include index",
+                },
+            ],
+        },
+    )
+    diagnostics = (
+        "check_top.sv:1:1: include directive is deprecated\n"
+        "check_top.sv:2:1: Align here. [Style: trailing-spaces]\n"
+    )
+    _tool(project / "bin/verible-verilog-lint", f"printf '%s' {shlex.quote(diagnostics)}")
+
+    assert main(["-c", str(config), "check", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["verible"]
+    assert result["ignored"] == 0
+    assert [diag["line"] for diag in result["diagnostics"]] == [1, 2]
+
+
+def test_ignore_message_matches_line_zero_diagnostic(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _project(
+        project,
+        check={
+            "linters": ["svlint"],
+            "ignore": [
+                {
+                    "linter": "svlint",
+                    "file": "check_top.sv",
+                    "message": "failed to include",
+                    "reason": "Generated include index",
+                },
+            ],
+        },
+    )
+    output = "Error: failed to include 'generated.svh'\nFail\tcheck_top.sv:7:3\tstyle_indent\n"
+    _tool(project / "bin/svlint", f"printf '%s' {shlex.quote(output)}\nexit 1")
+
+    assert main(["-c", str(config), "check", "--json"]) == 2
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["svlint"]
+    assert result["ignored"] == 1
+    assert [
+        (diag["line"], diag["severity"], diag["message"]) for diag in result["diagnostics"]
+    ] == [(7, "error", "style_indent")]
+
+
+@pytest.mark.parametrize(
+    ("entry", "code"),
+    [
+        ({"message": 5}, "CFG_INVALID"),
+        ({"message": ""}, "CFG_INVALID"),
+        ({"mesage": "include"}, "CFG_UNKNOWN_KEY"),
+    ],
+)
+def test_ignore_rejects_invalid_message(
+    project: Path, entry: dict, code: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _project(
+        project,
+        check={
+            "ignore": [
+                {"linter": "svlint", "file": "check_top.sv", "reason": "Generated", **entry},
+            ],
+        },
+    )
+
+    assert main(["--json", "-c", str(config), "check"]) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error"]["code"] == code
+
+
+def test_ignore_message_without_file_matches_fileless_diagnostic(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    output = (
+        "%Error: /outside/dependency.sv:3:4: Cannot find module\n"
+        "%Warning-UNUSEDSIGNAL: check_top.sv:2:9: Signal is not used\n"
+        "%Error: Exiting due to 1 error(s)"
+    )
+    _tool(project / "bin/verilator", f"printf '%s' {shlex.quote(output)}\nexit 1")
+
+    baseline = _project(project, check={"linters": ["verilator"]})
+    assert main(["-c", str(baseline), "check", "--json"]) == 2
+    data = json.loads(capsys.readouterr().out)["data"]["linters"]["verilator"]
+    assert [(diag["file"], diag["line"]) for diag in data["diagnostics"]] == [
+        ("check_top.sv", 2),
+        ("", 0),
+    ]
+    assert "could not check the full compilation unit" in data["diagnostics"][1]["message"]
+
+    config = _project(
+        project,
+        check={
+            "linters": ["verilator"],
+            "ignore": [
+                {
+                    "linter": "verilator",
+                    "message": "Could not check the FULL compilation unit",
+                    "reason": "External dependency is optional",
+                },
+            ],
+        },
+    )
+    assert main(["-c", str(config), "check", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["verilator"]
+    assert (result["ignored"], result["errors"], result["warnings"]) == (1, 0, 1)
+    assert [(diag["file"], diag["line"], diag["message"]) for diag in result["diagnostics"]] == [
+        ("check_top.sv", 2, "Signal is not used")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("entry", "code"),
+    [
+        ({"linter": "svlint", "reason": "Legacy"}, "CFG_INVALID"),
+        ({"linter": "svlint", "reason": "Legacy", "rule": "style_indent"}, "CFG_INVALID"),
+        ({"linter": "svlint", "reason": "Legacy", "message": ""}, "CFG_INVALID"),
+    ],
+)
+def test_ignore_requires_file_or_message(
+    project: Path, entry: dict, code: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _project(project, check={"ignore": [entry]})
+
+    assert main(["--json", "-c", str(config), "check"]) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error"]["code"] == code
+    assert "file" in payload["error"]["message"] or "message" in payload["error"]["message"]

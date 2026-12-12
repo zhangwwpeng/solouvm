@@ -412,7 +412,7 @@ def _lint_verilator(
         return diagnostics
 
     diagnostics.append(
-        CheckDiagnostic(
+        _LinterDiagnostic(
             "",
             0,
             0,
@@ -450,20 +450,27 @@ def _filter_ignored(name: str, result: LinterResult, entries: list[dict]) -> Non
     for entry in entries:
         rule = entry.get("rule")
         rules = _VERILATOR_RULE_GROUPS.get(rule, {rule}) if name == "verilator" else {rule}
-        selectors.append((PurePosixPath(entry["file"]).parts, rules, entry.get("line")))
+        message = entry.get("message")
+        selectors.append(
+            (
+                PurePosixPath(entry["file"]).parts if "file" in entry else None,
+                rules,
+                entry.get("line"),
+                message.casefold() if message is not None else None,
+            )
+        )
 
     kept = []
     for diag in result.diagnostics:
-        if (
-            isinstance(diag, _LinterDiagnostic)
-            and diag.file
-            and diag.line > 0
-            and any(
-                (line is None or diag.line == line)
-                and (None in rules or diag.rule in rules)
-                and _matches_glob(PurePosixPath(diag.file).parts, pattern)
-                for pattern, rules, line in selectors
+        if isinstance(diag, _LinterDiagnostic) and any(
+            (
+                pattern is None
+                or (diag.file and _matches_glob(PurePosixPath(diag.file).parts, pattern))
             )
+            and (line is None or diag.line == line)
+            and (None in rules or diag.rule in rules)
+            and (message is None or message in diag.message.casefold())
+            for pattern, rules, line, message in selectors
         ):
             result.ignored += 1
         else:
