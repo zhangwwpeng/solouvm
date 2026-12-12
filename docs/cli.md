@@ -297,11 +297,9 @@ Python 优先使用 `SOLOUVM_RUFF`，其次使用项目 `.venv/bin/ruff`，最�
 
 命令成功返回 0。所选文件需要的工具缺失时返回 2 和 `TOOL_MISSING`，并提示安装位置或环境变量。单文件处理失败时继续处理其余文件，最终返回 2，JSON 的 `data.failed` 通过 `file` 和 `stderr` 记录失败。
 
-格式化 SystemVerilog 时，`fmt` 读取当前仿真器的配置与本地文件清单。对每层字面量 include，依次查找当前文件所在目录、文件清单的 include 目录和配置的 `incdirs`。从源文件起最多追踪三层 `.svh` 或 `.sv`，跳过循环引用。宏按配置 `defines`、文件清单定义、include 链中的单行对象式定义依次收集，同名取首次定义。
+格式化 SystemVerilog 时，`fmt` 直接把原文从 stdin 交给 `svfmt`，并通过 `--stdin_name` 传入项目相对路径；不扫描 include 链、不收集宏，也不传 `--define`/`--incdir`。依赖 include 中宏定义的文件由 `svfmt` 自行解析，失败时记入 `data.failed` 并保留原文件，最终返回 2。
 
-函数式宏跳过并计入 JSON 的 `data.skipped_function_macros`，同一头文件被不同源文件引用时分别计数。续行定义略过。由于 svfmt 用逗号分隔 `--define` 的宏列表，含逗号的宏值跳过并计入 `data.skipped_comma_macros`。空格、`#` 等字符随参数直接传递。
-
-使用 `SOLOUVM_SVFMT_ARGS` 可按空格追加 svfmt 选项，支持引号保留值中的空格。例如 `SOLOUVM_SVFMT_ARGS='--column_limit 110' solouvm fmt --check`。该版本的 svfmt 对重复 `--define` 使用最后一个列表，环境变量中的 `--define` 会覆盖自动收集的宏列表。
+使用 `SOLOUVM_SVFMT_ARGS` 可按空格追加 svfmt 选项，支持引号保留值中的空格。例如 `SOLOUVM_SVFMT_ARGS='--column_limit 110' solouvm fmt --check`。
 
 `svfmt` 使用团队 Neovim 配置中的参数，通过 `--stdin_name` 接收项目相对路径。
 

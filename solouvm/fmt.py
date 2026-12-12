@@ -16,16 +16,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from solouvm import output, ui
-from solouvm.buildkey import strip_sv_comments
-from solouvm.collect.files import GROUPS
-from solouvm.config.load import expand_env
 from solouvm.errors import ConfigError, SolouvmError
-from solouvm.gen.pkg import package_files
-from solouvm.packages import collect_project_files
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from solouvm.config.schema import Config
 
 if sys.version_info >= (3, 11):
@@ -77,11 +70,6 @@ _EXCLUDED = {
     "node_modules",
 }
 _RUFF_TABLE = re.compile(r"""(?m)^[ \t]*\[\[?[ \t]*['"]?tool['"]?\s*\.\s*['"]?ruff['"]?\s*[.\]]""")
-_SV_DIRECTIVE = re.compile(
-    r'^[ \t]*`[ \t]*(?:include[ \t]+"([^"]+)"|define[ \t]+([A-Za-z_][A-Za-z0-9_$]*)(.*))'
-)
-_SV_INCLUDE_SUFFIXES = {".sv", ".svh"}
-_SV_INCLUDE_DEPTH = 3
 
 
 class ToolMissingError(SolouvmError):
@@ -208,74 +196,6 @@ def _ruff_command(executable: str, file: Path, has_config: bool) -> list[str]:
     ]
 
 
-def _sv_project_inputs(config: Config) -> tuple[list[Path], list[str]]:
-    incdirs = []
-    defines = list(config.defines)
-    if not config.implicit_project or (config.root / "filelist.py").is_file():
-        files = package_files(config, collect_project_files(config, auto_fetch=False), local=True)
-        for group in GROUPS:
-            incdirs.extend(files.incdirs.get(group, ()))
-            defines.extend(files.defines.get(group, ()))
-    incdirs.extend(config.incdirs)
-    return [
-        config.root / Path(os.path.expanduser(expand_env(path))) for path in dict.fromkeys(incdirs)
-    ], defines
-
-
-def _sv_directives(source: bytes) -> Iterator[tuple[str | None, str | None, str, bool]]:
-    continued = False
-    for line in strip_sv_comments(source.decode(errors="replace")).splitlines():
-        extends = line.rstrip().endswith("\\")
-        if continued:
-            continued = extends
-            continue
-        match = _SV_DIRECTIVE.match(line)
-        if match is not None:
-            include, name, body = match.groups()
-            continued = name is not None and extends
-            yield include, name, body or "", continued
-
-
-def _sv_include(parent: Path, include: str, incdirs: list[Path]) -> Path | None:
-    if Path(include).suffix.lower() not in _SV_INCLUDE_SUFFIXES:
-        return None
-    for directory in (parent, *incdirs):
-        candidate = directory / include
-        if candidate.is_file():
-            return candidate.resolve()
-    return None
-
-
-def _sv_macros(
-    path: Path, source: bytes, incdirs: list[Path], defines: list[str]
-) -> tuple[list[str], int]:
-    macros: dict[str, str] = {}
-    for define in defines:
-        macros.setdefault(define.partition("=")[0], define)
-
-    seen_depths: dict[Path, int] = {}
-    skipped_functions = 0
-
-    def scan(current: Path, content: bytes, depth: int) -> None:
-        nonlocal skipped_functions
-        first_visit = current not in seen_depths
-        seen_depths[current] = depth
-        for include, name, body, continued in _sv_directives(content):
-            if include is not None and depth < _SV_INCLUDE_DEPTH:
-                child = _sv_include(current.parent, include, incdirs)
-                if child is not None and seen_depths.get(child, _SV_INCLUDE_DEPTH + 1) > depth + 1:
-                    scan(child, child.read_bytes(), depth + 1)
-            elif name is not None and depth and first_visit:
-                if body.startswith("("):
-                    skipped_functions += 1
-                elif not continued:
-                    value = body.strip()
-                    macros.setdefault(name, f"{name}={value}" if value else name)
-
-    scan(path, source, 0)
-    return list(macros.values()), skipped_functions
-
-
 def _sv_extra_args() -> list[str]:
     try:
         args = shlex.split(os.environ.get("SOLOUVM_SVFMT_ARGS", ""))
@@ -321,14 +241,11 @@ def format_project(config: Config, paths: list[str], *, check: bool, show_diff: 
         raise ConfigError(f"cannot enumerate format files: {exc}") from exc
 
     tools = {name: _tool(root, name) for name in sorted({_TOOLS[file.suffix] for file in files})}
-    incdirs, defines = _sv_project_inputs(config) if "svfmt" in tools else ([], [])
     sv_extra_args = _sv_extra_args() if "svfmt" in tools else []
     has_ruff_config = lru_cache(maxsize=None)(_has_ruff_config)
     preview = check or show_diff
     changed = 0
     would_change = 0
-    skipped_functions = 0
-    skipped_commas = 0
     diffs: list[str] = []
     failed: list[dict[str, str]] = []
     for file in files:
@@ -340,15 +257,9 @@ def format_project(config: Config, paths: list[str], *, check: bool, show_diff: 
                 configured = any(has_ruff_config(root / parent) for parent in file.parents)
                 command = _ruff_command(tools[name], file, configured)
             else:
-                macros, skipped = _sv_macros(path, original, incdirs, defines)
-                skipped_functions += skipped
-                values = [macro for macro in macros if "," not in macro]
-                skipped_commas += len(macros) - len(values)
-                define_args = ["--define", ",".join(values)] if values else []
                 command = [
                     tools[name],
                     *SVFMT_ARGS,
-                    *define_args,
                     *sv_extra_args,
                     "--inplace=false",
                     "--stdin_name",
@@ -386,10 +297,6 @@ def format_project(config: Config, paths: list[str], *, check: bool, show_diff: 
     }
     if failed:
         data["failed"] = failed
-    if skipped_functions:
-        data["skipped_function_macros"] = skipped_functions
-    if skipped_commas:
-        data["skipped_comma_macros"] = skipped_commas
     if show_diff:
         data["diff"] = "".join(diffs)
     if ui.is_json_mode():
@@ -397,10 +304,6 @@ def format_project(config: Config, paths: list[str], *, check: bool, show_diff: 
     else:
         for failure in failed:
             ui.error(f"{failure['file']}: {failure['stderr']}")
-        if skipped_functions:
-            ui.info(f"skipped {skipped_functions} function-like macro definition(s)", stderr=True)
-        if skipped_commas:
-            ui.info(f"skipped {skipped_commas} macro definition(s) with commas", stderr=True)
         if show_diff:
             print("".join(diffs), end="", flush=True)
         elif preview:

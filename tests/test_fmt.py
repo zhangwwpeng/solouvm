@@ -113,26 +113,13 @@ def test_mixed_diff_and_write(project: Path, capsys: pytest.CaptureFixture[str])
     assert _run(project, "--check", *paths) == 0
 
 
-def test_sv_include_chain_and_project_defines(
+def test_svfmt_called_without_define_or_incdir(
     project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    expected = ",".join(
-        (
-            "OVERRIDE=#7",
-            "CONFIG_ONLY",
-            "FROM_FILELIST=compiled",
-            "LOCAL_WINS",
-            "ORDER=first",
-            "INPUT_SKEW=#1step",
-            "PAREN_EXPR=(1 + 2)",
-            "OUTPUT_SKEW=#1ns",
-            "REACHED_DEPTH_3",
-        )
-    )
     stub = _fake_tool(
         project / "bin" / "svfmt",
-        f"""assert sys.argv.count("--define") == 1
-assert sys.argv[sys.argv.index("--define") + 1] == {expected!r}, sys.argv
+        """assert "--define" not in sys.argv, sys.argv
+assert "--incdir" not in sys.argv, sys.argv
 assert "--column_limit=99" in sys.argv
 assert "--example=with space" in sys.argv
 assert sys.argv[-4:] == ["--inplace=false", "--stdin_name", "src/demo.sv", "-"]
@@ -150,27 +137,8 @@ sys.stdout.buffer.write(sys.stdin.buffer.read())
             'FILES = {"tb": ["src/demo.sv", "+incdir+filelist_inc", '
             '"+define+FROM_FILELIST=compiled+OVERRIDE=#8"]}\n'
         ),
-        "src/demo.sv": (
-            '`include "local.svh"\n`include "first.svh"\n`include "missing.svh"\n' + _SV
-        ),
+        "src/demo.sv": '`include "local.svh"\n' + _SV,
         "src/local.svh": "`define LOCAL_WINS\n",
-        "filelist_inc/local.svh": "`define NOT_LOCAL\n",
-        "filelist_inc/first.svh": (
-            "`define ORDER first\n`define OVERRIDE #9\n"
-            "`define INPUT_SKEW #1step // preserve the hash\n"
-            "`define PAREN_EXPR (1 + 2)\n"
-            "`define FUNCTION(arg) arg\n"
-            "`define MULTILINE a \\\n`define NOT_A_DIRECTIVE b\n"
-            "/* `define COMMENTED_OUT */\n"
-            "`define COMMA {1, 2}\n"
-            '`include "second.sv"\n'
-        ),
-        "config_inc/second.sv": (
-            '`include "first.svh"\n`define ORDER second\n'
-            '`define OUTPUT_SKEW #1ns\n`include "third.svh"\n'
-        ),
-        "config_inc/third.svh": '`define REACHED_DEPTH_3\n`include "fourth.svh"\n',
-        "config_inc/fourth.svh": "`define TOO_DEEP\n",
     }
     for name, text in files.items():
         path = project / name
@@ -182,14 +150,12 @@ sys.stdout.buffer.write(sys.stdin.buffer.read())
         "files": ["src/demo.sv"],
         "changed": 0,
         "would_change": 0,
-        "skipped_function_macros": 1,
-        "skipped_comma_macros": 1,
     }
     assert all((project / name).read_text(encoding="utf-8") == text for name, text in files.items())
 
 
 @pytest.mark.usefixtures("svfmt")
-def test_svfmt_resolves_clocking_skews_from_include(
+def test_sv_include_macros_are_not_collected(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (project / "skews.svh").write_text(
@@ -204,16 +170,15 @@ def test_svfmt_resolves_clocking_skews_from_include(
     )
     source = project / "demo.sv"
     source.write_text(original, encoding="utf-8")
-    assert _run(project, "--check", "--json", source.name) == 1
-    assert json.loads(capsys.readouterr().out)["data"] == {
-        "files": ["demo.sv"],
-        "changed": 0,
-        "would_change": 1,
-    }
+
+    assert _run(project, "--json", source.name) == 2
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["files"] == ["demo.sv"]
+    assert data["changed"] == 0
+    assert data["would_change"] == 0
+    assert [item["file"] for item in data["failed"]] == ["demo.sv"]
+    assert data["failed"][0]["stderr"]
     assert source.read_text(encoding="utf-8") == original
-    assert _run(project, source.name) == 0
-    assert "default input `INPUT_SKEW output `OUTPUT_SKEW;" in source.read_text(encoding="utf-8")
-    assert _run(project, "--check", source.name) == 0
 
 
 @pytest.mark.usefixtures("ruff")
