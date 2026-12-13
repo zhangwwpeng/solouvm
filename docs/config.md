@@ -433,6 +433,7 @@ push 按显式清单进行（H-08、H-09）：
 | `linter_args` | `{}` | 按工具指定完整参数列表，显式的空列表也会替换默认参数 |
 | `svlint_config` | `None` | `.svlint.toml` 的项目根相对路径或绝对路径。`None` 时由 svlint 按自身规则查找配置 |
 | `ignore` | `[]` | 按工具、文件、规则、行号和消息片段忽略已定位的 linter 诊断 |
+| `spyglass` | `{"enabled": False}` | 可选的远端 RTL 检查 |
 
 Verible 默认使用 `--parse_fatal=false --lint_fatal=false --rules=-always-comb,-parameter-name-style,-parameter-type-name-style,-line-length`。svlint 默认使用 `--oneline`。Verilator 默认使用 `-sv -Wall --bbox-sys --bbox-unsup --lint-only -Wno-MODMISSING -Wno-PROCASSINIT`。
 
@@ -440,7 +441,7 @@ Verible 默认使用 `--parse_fatal=false --lint_fatal=false --rules=-always-com
 
 Verilator 使用与 slang 同源的本地清单一次分析整个编译单元，获得完整的宏、包及接口上下文。依赖导致整个单元分析失败时，报告依赖阻塞并补查项目 `rtl` 组。svlint 逐文件使用配置和清单中的宏及 include 目录。Verible 优先检查原文件。原文件解析失败且本地有 Verilator 时，用编译顺序和 include 上下文预处理后重试，并把诊断位置映射回源码。预处理失败时保留原工具输出。
 
-`check.ignore` 中每项需要 `linter`（`verible`、`svlint` 或 `verilator`）、非空的 `reason`，以及 `file` 或 `message` 至少一个。`file` 是从项目根匹配的文件路径或 glob，`*`、`?` 和 `[]` 匹配单层路径，`**` 可匹配零层或多层目录；`message` 匹配诊断消息的子串（不区分大小写，省略即不限制消息）。可加 `rule` 精确匹配规则标识，`line` 匹配从 1 开始的行号。省略 `rule` 匹配该位置上的所有规则；省略 `line` 匹配整个文件，包括 `line = 0` 的文件级诊断（如 `Include error`）。
+`check.ignore` 中每项需要 `linter`（`verible`、`svlint`、`verilator` 或 `spyglass`）、非空的 `reason`，以及 `file` 或 `message` 至少一个。`file` 是从项目根匹配的文件路径或 glob，`*`、`?` 和 `[]` 匹配单层路径，`**` 可匹配零层或多层目录；`message` 匹配诊断消息的子串（不区分大小写，省略即不限制消息）。可加 `rule` 精确匹配规则标识，`line` 匹配从 1 开始的行号。省略 `rule` 匹配该位置上的所有规则；省略 `line` 匹配整个文件，包括 `line = 0` 的文件级诊断（如 `Include error`）。
 
 省略 `file` 而给出 `message` 时，匹配所有文件的诊断，包括 `file` 为空串、`line` 为 0 的工具级诊断（如 verilator 的 `Verilator could not check the full compilation unit`）。给出 `file` 时行为与以往一致：空 `file` 的诊断不会命中。既没有 `file` 也没有 `message` 的条目无法通过配置校验。
 
@@ -466,6 +467,25 @@ Verilator 使用与 slang 同源的本地清单一次分析整个编译单元，
 Verible 使用输出末尾方括号内的标识，svlint 使用规则名（如 `blocking_assignment_in_always_ff`），Verilator 使用 `%Warning-` 或 `%Error-` 后的标识。Verilator 的 `UNUSED` 同时匹配 `UNUSEDSIGNAL`、`UNUSEDPARAM` 和 `UNUSEDGENVAR`，`WIDTH` 同时匹配 `WIDTHDIGITS`、`WIDTHEXPAND`、`WIDTHTRUNC` 和 `WIDTHXZEXPAND`。
 
 忽略规则仅应用于带源码位置的 linter 诊断。slang 诊断和工具运行失败继续报告。多条规则命中同一诊断时只计一次。仿真器实例可通过 `simulators[].check.ignore` 覆盖整份列表。
+
+#### `check.spyglass`
+
+在 `CFG` 中设置 `"check": {"spyglass": {"enabled": True}}` 后执行 `solouvm check`。`check.spyglass` 也可按仿真器实例覆盖。
+
+| 键 | 默认值 | 说明 |
+|----|--------|------|
+| `enabled` | `False` | 启用 SpyGlass |
+| `host` | `"zhangwwpeng@192.168.3.25"` | SSH 目标，可填写 SSH 配置中的主机别名 |
+| `home` | `"/data/eda_tools/synopsys/spyglass/X-2025.06-SP1/SPYGLASS_HOME"` | 远端安装的绝对路径 |
+| `goal` | `"lint/lint_rtl"` | SpyGlass goal，格式 `a/b` |
+| `scope` | `["rtl/**"]` | 非空的项目根相对 glob 列表，在 `rtl/` 内选择文件 |
+| `args` | `[]` | 追加给 SpyGlass 的参数，每项是一个参数，保留 `-project`、`-goal`、`-batch` 给工具调用 |
+| `top` | `None` | 可选的顶层模块标识，省略时由 SpyGlass 自动识别 |
+| `timeout_s` | `300` | 远端 SpyGlass 进程的超时秒数，须为正整数 |
+
+SpyGlass 的 sourcelist 从项目 `rtl/` 扫描 `.sv` 和 `.v`，应用 `scope` 和 `check.exclude`。选中的 RTL `.svh` 和 `.vh` 随源文件上传，供源码 include。`verif/`、`.solouvm/` 和指向 `rtl/` 外的链接不上传。没有匹配的 RTL 源文件时返回零诊断。
+
+每次执行使用远端 `/tmp` 的独立目录，运行 `$SPYGLASS_HOME/bin/spyglass -project lint.prj -goal lint/lint_rtl -batch` 并在退出后清理。SSH 登录环境负责提供 Synopsys 许可证。发起端和远端账户各使用文件锁，冲突时报“另一个 SpyGlass 检查在跑”。SpyGlass 忽略项的 `rule` 精确匹配报告的 `Rule` 列，例如 `{"linter": "spyglass", "file": "rtl/**", "rule": "W415a", "reason": "已审查"}`。
 
 ### 2.10 `triage`
 

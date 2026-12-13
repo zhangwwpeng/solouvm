@@ -476,6 +476,8 @@ def _filter_ignored(name: str, result: LinterResult, entries: list[dict]) -> Non
         else:
             kept.append(diag)
     result.diagnostics = kept
+    if result.ignored:
+        ui.raw(f"{name}: {result.ignored} ignored by check.ignore", stderr=True)
 
 
 def run_linters(
@@ -550,8 +552,5 @@ def run_linters(
                 )
     for name, entries in ignores.items():
         if entries:
-            result = results[name]
-            _filter_ignored(name, result, entries)
-            if result.ignored:
-                ui.raw(f"{name}: {result.ignored} ignored by check.ignore", stderr=True)
+            _filter_ignored(name, results[name], entries)
     return results

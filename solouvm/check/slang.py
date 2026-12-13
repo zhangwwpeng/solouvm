@@ -1035,9 +1035,14 @@ def run_slang(
 
 def _format_diag_line(diag: CheckDiagnostic, *, gcc_mode: bool) -> str:
     if diag.linter is not None:
-        return (
-            f"{diag.file}:{diag.line}:{diag.col}: [{diag.linter}] {diag.severity}: {diag.message}"
-        )
+        location = f"{diag.file}:{diag.line}:{diag.col}: "
+        message = diag.message
+        if diag.linter == "spyglass":
+            if not diag.file:
+                location = ""
+            if rule := getattr(diag, "rule", None):
+                message = f"[{rule}] {message}"
+        return f"{location}[{diag.linter}] {diag.severity}: {message}"
     if diag.file and diag.line > 0:
         loc = f"{diag.file}:{diag.line}:{diag.col}" if diag.col > 0 else f"{diag.file}:{diag.line}"
     elif diag.file:
@@ -1064,11 +1069,16 @@ def format_check_result(result: CheckResult, fmt: str = "text") -> str:
             return ""
         return f"check: skipped (sim={result.sim}, reason={result.skip_reason})"
 
+    diagnostics = [
+        diag
+        for diag in result.diagnostics
+        if not (diag.linter == "spyglass" and diag.severity == "info")
+    ]
     if fmt == "gcc":
-        return "\n".join(_format_diag_line(diag, gcc_mode=True) for diag in result.diagnostics)
+        return "\n".join(_format_diag_line(diag, gcc_mode=True) for diag in diagnostics)
 
     lines: list[str] = []
-    for diag in result.diagnostics:
+    for diag in diagnostics:
         lines.append(_format_diag_line(diag, gcc_mode=False))
         if diag.hint:
             lines.append(f"hint: {diag.hint}")

@@ -100,6 +100,7 @@ DEFAULTS: dict[str, object] = {
         "linter_args": {},
         "svlint_config": None,
         "ignore": [],
+        "spyglass": {},
     },
     "fmt": {
         "exclude": [],
@@ -255,11 +256,60 @@ def v_check_ignore_file(path: str, value: object) -> str:
     return pattern.as_posix()
 
 
+def v_spyglass_host(path: str, value: object) -> object:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.startswith("-")
+        or re.search(r"[\s\x00]", value)
+    ):
+        raise invalid(path, "SSH destination such as 'user@host' or an SSH alias", value)
+    return value
+
+
+def v_spyglass_home(path: str, value: object) -> object:
+    if not isinstance(value, str) or not value.startswith("/") or re.search(r"[\r\n\x00]", value):
+        raise invalid(path, "absolute remote installation directory", value)
+    return value
+
+
+def v_spyglass_goal(path: str, value: object) -> object:
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[A-Za-z0-9_][A-Za-z0-9_-]*/[A-Za-z0-9_][A-Za-z0-9_-]*", value
+    ):
+        raise invalid(path, "a two-part goal such as 'lint/lint_rtl'", value)
+    return value
+
+
+def v_spyglass_scope(path: str, value: object) -> object:
+    if not isinstance(value, (list, tuple)) or not value:
+        raise invalid(path, "non-empty list of project-relative globs", value)
+    return [v_check_ignore_file(f"{path}[{index}]", item) for index, item in enumerate(value)]
+
+
+def v_spyglass_args(path: str, value: object) -> object:
+    args = v_str_list(path, value)
+    for arg in args:  # type: ignore[union-attr]
+        if re.search(r"[\r\n\x00]", arg) or arg.split("=", 1)[0] in {"-project", "-goal", "-batch"}:
+            raise invalid(
+                path, "arguments without -project, -goal, -batch or control characters", value
+            )
+    return args
+
+
+def v_spyglass_top(path: str, value: object) -> object:
+    if value is not None and (
+        not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9$]*", value)
+    ):
+        raise invalid(path, "SystemVerilog identifier or None", value)
+    return value
+
+
 def v_check_ignore(path: str, value: object) -> object:
     if not isinstance(value, (list, tuple)):
         raise invalid(path, "list of check.ignore entries", value)
     required = {
-        "linter": v_choice(*CHECK_LINTERS),
+        "linter": v_choice(*CHECK_LINTERS, "spyglass"),
         "reason": v_nonempty_str,
     }
     validators = {
@@ -439,6 +489,16 @@ SPEC: dict[str, object] = {
         "linter_args": dict.fromkeys(CHECK_LINTERS, v_str_list),
         "svlint_config": v_optional(v_nonempty_str, "non-empty str"),
         "ignore": v_check_ignore,
+        "spyglass": {
+            "enabled": v_bool,
+            "host": v_spyglass_host,
+            "home": v_spyglass_home,
+            "goal": v_spyglass_goal,
+            "scope": v_spyglass_scope,
+            "args": v_spyglass_args,
+            "top": v_spyglass_top,
+            "timeout_s": v_int(1),
+        },
     },
     "fmt": {
         "exclude": v_str_list,
@@ -557,6 +617,18 @@ class ProviderConfig:
 
 
 @dataclass
+class SpyGlassConfig:
+    enabled: bool = False
+    host: str = "zhangwwpeng@192.168.3.25"
+    home: str = "/data/eda_tools/synopsys/spyglass/X-2025.06-SP1/SPYGLASS_HOME"
+    goal: str = "lint/lint_rtl"
+    scope: list[str] = field(default_factory=lambda: ["rtl/**"])
+    args: list[str] = field(default_factory=list)
+    top: str | None = None
+    timeout_s: int = 300
+
+
+@dataclass
 class CheckConfig:
     slang: str = "slang"
     slang_args: list[str] = field(default_factory=list)
@@ -569,6 +641,7 @@ class CheckConfig:
     linter_args: dict[str, list[str]] = field(default_factory=dict)
     svlint_config: str | None = None
     ignore: list[dict] = field(default_factory=list)
+    spyglass: SpyGlassConfig = field(default_factory=SpyGlassConfig)
 
 
 @dataclass

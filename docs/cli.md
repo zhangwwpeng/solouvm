@@ -422,6 +422,8 @@ slang 对 `.solouvm/` 下依赖与生成目录（`packages/`、`build/` 等）�
 
 `check.ignore` 可按工具、项目文件 glob、规则名和行号忽略 linter 诊断。命中的诊断从各输出格式的诊断列表移除，计入对应工具的 `ignored`。错误数、警告数和退出码按剩余诊断计算。忽略数量大于零时，终端在 stderr 显示 `verilator: 13 ignored by check.ignore` 一类的摘要。`--json` 通过 `ignored` 提供计数。配置见 [config.md](config.md) §2.9。
 
+设置 `check.spyglass.enabled = True` 后，`solouvm check` 还会经 SSH 在 Rocky Linux 主机上检查 `rtl/` 下的选定文件。`--where` 继续只控制 slang。SpyGlass 的 `info` 诊断保存在两种 JSON 输出中，文本和 GCC 输出省略它们。`data.linters.spyglass.infos` 汇总剩余 `info` 数，定位诊断的 `rule` 保留 SpyGlass 报告里的规则名。SSH、许可证或锁冲突导致的 SpyGlass 错误随已有检查结果一起输出，退出码为 2。配置见 [config.md](config.md) §2.9。
+
 ## 5. 运行中与运行后
 
 ### `solouvm status`（M2）

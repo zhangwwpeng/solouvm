@@ -44,6 +44,7 @@ from solouvm.config.schema import (
     RegressConfig,
     RunConfig,
     SimulatorSettings,
+    SpyGlassConfig,
     SyncConfig,
     TransportConfig,
     TriageConfig,
@@ -560,7 +561,7 @@ def _leaves(data: dict, prefix: str = "") -> list[str]:
 
 
 def _build_check(data: dict) -> CheckConfig:
-    check = CheckConfig(**data)
+    check = CheckConfig(**{**data, "spyglass": SpyGlassConfig(**data.get("spyglass", {}))})
     if check.where == "local":
         # check 的各项只在 check.where=local 时属于"只在 A 上使用"（config.md §2.11）
         check.slang = _expand("check.slang", check.slang)

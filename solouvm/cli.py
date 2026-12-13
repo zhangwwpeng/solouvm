@@ -1100,15 +1100,19 @@ def _cmd_check(args: argparse.Namespace) -> int:
         )
         if linters:
             res.linters = run_linters(config, flist, linters)
-            for name, linter in res.linters.items():
-                if linter.skip_reason:
-                    continue
-                res.layers.append(name)
-                res.diagnostics.extend(linter.diagnostics)
-                res.error_count += linter.errors
-                res.warning_count += linter.warnings
-                if linter.errors:
-                    res.ok, code = False, 2
+        if config.check.spyglass.enabled:
+            from solouvm.check.spyglass import run_spyglass
+
+            res.linters["spyglass"] = run_spyglass(config)
+        for name, linter in res.linters.items():
+            if linter.skip_reason:
+                continue
+            res.layers.append(name)
+            res.diagnostics.extend(linter.diagnostics)
+            res.error_count += linter.errors
+            res.warning_count += linter.warnings
+            if linter.errors:
+                res.ok, code = False, 2
     else:
         res, code = (
             CheckResult(

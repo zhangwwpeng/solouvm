@@ -99,6 +99,57 @@ def test_check_enabled_requires_bool(project: Path, enabled: object, target: str
     assert "check.enabled" in error.message
 
 
+def test_spyglass_defaults_and_simulator_overrides(project: Path) -> None:
+    defaults = load_config(project).check.spyglass
+    assert not defaults.enabled
+    assert defaults.host == "zhangwwpeng@192.168.3.25"
+    assert defaults.home == "/data/eda_tools/synopsys/spyglass/X-2025.06-SP1/SPYGLASS_HOME"
+    assert defaults.goal == "lint/lint_rtl"
+    assert defaults.scope == ["rtl/**"]
+    assert defaults.args == []
+    assert defaults.top is None
+    assert defaults.timeout_s == 300
+
+    conf(
+        project,
+        MINIMAL
+        + """
+CFG["check"] = {"spyglass": {"host": "lint-rocky", "timeout_s": 42}}
+CFG["simulators"][0]["check"] = {"spyglass": {"enabled": True, "scope": ["./rtl/ip/**"]}}
+""",
+    )
+    spyglass = load_config(project).check.spyglass
+    assert spyglass.enabled
+    assert spyglass.host == "lint-rocky"
+    assert spyglass.timeout_s == 42
+    assert spyglass.scope == ["rtl/ip/**"]
+    assert spyglass.goal == defaults.goal
+
+
+@pytest.mark.parametrize(
+    "key,value,code",
+    [
+        ("unknown", True, "CFG_UNKNOWN_KEY"),
+        ("enabled", 1, "CFG_INVALID"),
+        ("host", "-F", "CFG_INVALID"),
+        ("home", "relative/installation", "CFG_INVALID"),
+        ("goal", "lint", "CFG_INVALID"),
+        ("goal", "lint/../lint_rtl", "CFG_INVALID"),
+        ("scope", [], "CFG_INVALID"),
+        ("scope", ["../rtl/**"], "CFG_INVALID"),
+        ("args", ["-goal", "another/goal"], "CFG_INVALID"),
+        ("top", "top; exit", "CFG_INVALID"),
+        ("timeout_s", 0, "CFG_INVALID"),
+    ],
+)
+def test_spyglass_rejects_invalid_configuration(
+    project: Path, key: str, value: object, code: str
+) -> None:
+    conf(project, MINIMAL + f'CFG["check"] = {{"spyglass": {{{key!r}: {value!r}}}}}\n')
+    error = raises(code, load_config, project)
+    assert f"check.spyglass.{key}" in error.message
+
+
 def test_check_ignore_inheritance_and_override(project: Path) -> None:
     assert load_config(project).check.ignore == []
     entry = {"linter": "verilator", "file": "./rtl/*.sv", "reason": "Optional signals"}
