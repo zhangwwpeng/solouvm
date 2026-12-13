@@ -50,6 +50,7 @@ from solouvm.init import (
     validate_dvlib_name,
 )
 from solouvm.judge import judge_exit_code, judge_run, write_results
+from solouvm.lsp import FULL_FILELIST_REL, generate_lsp_artifacts
 from solouvm.model import Bug, Case, Stage
 from solouvm.notes import (
     bug_add,
@@ -1151,6 +1152,35 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return code
 
 
+def _cmd_lsp(args: argparse.Namespace) -> int:
+    if args.check and args.stdout:
+        raise ConfigError("--check and --stdout cannot be used together", code="CFG_INVALID")
+    config, _provider, flist = _collect_execution_files(args, auto_fetch=False)
+    res = generate_lsp_artifacts(config, flist, check=args.check, stdout=args.stdout)
+    if ui.is_json_mode():
+        output.emit_json("lsp", res.to_dict())
+        return 0 if res.ok else 1
+    for warning in res.warnings:
+        ui.warning(warning)
+    if args.stdout:
+        blocks = [f"=== {rel} ===\n{content}".rstrip("\n") for rel, content in res.files.items()]
+        ui.raw("\n\n".join(blocks))
+        return 0
+    if args.check:
+        if res.ok:
+            ui.summary(f"lsp artifacts up-to-date ({len(res.files)} files)")
+            return 0
+        for stale in res.stale:
+            ui.info(f"stale: {stale}")
+        ui.summary(f"lsp artifacts out of date ({_plural(len(res.stale), 'file')})")
+        return 1
+    ui.summary(
+        f"generated lsp artifacts ({len(res.written)} written, {len(res.unchanged)} unchanged; "
+        f"default build: {FULL_FILELIST_REL})"
+    )
+    return 0
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     config, provider = _load_ctx(args)
     if args.run_id is None and not args.watch:
@@ -2157,6 +2187,7 @@ def _handlers() -> dict[str, Handler]:
         "regress": lambda a: _run_or_regress(a, require_selector=False),
         "rerun": _cmd_rerun,
         "check": _cmd_check,
+        "lsp": _cmd_lsp,
         "status": _cmd_status,
         "log": _cmd_log,
         "explain": _cmd_explain,

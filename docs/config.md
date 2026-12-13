@@ -487,6 +487,8 @@ SpyGlass 的 sourcelist 从项目 `rtl/` 扫描 `.sv` 和 `.v`，应用 `scope` 
 
 每次执行使用远端 `/tmp` 的独立目录，运行 `$SPYGLASS_HOME/bin/spyglass -project lint.prj -goal lint/lint_rtl -batch` 并在退出后清理。SSH 登录环境负责提供 Synopsys 许可证。发起端和远端账户各使用文件锁，冲突时报“另一个 SpyGlass 检查在跑”。SpyGlass 忽略项的 `rule` 精确匹配报告的 `Rule` 列，例如 `{"linter": "spyglass", "file": "rtl/**", "rule": "W415a", "reason": "已审查"}`。
 
+`solouvm lsp` 同样复用 `check.slang_args`、`check.uvm_src` 与 `check.exclude` 生成 `.solouvm/lsp/filelist.f`、`.solouvm/lsp/filelist.rtl.f` 和 `.slang/server.json`。当生效包清单中已包含 `uvm_pkg.sv` 且 `check.uvm_src` 仍为默认值时，`solouvm lsp` 不会重复引入宿主 `UVM_HOME`；`check.slang_args` 会序列化为 `.slang/server.json` 的 `flags` 字符串。
+
 ### 2.10 `triage`
 
 | 键 | 默认值 | 说明 |

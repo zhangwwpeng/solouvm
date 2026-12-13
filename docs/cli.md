@@ -15,7 +15,7 @@ solouvm [全局参数] <命令> [命令参数]
 | 码 | 含义 |
 |----|------|
 | 0 | 成功；对回归类命令表示全部通过（含 xfail） |
-| 1 | 有不算通过的结果：fail / timeout / killed / error / incomplete / xpass / false_pass；slang 检查发现错误；`lint-style` 发现违规；`fmt --check` 或 `fmt --diff` 发现格式差异；`triage status` 有未审查的任务 |
+| 1 | 有不算通过的结果：fail / timeout / killed / error / incomplete / xpass / false_pass；slang 检查发现错误；`lint-style` 发现违规；`fmt --check` 或 `fmt --diff` 发现格式差异；`lsp --check` 发现产物缺失或过期；`triage status` 有未审查的任务 |
 | 2 | 配置、环境或编译错误；linter 检查发现错误；选择条件为空；角色不允许；hook 抛出异常 |
 | 130 | 被 Ctrl-C 中断 |
 
@@ -35,7 +35,7 @@ solouvm [全局参数] <命令> [命令参数]
 | `--role main\|triage` | 运行角色，默认 `main`；`triage` 下只允许只读命令与记录写入（AI-10） |
 | `--version` | 打印版本 |
 
-`gen`、`build`、`run`、`regress`、`check`、`files`、`list`、`plan`、`config` 支持 `--sim NAME`，省略时使用 `default_simulator`。`validate` 和 `doctor` 默认检查全部实例，指定 `--sim` 可单独检查。全量 `doctor` 中，非默认实例的失败显示为警告。
+`gen`、`build`、`run`、`regress`、`check`、`lsp`、`files`、`list`、`plan`、`config` 支持 `--sim NAME`，省略时使用 `default_simulator`。`validate` 和 `doctor` 默认检查全部实例，指定 `--sim` 可单独检查。全量 `doctor` 中，非默认实例的失败显示为警告。
 
 `judge`、`wave`、`explain`、`status`、`log`、`stop`、`report` 与 `cov merge/report` 用 `--sim` 断言运行记录中的实例。`status` 和 `log` 省略 `--run` 时按 `--sim` 过滤。`rerun` 默认继承原运行实例，可用 `--sim` 换实例并生成新运行 ID。`init` 使用 `--simulator` 来生成配置。
 
@@ -423,6 +423,22 @@ slang 对 `.solouvm/` 下依赖与生成目录（`packages/`、`build/` 等）�
 `check.ignore` 可按工具、项目文件 glob、规则名和行号忽略 linter 诊断。命中的诊断从各输出格式的诊断列表移除，计入对应工具的 `ignored`。错误数、警告数和退出码按剩余诊断计算。忽略数量大于零时，终端在 stderr 显示 `verilator: 13 ignored by check.ignore` 一类的摘要。`--json` 通过 `ignored` 提供计数。配置见 [config.md](config.md) §2.9。
 
 设置 `check.spyglass.enabled = True` 后，`solouvm check` 还会经 SSH 在 Rocky Linux 主机上检查 `rtl/` 下的选定文件。`--where` 继续只控制 slang。SpyGlass 的 `info` 诊断保存在两种 JSON 输出中，文本和 GCC 输出省略它们。`data.linters.spyglass.infos` 汇总剩余 `info` 数，定位诊断的 `rule` 保留 SpyGlass 报告里的规则名。SSH、许可证或锁冲突导致的 SpyGlass 错误随已有检查结果一起输出，退出码为 2。配置见 [config.md](config.md) §2.9。
+
+### `solouvm lsp`
+
+为 `hudson-trading/slang-server` 生成工程相对路径的文件清单与工作区配置，默认仅选中全量构建清单（UVM + `rtl` + `tb` + `top`），同时输出只含 `rtl` 组的备选清单：
+
+- `.solouvm/lsp/filelist.f`：全量清单（含 UVM 包源码、`rtl`、`tb`、`top`，路径相对项目根）；
+- `.solouvm/lsp/filelist.rtl.f`：只含 `rtl` 组的备选清单（排除库单元，源码行与 `.solouvm/gen/filelist.rtl.f` 一致，供超大工程按需切换）；
+- `.slang/server.json`：workspace 配置，`build` 指向 `.solouvm/lsp/filelist.f`，`buildPattern` 匹配 `.solouvm/lsp/*.f`，`builds` 列出 `full` 与 `rtl`，`flags` 复用 `check.slang_args`，`index` 仅索引工程内的源码与 include 顶层目录（排除 `.solouvm/` 与 `.git/`），`incdirs` 汇总去重后的 include 目录。
+
+| 参数 | 说明 |
+|------|------|
+| `--sim NAME` | 选择仿真器实例（默认 `default_simulator`） |
+| `--check` | 只读检查上述三个文件是否存在且内容与当前配置一致；缺失或过期时退出码为 `1` |
+| `--stdout` | 打印三个文件的内容到标准输出，不写盘（与 `--check` 互斥） |
+
+`lsp` 不连接远端、不克隆 Git 包、不修改 `.slang/local/**` 或 `~/.slang/server.json`，且重复运行输出逐字节幂等。受 `--role triage` 禁止。
 
 ## 5. 运行中与运行后
 

@@ -717,6 +717,7 @@ def test_role_triage_allows_readonly(
     "argv",
     [
         ["gen"],
+        ["lsp"],
         ["regress"],
         ["todo", "done", "smoke#1"],
         ["clean"],
@@ -2084,3 +2085,28 @@ def test_human_summary_singular_and_plural(
     list_json = json.loads(capsys.readouterr().out)
     assert list_json["ok"] is True
     assert list_json["data"]["total_cases"] == 1
+
+
+def test_lsp_cli_dispatch_json_and_run_does_not_create_lsp(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    proj = _make_project(tmp_path)
+
+    assert main(["-c", str(proj), "run", "--case", "smoke", "--json"]) == 0
+    capsys.readouterr()
+    assert not (proj / ".solouvm" / "lsp").exists()
+    assert not (proj / ".slang").exists()
+
+    assert main(["-c", str(proj), "lsp", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["command"] == "lsp"
+    assert payload["data"]["files"] == [
+        ".solouvm/lsp/filelist.f",
+        ".solouvm/lsp/filelist.rtl.f",
+        ".slang/server.json",
+    ]
+    assert (proj / ".solouvm" / "lsp" / "filelist.f").is_file()
+    assert (proj / ".solouvm" / "lsp" / "filelist.rtl.f").is_file()
+    assert (proj / ".slang" / "server.json").is_file()

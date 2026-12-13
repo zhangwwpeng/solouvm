@@ -46,6 +46,7 @@ __all__ = [
     "VALID_WHERE",
     "CheckDiagnostic",
     "CheckResult",
+    "collect_slang_lines",
     "format_check_path",
     "format_check_result",
     "generate_check_dotf",
@@ -174,6 +175,7 @@ def format_check_path(
     expand_local: bool,
     outside: bool | None = None,
     base_rel: str = CHECK_REL_DIR,
+    preserve_outside_env: bool = False,
 ) -> str:
     """Format a file or incdir path relative to ``base_rel`` (preserving outside_root/$VAR)."""
     check_no_newlines(raw, field="filelist path")
@@ -184,6 +186,8 @@ def format_check_path(
         value = expand_env(value)
         root_rel, is_outside = resolve_in_root(root, resolved_root, value)
         if is_outside:
+            if preserve_outside_env:
+                return raw
             return Path(os.path.normpath(value)).as_posix()
         return relpath(root_rel, base_rel)
     if outside is True:
@@ -403,6 +407,19 @@ def _dedupe_directives(lines: Iterable[str]) -> list[str]:
     return out
 
 
+def _has_uvm_pkg_line(lines: Sequence[str]) -> bool:
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("+"):
+            continue
+        if stripped.startswith(("-v ", "-y ")):
+            stripped = stripped[3:].strip()
+        token = stripped.strip('"')
+        if token == "uvm_pkg.sv" or token.endswith("/uvm_pkg.sv"):
+            return True
+    return False
+
+
 def _resolve_uvm_lines(
     *,
     config: Config,
@@ -411,6 +428,7 @@ def _resolve_uvm_lines(
     provider: Provider | None,
     expand_local: bool,
     base_rel: str,
+    preserve_outside_env: bool = False,
 ) -> list[str]:
     raw_uvm = config.check.uvm_src.strip()
     if not raw_uvm:
@@ -436,7 +454,10 @@ def _resolve_uvm_lines(
             return []
         root_rel, is_outside = resolve_in_root(root, resolved_root, str(uvm_dir))
         if is_outside:
-            formatted = Path(os.path.normpath(str(uvm_dir))).as_posix()
+            if preserve_outside_env and "$" in raw_uvm:
+                formatted = raw_uvm.rstrip("/")
+            else:
+                formatted = Path(os.path.normpath(str(uvm_dir))).as_posix()
         else:
             formatted = relpath(root_rel, base_rel)
         pkg_path = posixpath.join(formatted, "uvm_pkg.sv")
@@ -487,20 +508,52 @@ def generate_check_dotf(
     return dotf_path, count
 
 
-def _check_file_lines(
+def _expand_incdir_for_build(
+    value: str,
+    *,
+    root: Path,
+    resolved_root: Path,
+    expand_local: bool,
+    preserve_outside_env: bool,
+) -> str:
+    if not expand_local:
+        return value
+    if "$" in value:
+        expanded = expand_env(value)
+        if preserve_outside_env:
+            _, is_outside = resolve_in_root(root, resolved_root, expanded)
+            if is_outside:
+                return value
+        return expanded
+    return value
+
+
+def collect_slang_lines(
     config: Config,
     files: FileList,
     *,
     provider: Provider | None = None,
     expand_local: bool = True,
     base_rel: str = ".",
+    group: str | None = None,
+    include_uvm: bool = True,
+    exclude_lib_units: bool = False,
+    skip_default_uvm_if_present: bool = False,
+    preserve_outside_env: bool = False,
 ) -> tuple[list[str], int]:
-    """Render the selected compile inputs relative to the tool's working directory."""
+    """Render compile inputs (full or single group) relative to ``base_rel``."""
+    if group is not None and group not in GROUPS:
+        raise ConfigError(
+            f"invalid file group {group!r}; expected one of: {', '.join(GROUPS)}",
+            code="CFG_INVALID",
+        )
     root = Path(os.path.normpath(Path(config.root).absolute()))
     resolved_root = root.resolve()
     exclude_pats = [_expand_if_needed(pat) if expand_local else pat for pat in config.check.exclude]
     files = package_files(config, files, local=expand_local)
     if isinstance(files, PkgFileList):
+        if exclude_lib_units and files.resolution is not None and files.resolution.library_deps:
+            files = files.compile_unit(None)
         resolution = files.resolution
         assert resolution is not None
         entries = [
@@ -525,7 +578,7 @@ def _check_file_lines(
         build = config.builds.get("default")
         defines = [*config.defines, *(build.defines if build else [])]
         incdirs = [*config.incdirs, *(build.incdirs if build else [])]
-        merged, _ = _build_lines(
+        merged, per_group = _build_lines(
             root=root,
             resolved_root=resolved_root,
             files=view,
@@ -533,75 +586,107 @@ def _check_file_lines(
             extra_defines=[_expand_if_needed(value) for value in defines]
             if expand_local
             else defines,
-            extra_incdirs=[_expand_if_needed(value) for value in incdirs]
-            if expand_local
-            else incdirs,
+            extra_incdirs=[
+                _expand_incdir_for_build(
+                    value,
+                    root=root,
+                    resolved_root=resolved_root,
+                    expand_local=expand_local,
+                    preserve_outside_env=preserve_outside_env,
+                )
+                for value in incdirs
+            ],
         )
-        uvm_lines = _resolve_uvm_lines(
-            config=config,
-            root=root,
-            resolved_root=resolved_root,
-            provider=provider,
-            expand_local=expand_local,
-            base_rel=base_rel,
-        )
-        return _dedupe_directives([*uvm_lines, *merged]), len(entries) + sum(
-            item.path is not None for item in libs
-        )
+        selected = per_group[group] if group is not None else merged
+        if group is None:
+            file_count = len(entries) + sum(item.path is not None for item in libs)
+        else:
+            file_count = sum(1 for item in entries if item.group == group) + sum(
+                1 for item in libs if item.path is not None and item.group in (group, "-")
+            )
+        uvm_lines: list[str] = []
+        if include_uvm:
+            skip_uvm = (
+                skip_default_uvm_if_present
+                and config.sources.get("check.uvm_src") in (None, "default")
+                and _has_uvm_pkg_line(selected)
+            )
+            if not skip_uvm:
+                uvm_lines = _resolve_uvm_lines(
+                    config=config,
+                    root=root,
+                    resolved_root=resolved_root,
+                    provider=provider,
+                    expand_local=expand_local,
+                    base_rel=base_rel,
+                    preserve_outside_env=preserve_outside_env,
+                )
+        return _dedupe_directives([*uvm_lines, *selected]), file_count
 
     outside_map = {entry.path: entry.outside_root for entry in files.entries}
 
-    lines: list[str] = []
+    global_lines: list[str] = []
     for define in config.defines:
         val = _expand_if_needed(define) if expand_local else define
         check_no_newlines(val, field="defines")
-        lines.append(f"+define+{val}")
+        global_lines.append(f"+define+{val}")
     for incdir in config.incdirs:
         formatted = format_check_path(
-            root, resolved_root, incdir, expand_local=expand_local, base_rel=base_rel
-        )
-        lines.append(f"+incdir+{formatted}")
-
-    lines.extend(
-        _resolve_uvm_lines(
-            config=config,
-            root=root,
-            resolved_root=resolved_root,
-            provider=provider,
+            root,
+            resolved_root,
+            incdir,
             expand_local=expand_local,
             base_rel=base_rel,
+            preserve_outside_env=preserve_outside_env,
         )
-    )
+        global_lines.append(f"+incdir+{formatted}")
 
+    group_lines: list[str] = []
     files_checked = 0
-    for group in GROUPS:
-        for define in files.defines.get(group, []):
+    target_groups = (group,) if group is not None else GROUPS
+    for grp in target_groups:
+        for define in files.defines.get(grp, []):
             val = _expand_if_needed(define) if expand_local else define
-            check_no_newlines(val, field=f"files.defines[{group!r}]")
-            lines.append(f"+define+{val}")
-        for incdir in files.incdirs.get(group, []):
+            check_no_newlines(val, field=f"files.defines[{grp!r}]")
+            group_lines.append(f"+define+{val}")
+        for incdir in files.incdirs.get(grp, []):
             formatted = format_check_path(
-                root, resolved_root, incdir, expand_local=expand_local, base_rel=base_rel
+                root,
+                resolved_root,
+                incdir,
+                expand_local=expand_local,
+                base_rel=base_rel,
+                preserve_outside_env=preserve_outside_env,
             )
-            lines.append(f"+incdir+{formatted}")
-        for lib in files.libs.get(group, []):
-            check_no_newlines(lib, field=f"files.libs[{group!r}]")
+            group_lines.append(f"+incdir+{formatted}")
+        for lib in files.libs.get(grp, []):
+            check_no_newlines(lib, field=f"files.libs[{grp!r}]")
             if lib.startswith("-v "):
                 target = lib[3:]
                 if _is_excluded(target, exclude_pats):
                     continue
                 formatted = format_check_path(
-                    root, resolved_root, target, expand_local=expand_local, base_rel=base_rel
+                    root,
+                    resolved_root,
+                    target,
+                    expand_local=expand_local,
+                    base_rel=base_rel,
+                    preserve_outside_env=preserve_outside_env,
                 )
-                lines.append(f"-v {formatted}")
+                group_lines.append(f"-v {formatted}")
             elif lib.startswith("-y "):
                 formatted = format_check_path(
-                    root, resolved_root, lib[3:], expand_local=expand_local, base_rel=base_rel
+                    root,
+                    resolved_root,
+                    lib[3:],
+                    expand_local=expand_local,
+                    base_rel=base_rel,
+                    preserve_outside_env=preserve_outside_env,
                 )
-                lines.append(f"-y {formatted}")
+                group_lines.append(f"-y {formatted}")
             else:
-                lines.append(lib)
-        for file_path in files.groups.get(group, []):
+                group_lines.append(lib)
+        for file_path in files.groups.get(grp, []):
             if _is_excluded(file_path, exclude_pats):
                 continue
             formatted = format_check_path(
@@ -611,11 +696,53 @@ def _check_file_lines(
                 expand_local=expand_local,
                 outside=outside_map.get(file_path),
                 base_rel=base_rel,
+                preserve_outside_env=preserve_outside_env,
             )
-            lines.append(formatted)
+            group_lines.append(formatted)
             files_checked += 1
 
-    return _dedupe_directives(lines), files_checked
+    if group is not None and not group_lines:
+        return [], 0
+
+    uvm_lines = []
+    if include_uvm:
+        skip_uvm = (
+            skip_default_uvm_if_present
+            and config.sources.get("check.uvm_src") in (None, "default")
+            and _has_uvm_pkg_line(group_lines)
+        )
+        if not skip_uvm:
+            uvm_lines = _resolve_uvm_lines(
+                config=config,
+                root=root,
+                resolved_root=resolved_root,
+                provider=provider,
+                expand_local=expand_local,
+                base_rel=base_rel,
+                preserve_outside_env=preserve_outside_env,
+            )
+
+    if group is None:
+        return _dedupe_directives([*global_lines, *uvm_lines, *group_lines]), files_checked
+    return _dedupe_directives([*uvm_lines, *global_lines, *group_lines]), files_checked
+
+
+def _check_file_lines(
+    config: Config,
+    files: FileList,
+    *,
+    provider: Provider | None = None,
+    expand_local: bool = True,
+    base_rel: str = ".",
+) -> tuple[list[str], int]:
+    """Render the selected compile inputs relative to the tool's working directory."""
+    return collect_slang_lines(
+        config,
+        files,
+        provider=provider,
+        expand_local=expand_local,
+        base_rel=base_rel,
+    )
 
 
 def _normalize_severity(raw: object) -> str | None:

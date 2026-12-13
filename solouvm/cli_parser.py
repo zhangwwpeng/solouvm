@@ -17,6 +17,7 @@ SIM_COMMANDS = frozenset(
         "run",
         "regress",
         "check",
+        "lsp",
         "files",
         "list",
         "plan",
@@ -366,6 +367,20 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
         action="append",
         default=[],
         help="Enable local SV linters (verible, svlint, verilator); comma-separated or repeatable",
+    )
+
+    p = _add_sub(
+        sub, "lsp", "lsp", handlers, common, "Generate slang-server filelists and workspace config"
+    )
+    p.add_argument(
+        "--check",
+        action="store_true",
+        help="Check whether LSP artifacts are up-to-date without writing files",
+    )
+    p.add_argument(
+        "--stdout",
+        action="store_true",
+        help="Print generated LSP artifacts to stdout without writing files",
     )
 
     # Monitoring, logs, post-run
