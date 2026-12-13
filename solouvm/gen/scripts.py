@@ -1079,6 +1079,7 @@ LIB_JOB_SH = (
     + r"""
 reuse=0
 force_rebuild=0
+fresh_build=0
 rebuild_once=0
 revision=
 native_inputs=
@@ -1111,6 +1112,7 @@ while :; do
     case "${1:-}" in
         --rebuild) rebuild_once=1; shift ;;
         --rebuild-now) force_rebuild=1; shift ;;
+        --fresh-build) fresh_build=1; shift ;;
         --hook-key) hook_key=$2; shift 2 ;;
         --invalidate-build) invalidate_directory=$2; shift 2 ;;
         --content-key) revision=$2; shift 2 ;;
@@ -1126,6 +1128,13 @@ if [ "${1:-}" = --reuse ]; then
     reuse_warning=$5
     rebuilt="${receipt%/*}/.rebuilt/${receipt##*/}"
     shift 5
+fi
+if [[ "$hook_key" == *:trust-no-output ]] && [ -n "$revision" ]; then
+    hook_key=
+    if [ "$fresh_build" -eq 0 ]; then force_rebuild=1; fi
+fi
+if [ -n "$hook_key" ]; then
+    fresh_build=0
 fi
 """
     + LIB_READY_SH
@@ -1239,7 +1248,7 @@ wait_for_users() {
 }
 
 record_reuse() {
-    local temporary
+    local temporary warning="$reuse_warning"
     [ "$reuse" -eq 1 ] && [ ! -f "$receipt" ] || return 0
     if [ "${1:-}" != warm ] && [ -r "$mode_directory/.reuse-built" ] &&
         [ "$(cat "$mode_directory/.reuse-built")" = "$receipt" ]; then
@@ -1247,7 +1256,11 @@ record_reuse() {
     fi
     mkdir -p "$(dirname "$receipt")"
     temporary="${receipt%/*}/.${receipt##*/}.$$"
-    printf '%s\n' "$reuse_warning" > "$temporary"
+    if [[ "$hook_key" == *:trust-no-output ]]; then
+        warning="${warning:+$warning$'\n'}hooks.pre_build.trust_no_output reused $mode_directory"
+        warning+=" (hook_key=$hook_key)"
+    fi
+    printf '%s\n' "$warning" > "$temporary"
     mv -f "$temporary" "$receipt"
     if [ -n "$reuse_warning" ]; then
         printf '[warn] %s\n' "$reuse_warning" >&2
@@ -1483,10 +1496,31 @@ record_native_ready() {
     : > "$ready/${receipt##*/}"
 }
 
+hook_key_matches() {
+    local stamp="$1/.build-hook-key"
+    [ -r "$stamp" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$hook_key" ]
+}
+
+fresh_build_matches() {
+    local directory=$1 expected_receipt=$2
+    [ ! -e "$directory/.build-hook-key" ] && [ ! -L "$directory/.build-hook-key" ] &&
+        [ -f "$directory/.reuse-built" ] && [ ! -L "$directory/.reuse-built" ] &&
+        [ "$(cat "$directory/.reuse-built" 2>/dev/null)" = "$expected_receipt" ]
+}
+
 for dependency in ${dependencies[@]+"${dependencies[@]}"}; do
     directory=${dependency%%=*}
     lock_build "$directory"
     lib_ready "$dependency" || infra "dependency missing: $dependency"
+    if [ -n "$hook_key" ]; then
+        hook_key_matches "$directory" ||
+            infra "dependency .build-hook-key missing or mismatched: $dependency"
+    elif [ "$fresh_build" -eq 1 ] ||
+        { [ "$mode" = consume ] && [ "$force_rebuild" -eq 1 ]; }; then
+        library=${directory%/*/*/*}
+        fresh_build_matches "$directory" "${receipt%/*}/lib-${library##*/}" ||
+            infra "expected a fresh dependency build for this run: $dependency"
+    fi
     register_user "$directory"
     unlock_build
 done
@@ -1496,6 +1530,12 @@ if [ "$mode" = consume ]; then
         lock_build "$mode_directory"
         main_ready "$mode_directory" ${dependencies[@]+"${dependencies[@]}"} ||
             infra "build output missing or invalid"
+        if [ -n "$hook_key" ]; then
+            hook_key_matches "$mode_directory" || infra ".build-hook-key missing or mismatched"
+        elif [ "$fresh_build" -eq 1 ] || [ "$force_rebuild" -eq 1 ]; then
+            fresh_build_matches "$mode_directory" "$receipt" ||
+                infra "expected a fresh build for this run"
+        fi
         register_user "$mode_directory"
         unlock_build
     fi
@@ -1513,7 +1553,8 @@ wait_for_worker() {
     done
 }
 
-if [ -n "$invalidate_directory" ] && [ "$invalidate_directory" != "$mode_directory" ] &&
+if [ "$fresh_build" -eq 0 ] &&
+    [ -n "$invalidate_directory" ] && [ "$invalidate_directory" != "$mode_directory" ] &&
     [ ! -f "$rebuilt" ] && [ -d "$invalidate_directory" ]; then
     lock_build "$invalidate_directory"
     wait_for_worker "$invalidate_directory"
@@ -1539,12 +1580,31 @@ if [ -e "$mode_directory/.b-root" ] &&
     infra "build directory belongs to another B root"
 fi
 requires_libraries ${dependencies[@]+"${dependencies[@]}"} || infra "dependency missing"
+if [ "$fresh_build" -eq 1 ]; then
+    fresh_build_matches "$mode_directory" "$receipt" ||
+        infra "expected a fresh build for this run"
+    if [ "$mode" = library ]; then
+        lib_ready "$mode_directory${revision:+=$revision}" &&
+            [ -r "$mode_directory/.work/.lib-refs" ] &&
+            [ "$(cat "$mode_directory/.work/.lib-refs")" = \
+                "$(library_signatures ${dependencies[@]+"${dependencies[@]}"})" ] ||
+            infra "library build output missing or invalid"
+    else
+        main_ready "$mode_directory" ${dependencies[@]+"${dependencies[@]}"} ||
+            infra "build output missing or invalid"
+    fi
+    exit 0
+fi
 if [ "$rebuild_once" -eq 1 ] && [ ! -f "$rebuilt" ]; then
     force_rebuild=1
 fi
 hook_key_file="$mode_directory/.build-hook-key"
-if [ -n "$hook_key" ] &&
-    { [ ! -r "$hook_key_file" ] || [ "$(cat "$hook_key_file")" != "$hook_key" ]; }; then
+if [ -n "$hook_key" ] && ! hook_key_matches "$mode_directory"; then
+    if [ "$force_rebuild" -eq 0 ] && [ -f "$mode_directory/.ok" ]; then
+        reason="mismatched"
+        if [ ! -r "$hook_key_file" ]; then reason="missing or unreadable"; fi
+        printf '[warn] %s: .build-hook-key %s; rebuilding\n' "$mode_directory" "$reason" >&2
+    fi
     force_rebuild=1
 fi
 prepare_native
@@ -1614,8 +1674,10 @@ else
     mv -f "$temporary" "$mode_directory/.libs-ready"
 fi
 if [ "$reuse" -eq 1 ]; then
-    rm -f -- "$receipt" "$hook_key_file"
-    printf '%s\n' "$receipt" > "$mode_directory/.reuse-built"
+    if [[ "$hook_key" != *:trust-no-output ]]; then
+        rm -f -- "$receipt"
+    fi
+    rm -f -- "$hook_key_file" "$mode_directory/.reuse-built"
 fi
 if [ -n "$revision" ]; then
     rm -f -- "${receipt%/*}/.ready/${receipt##*/}"
@@ -1638,6 +1700,10 @@ if [ "$reuse" -eq 1 ]; then
     persist_reuse_warning
 fi
 record_native_ready
+if [ "$reuse" -eq 1 ]; then
+    printf '%s\n' "$receipt" > "$mode_directory/.reuse-built.$$"
+    mv -f "$mode_directory/.reuse-built.$$" "$mode_directory/.reuse-built"
+fi
 if [ -n "$hook_key" ]; then
     printf '%s\n' "$hook_key" > "$hook_key_file.$$"
     mv -f "$hook_key_file.$$" "$hook_key_file"

@@ -9,6 +9,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from solouvm import hooks
 from solouvm._version import __version__
 from solouvm.backends import TEMPLATE_PLACEHOLDER_RE, with_absolute_fields
 from solouvm.backends.questa import QUESTA, QUESTA_LIBRARY_INI
@@ -290,6 +291,7 @@ def _library_wrapper(
     directory: str,
     *args: str,
     reuse: tuple[str, ...] = (),
+    check_build_hook: bool = False,
 ) -> list[str]:
     values = [
         LIB_JOB,
@@ -302,7 +304,7 @@ def _library_wrapper(
         *args,
     ]
     args = ["bash", *(make_escape(value, field="library build") for value in values)]
-    if reuse and kind in {"library", "main"}:
+    if reuse and (kind in {"library", "main"} or check_build_hook):
         args[3:3] = ["$(REBUILD_REUSE)", "$(REUSE_HOOK)"]
     return args
 
@@ -763,6 +765,7 @@ def _render_job_recipe(
     contents: dict[str, str] | None = None,
     pkg_options: tuple[str, ...] = (),
     files: FileList | None = None,
+    check_build_hook: bool = False,
 ) -> list[str]:
     build_cfg = config.builds[job.build]
     try_dir = f"{job.dir}/try1"
@@ -976,6 +979,7 @@ def _render_job_recipe(
                 *library_requirements(libraries or {}, contents or {}),
                 "--",
                 reuse=reuse,
+                check_build_hook=check_build_hook,
             ),
             *job_args,
         ]
@@ -1078,6 +1082,15 @@ def render_run_mk(
     ]
     if plan.lib_builds and backend.lib_unverified:
         lines.insert(1, f"# {backend.family} library templates — 待实机验证")
+    check_build_hook = (
+        bool(plan.build_reuse)
+        and hooks.is_enabled()
+        and hooks.find_hook(config.root, "pre", "build") is not None
+    )
+    if check_build_hook:
+        lines.extend(
+            ["REUSE_HOOK =", "REBUILD_REUSE = $(if $(strip $(REUSE_HOOK)),,--rebuild-now)", ""]
+        )
 
     build_dirs: dict[str, str] = {}
     for mode in modes:
@@ -1220,6 +1233,7 @@ def render_run_mk(
                 contents=plan.build_contents.get(job.build),
                 pkg_options=mode_pkg_options[job.build],
                 files=main_files,
+                check_build_hook=check_build_hook,
             )
         )
         lines.append("")

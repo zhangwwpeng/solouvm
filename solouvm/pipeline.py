@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from solouvm import __version__, hooks, output, ui
@@ -1989,6 +1989,29 @@ def _protect_build_hook(operation):
 class _BuildHookStamp:
     record: str | None
     key: str | None
+    audit: dict[str, object]
+
+    def make_vars(self, *, after_build: bool = False) -> dict[str, str]:
+        rebuild_reuse = ""
+        if after_build:
+            rebuild_reuse = "--fresh-build"
+        elif self.key is None:
+            rebuild_reuse = "--rebuild-now"
+        return {
+            "REBUILD_REUSE": rebuild_reuse,
+            "REUSE_HOOK": f"--hook-key {self.key}" if self.key is not None else "",
+        }
+
+
+def _warn_build_reuse(warnings: Sequence[str]) -> None:
+    for warning in warnings:
+        other_warnings = [
+            line
+            for line in warning.splitlines()
+            if not line.startswith("hooks.pre_build.trust_no_output ")
+        ]
+        if other_warnings:
+            ui.warning(ui.one_line_warning(" ".join(other_warnings)))
 
 
 def _prepare_build_hook(
@@ -2014,14 +2037,47 @@ def _prepare_build_hook(
         "hook": hook_digest,
     }
 
-    def output_tree() -> str | None:
-        if not transport.exists("build/dw"):
-            return None
-        path = f"{_b_root(config, provider, timeout=30)}/build/dw"
-        return _b_tree(transport, path) or ""
+    def output_tree() -> tuple[Literal["absent", "error", "ok"], str | None]:
+        try:
+            rc, _ = _probe_stdout(
+                transport,
+                [
+                    "sh",
+                    "-c",
+                    "if [ -e build/dw ] || [ -L build/dw ]; then exit 0; fi; "
+                    "if [ -e build ] || [ -L build ]; then "
+                    "  [ -d build ] && [ -r build ] && [ -x build ] || exit 2; "
+                    "else [ -r . ] && [ -x . ] || exit 2; fi; exit 3",
+                ],
+                cwd=".",
+                timeout=30,
+            )
+            if rc == 3:
+                return "absent", None
+            if rc == 0:
+                path = f"{_b_root(config, provider, timeout=30)}/build/dw"
+                if digest := _b_tree(transport, path):
+                    return "ok", digest
+        except (InfraError, OSError, subprocess.TimeoutExpired):
+            pass
+        return "error", None
 
     def record(tree: str | None) -> str:
         return json.dumps({**identity, "designware": tree}, sort_keys=True)
+
+    trust_no_output = config.hooks.pre_build.trust_no_output
+
+    def finish(
+        key: str | None, *, tree_record: str | None = None, trust_modes: Sequence[str] = ()
+    ) -> _BuildHookStamp:
+        audit = {
+            "trust_no_output": trust_no_output,
+            "hook_key": key,
+            "trust_no_output_modes": list(trust_modes),
+        }
+        path = run_dir(Path(config.root), plan.run_id) / "build-hook.json"
+        atomic_write_text(path, render_json(audit))
+        return _BuildHookStamp(tree_record, key, audit)
 
     has_stamp = transport.exists(stamp)
     previous = list(transport.read_lines(stamp)) if has_stamp else []
@@ -2042,9 +2098,9 @@ def _prepare_build_hook(
             for mode in reused_modes
         )
     ):
-        tree = output_tree()
-        if bool(tree) and previous == [(1, record(tree))]:
-            return _BuildHookStamp(None, f"{hook_digest}:{tree}")
+        state, tree = output_tree()
+        if state == "ok" and previous == [(1, record(tree))]:
+            return finish(f"{hook_digest}:{tree}")
     if has_stamp:
         transport.exec(["rm", "-f", "--", stamp], cwd=".")
     hooks.run_hook(
@@ -2061,32 +2117,47 @@ def _prepare_build_hook(
     )
     if not reused_modes:
         return None
-    tree = output_tree()
-    if not tree:
-        if config.hooks.pre_build.trust_no_output:
-            hook_key = f"{hook_digest}:trust-no-output"
-            try:
-                rel_path = hook.relative_to(config.root).as_posix()
-            except ValueError:
-                rel_path = str(hook)
-            reason = "pre:build hook output (build/dw) unverified; trusting hook inputs unchanged"
-            if ui.is_json_mode():
-                output.emit_event(
-                    "hook_trust_no_output",
-                    run_id=plan.run_id,
-                    phase="pre",
-                    stage="build",
-                    path=rel_path,
-                    setting="hooks.pre_build.trust_no_output",
-                    reason=reason,
-                    hook_key=hook_key,
-                    modes=list(reused_modes),
-                )
-            else:
-                ui.warning("hook unverified (build/dw); trusting hooks.pre_build.trust_no_output")
-            return _BuildHookStamp(None, hook_key)
-        return _BuildHookStamp(None, None)
-    return _BuildHookStamp(record(tree), f"{hook_digest}:{tree}")
+    state, tree = output_tree()
+    if state == "ok":
+        return finish(f"{hook_digest}:{tree}", tree_record=record(tree))
+    if state == "error":
+        ui.warning("could not fingerprint pre:build hook output (build/dw); forcing rebuild")
+        return finish(None)
+    if not trust_no_output:
+        return finish(None)
+
+    incremental_modes = [mode for mode in reused_modes if mode in plan.build_contents]
+    reused_modes = [mode for mode in reused_modes if mode not in plan.build_contents]
+    if incremental_modes:
+        ui.warning(
+            "hooks.pre_build.trust_no_output does not apply to incremental modes; forcing "
+            f"rebuild for {', '.join(incremental_modes)}"
+        )
+    if not reused_modes:
+        return finish(None)
+    hook_key = f"{hook_digest}:trust-no-output"
+    if rebuild:
+        ui.warning("hooks.pre_build.trust_no_output: --rebuild forces compilation")
+        return finish(hook_key)
+    if ui.is_json_mode():
+        try:
+            rel_path = hook.relative_to(config.root).as_posix()
+        except ValueError:
+            rel_path = str(hook)
+        output.emit_event(
+            "hook_trust_no_output",
+            run_id=plan.run_id,
+            phase="pre",
+            stage="build",
+            path=rel_path,
+            setting="hooks.pre_build.trust_no_output",
+            reason="pre:build hook output (build/dw) is absent; trusting hook inputs unchanged",
+            hook_key=hook_key,
+            modes=reused_modes,
+        )
+    else:
+        ui.warning("hook unverified (build/dw); trusting hooks.pre_build.trust_no_output")
+    return finish(hook_key, trust_modes=reused_modes)
 
 
 def _run_build_phase(
@@ -2152,12 +2223,10 @@ def _run_build_phase(
         return 0, True, False
 
     run_mk_rel = f".solouvm/runs/{plan.run_id}/run.mk"
-    make_vars = _make_assigns(provider.launcher.make_vars(plan))
+    assigns = provider.launcher.make_vars(plan)
     if hook_stamp is not None:
-        if hook_stamp.key is None:
-            make_vars.append("REBUILD_REUSE=--rebuild-now")
-        else:
-            make_vars.append(f"REUSE_HOOK=--hook-key {hook_stamp.key}")
+        assigns = {**assigns, **hook_stamp.make_vars()}
+    make_vars = _make_assigns(assigns)
     make_cmd = ["make", "-f", run_mk_rel, "-k", f"-j{n_jobs}", *make_vars, *make_targets]
     poll_interval = 0.15 if isinstance(provider.transport, LocalTransport) else 1.0
     launch_cmd = ["bash", ".solouvm/gen/bin/launch.sh", "--run-id", plan.run_id, "--", *make_cmd]
@@ -2372,8 +2441,7 @@ def build(
                 hook_stamp=hook_stamp,
             )
             reuse_warnings = build_reuse_warnings(plan, provider.transport, selected_modes)
-            for warning in reuse_warnings:
-                ui.warning(ui.one_line_warning(warning))
+            _warn_build_reuse(reuse_warnings)
             run_path = run_dir(root, plan.run_id)
             if (
                 ui.is_json_mode()
@@ -2419,6 +2487,7 @@ def build(
         **({"lib_builds": plan.lib_builds} if plan.lib_builds else {}),
         "modes": selected_modes,
         "ok": True,
+        **({"build_hook": hook_stamp.audit} if hook_stamp is not None else {}),
         **(
             {"build_reused_unverified": True, "build_reuse_warnings": reuse_warnings}
             if reuse_warnings
@@ -2680,6 +2749,7 @@ def _launch_make(
     deadline: float | None = None,
     budget_label: float | None = None,
     verbose: int = 0,
+    hook_stamp: _BuildHookStamp | None = None,
 ) -> bool:
     """Launch ``launch.sh`` running ``make``; return True if stopped early by guard."""
     eff_deadline = (
@@ -2712,6 +2782,8 @@ def _launch_make(
         "WAVE": "1" if wave else "0",
     }
     assigns.update(provider.launcher.make_vars(plan))
+    if hook_stamp is not None:
+        assigns.update(hook_stamp.make_vars(after_build=True))
     make_cmd = ["make", "-f", run_mk_rel, "-k", f"-j{n_jobs}", *_make_assigns(assigns), *targets]
     launch_cmd = ["bash", ".solouvm/gen/bin/launch.sh", "--run-id", plan.run_id]
     run_path = run_dir(Path(config.root), plan.run_id)
@@ -3109,6 +3181,7 @@ def _run_wave_on_fail(
     deadline: float | None = None,
     budget_label: float | None = None,
     verbose: int = 0,
+    hook_stamp: _BuildHookStamp | None = None,
 ) -> bool:
     candidates = _wave_candidates(results, plan, config.regress.wave_on_fail)
     if not candidates:
@@ -3136,6 +3209,7 @@ def _run_wave_on_fail(
         deadline=deadline,
         budget_label=budget_label,
         verbose=verbose,
+        hook_stamp=hook_stamp,
     )
 
 
@@ -3152,6 +3226,7 @@ def _run_stage_followup(
     deadline: float | None,
     eff_budget: float | None,
     verbose: int,
+    hook_stamp: _BuildHookStamp | None = None,
 ) -> bool:
     """Execute retry attempts and optional wave_on_fail within Stage 4."""
     stopped_early = False
@@ -3192,6 +3267,7 @@ def _run_stage_followup(
             deadline=deadline,
             budget_label=eff_budget,
             verbose=verbose,
+            hook_stamp=hook_stamp,
         )
         if retry_stopped:
             stopped_early = True
@@ -3220,6 +3296,7 @@ def _run_stage_followup(
             deadline=deadline,
             budget_label=eff_budget,
             verbose=verbose,
+            hook_stamp=hook_stamp,
         )
         if wave_stopped:
             return True
@@ -3467,8 +3544,7 @@ def run_regression(
                         keep_launch_pid=True,
                         hook_stamp=hook_stamp,
                     )
-                    for warning in build_reuse_warnings(plan, provider.transport, mon_modes):
-                        ui.warning(ui.one_line_warning(warning))
+                    _warn_build_reuse(build_reuse_warnings(plan, provider.transport, mon_modes))
                     run_path = run_dir(root, plan.run_id)
                     if not build_stopped and _launcher_failed(
                         provider.transport, run_path, build_rc
@@ -3588,6 +3664,7 @@ def run_regression(
                                 deadline=deadline,
                                 budget_label=eff_budget,
                                 verbose=verbose,
+                                hook_stamp=hook_stamp,
                             )
                             has_retry = (
                                 (retry > 0)
@@ -3608,6 +3685,7 @@ def run_regression(
                                     deadline=deadline,
                                     eff_budget=eff_budget,
                                     verbose=verbose,
+                                    hook_stamp=hook_stamp,
                                 )
                             hooks.run_hook(
                                 phase="post",

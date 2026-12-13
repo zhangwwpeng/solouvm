@@ -526,11 +526,13 @@ CFG = {
 
 | 键 | 类型 | 默认值 | 说明 |
 |----|------|--------|------|
-| `pre_build.trust_no_output` | bool | `False` | `pre:build` hook 运行完成后若 B 端不存在可校验的 `build/dw` 输出树，默认传 `--rebuild-now` 强制重编；显式设为 `True` 时信任 hook 未改变外部输入，改用绑定 hook 脚本内容摘要的稳定 `.build-hook-key`（`<sha256>:trust-no-output`），允许开启 `reuse` 的构建与共享库命中缓存 |
+| `pre_build.trust_no_output` | bool | `False` | `pre:build` hook 运行完成后若 B 端确认 `build/dw` 不存在，默认强制重编。显式设为 `True` 时信任 hook 未改变外部输入，改用绑定 hook 脚本内容摘要的稳定 `.build-hook-key`（`<sha256>:trust-no-output`），允许普通 `reuse` 构建与共享库命中缓存。探测或计算指纹失败时强制重编 |
 
 开启 `hooks.pre_build.trust_no_output = True` 后的注意事项：
 
-- 每次运行若未探测到 `build/dw` 输出树，人类输出会打印一条带开关名与原因的警告，`--json` 模式输出结构化 `hook_trust_no_output` 事件。
+- 在使用此声明的路径上，`pre:build` hook 每轮仍会执行。`trust_no_output` 只影响编译缓存的复用判定。
+- 此声明仅适用于普通 `reuse`。`incremental = True` 的模式在这条路径上继续冷编，并会收到明确警告。
+- 允许按此声明复用时，人类输出会打印一条带开关名与原因的警告，`--json` 模式输出结构化 `hook_trust_no_output` 事件。实际命中会标记为未经验证的编译复用，可由 `gates.<name>.max_unverified_build_reuse` 拦截。
 - hook 脚本本身内容修改时，`.build-hook-key` 会随之变化并触发重编；但若 hook 外部生成的文件发生变化且未被文件清单追踪，构建缓存不会自动感知，需要时请显式传 `--rebuild`。
 - `--rebuild` 仍强制重编；`--no-hooks` 行为不变。
 

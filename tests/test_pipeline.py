@@ -43,6 +43,7 @@ from solouvm.pipeline import (
     read_job_log,
     regress,
     rerun,
+    run,
     run_regression,
     status_run,
     stop_run,
@@ -2140,6 +2141,160 @@ def test_pre_build_hook_default_trust_no_output_false_rebuilds_without_warning(
     assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 3
 
 
+def test_pre_build_hook_default_run_and_regress_compile_only_in_build_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solouvm import pipeline
+    from solouvm.gen import libraries
+
+    root = tmp_path / "proj"
+    compile_log, hook_calls, _ = _setup_hook_reuse_project(root, monkeypatch)
+    library_log = root / "library_compiles.log"
+    library_start = "printf 'library %s started\\n' \"$lib\""
+    library_count = f"printf '%s\\n' \"$lib\" >> {shlex.quote(str(library_log))}"
+    monkeypatch.setattr(
+        libraries,
+        "FAKE_LIB_SH",
+        libraries.FAKE_LIB_SH.replace(library_start, f"{library_start}\n{library_count}"),
+    )
+    original_launch = pipeline._launch_make
+    launches = []
+
+    def check_stage_builds(**kwargs):
+        run_id = kwargs["plan"].run_id
+        count = 1 if run_id == "fresh-run" else 2
+        assert compile_log.read_text().splitlines() == ["compile"] * count
+        assert library_log.read_text().splitlines() == ["rtl"] * count
+        launches.append((run_id, kwargs["try_num"], kwargs["wave"]))
+        return original_launch(**kwargs)
+
+    monkeypatch.setattr(pipeline, "_launch_make", check_stage_builds)
+    cfg, files, plan, provider = _make_pkg_plan(root, "fresh-run")
+    assert run(config=cfg, plan=plan, provider=provider, files=files) == 0
+
+    _write(
+        root / "case.py",
+        """
+        from solouvm import Case
+        CASES = [Case(name="smoke", opts=["+SOLOUVM_FAKE_MODE=uvm_error"], retry=1)]
+        """,
+    )
+    cfg, files, plan, provider = _make_pkg_plan(root, "fresh-regress")
+    cfg.regress.retry_on = ["fail"]
+    cfg.regress.wave_on_fail = "all"
+    assert regress(config=cfg, plan=plan, provider=provider, files=files) == 1
+    assert launches == [
+        ("fresh-run", 1, False),
+        ("fresh-regress", 1, False),
+        ("fresh-regress", 2, False),
+        ("fresh-regress", 3, True),
+    ]
+    assert compile_log.read_text().splitlines() == ["compile", "compile"]
+    assert library_log.read_text().splitlines() == ["rtl", "rtl"]
+    assert hook_calls.read_text().splitlines() == ["v1", "v1"]
+
+
+def test_pre_build_hook_trusted_run_reuses_matching_key_and_rebuilds_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solouvm.gen.libraries import library_dirs
+
+    root = tmp_path / "proj"
+    compile_log, hook_calls, _ = _setup_hook_reuse_project(root, monkeypatch, trust_no_output=True)
+    stale_keys = []
+    for run_id in ("key-cold", "key-warm", "key-mismatch"):
+        cfg, files, plan, provider = _make_pkg_plan(root, run_id)
+        if run_id == "key-mismatch":
+            for key in stale_keys:
+                key.write_text("wrong\n")
+        assert run(config=cfg, plan=plan, provider=provider, files=files) == 0
+        main = root / build_path("default", "fake", plan.builds["default"])
+        library = root / library_dirs(plan, "default")["rtl"]
+        stale_keys = [directory / ".build-hook-key" for directory in (main, library)]
+        compiled_run = "key-cold" if run_id == "key-warm" else run_id
+        for directory in (main, library):
+            assert f"run_id={compiled_run}\n" in (directory / "job.facts").read_text()
+        count = 2 if run_id == "key-mismatch" else 1
+        assert compile_log.read_text().splitlines() == ["compile"] * count
+    assert hook_calls.read_text().splitlines() == ["v1", "v1", "v1"]
+
+
+def test_pre_build_hook_consume_checks_library_receipt_and_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solouvm.gen.libraries import LIB_JOB, library_dirs, reuse_receipt_dir
+
+    root = tmp_path / "proj"
+    _setup_hook_reuse_project(root, monkeypatch)
+    cfg, files, plan, provider = _make_pkg_plan(root, "fresh-consume")
+    build(config=cfg, plan=plan, provider=provider, files=files)
+    main = build_path("default", "fake", plan.builds["default"])
+    library = library_dirs(plan, "default")["rtl"]
+    receipt_dir = reuse_receipt_dir(plan, "default")
+    main_receipt = f"{receipt_dir}/main"
+    lib_receipt = f"{receipt_dir}/lib-rtl"
+    marker = root / library / ".reuse-built"
+    library_key = root / library / ".build-hook-key"
+    outputs = BACKENDS["fake"].lib_outputs
+
+    def consume(*flags: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "bash",
+                LIB_JOB,
+                "consume",
+                *flags,
+                "--reuse",
+                "none",
+                "",
+                main_receipt,
+                "",
+                str(root.resolve()),
+                str(len(outputs)),
+                *outputs,
+                main,
+                "5",
+                library,
+                "--",
+                "echo",
+                "simulated",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    for policy in ("--fresh-build", "--rebuild-now"):
+        assert marker.read_text().strip() == lib_receipt
+        accepted = consume(policy)
+        assert accepted.returncode == 0, accepted.stderr
+        assert accepted.stdout == "simulated\n"
+        marker.write_text(f"{main_receipt}\n")
+        stale = consume(policy)
+        assert stale.returncode == 2
+        assert "expected a fresh dependency build for this run" in stale.stderr
+        assert stale.stdout == ""
+        marker.write_text(f"{lib_receipt}\n")
+        library_key.write_text("unexpected-key\n")
+        keyed = consume(policy)
+        assert keyed.returncode == 2
+        assert "expected a fresh dependency build for this run" in keyed.stderr
+        assert keyed.stdout == ""
+        library_key.unlink()
+
+    (root / main / ".build-hook-key").write_text("expected-key\n")
+    library_key.write_text("wrong-key\n")
+    mismatch = consume("--fresh-build", "--hook-key", "expected-key")
+    assert mismatch.returncode == 2
+    assert "dependency .build-hook-key missing or mismatched" in mismatch.stderr
+    assert mismatch.stdout == ""
+    library_key.write_text("expected-key\n")
+    accepted = consume("--fresh-build", "--hook-key", "expected-key")
+    assert accepted.returncode == 0, accepted.stderr
+    assert accepted.stdout == "simulated\n"
+
+
 def test_pre_build_hook_trust_no_output_caches_and_emits_warning_and_json_event(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2166,12 +2321,20 @@ def test_pre_build_hook_trust_no_output_caches_and_emits_warning_and_json_event(
 
     # Run 1: builds library + main, records .build-hook-key, emits 1 human warning.
     cfg1, files1, plan1, prov1 = _make_pkg_plan(root, "trust-1")
-    build(config=cfg1, plan=plan1, provider=prov1, files=files1)
+    cold = build(config=cfg1, plan=plan1, provider=prov1, files=files1)
     cap1 = capsys.readouterr()
     warn1 = [ln for ln in cap1.err.splitlines() if "hooks.pre_build.trust_no_output" in ln]
     assert len(warn1) == 1
     assert "build/dw" in warn1[0]
     assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 1
+    assert "build_reused_unverified" not in cold
+    audit = {
+        "trust_no_output": True,
+        "hook_key": expected_key1,
+        "trust_no_output_modes": ["default"],
+    }
+    assert cold["build_hook"] == audit
+    assert json.loads((run_dir(root, "trust-1") / "build-hook.json").read_text()) == audit
 
     lib_dir = root / library_dirs(plan1, "default")["rtl"]
     main_dir = root / build_path("default", "fake", plan1.builds["default"])
@@ -2193,7 +2356,7 @@ def test_pre_build_hook_trust_no_output_caches_and_emits_warning_and_json_event(
     ui.setup(json_mode=True)
     try:
         cfg3, files3, plan3, prov3 = _make_pkg_plan(root, "trust-3")
-        build(config=cfg3, plan=plan3, provider=prov3, files=files3)
+        warm = build(config=cfg3, plan=plan3, provider=prov3, files=files3)
     finally:
         ui.reset()
     cap3 = capsys.readouterr()
@@ -2214,6 +2377,13 @@ def test_pre_build_hook_trust_no_output_caches_and_emits_warning_and_json_event(
     assert "build/dw" in ev["reason"]
     assert ev["hook_key"] == expected_key1
     assert ev["modes"] == ["default"]
+    assert warm["build_hook"] == audit
+    assert warm["build_reused_unverified"] is True
+    assert len(warm["build_reuse_warnings"]) == 2
+    assert all(
+        "hooks.pre_build.trust_no_output" in warning and expected_key1 in warning
+        for warning in warm["build_reuse_warnings"]
+    )
     assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 1
     assert "run_id=trust-1" in (lib_dir / "job.facts").read_text(encoding="utf-8")
 
@@ -2239,9 +2409,13 @@ def test_pre_build_hook_trust_no_output_caches_and_emits_warning_and_json_event(
 
     # Run 5: --rebuild still forces rebuild of both library and main.
     cfg5, files5, plan5, prov5 = _make_pkg_plan(root, "trust-5")
-    build(config=cfg5, plan=plan5, provider=prov5, files=files5, rebuild=True)
+    forced = build(config=cfg5, plan=plan5, provider=prov5, files=files5, rebuild=True)
     cap5 = capsys.readouterr()
     assert len([ln for ln in cap5.err.splitlines() if "hooks.pre_build.trust_no_output" in ln]) == 1
+    assert "--rebuild forces compilation" in cap5.err
+    assert "trusting" not in cap5.err
+    assert "build_reused_unverified" not in forced
+    assert forced["build_hook"]["trust_no_output_modes"] == []
     assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 3
     assert "run_id=trust-5" in (lib_dir / "job.facts").read_text(encoding="utf-8")
 
@@ -2259,3 +2433,235 @@ def test_pre_build_hook_trust_no_output_caches_and_emits_warning_and_json_event(
     assert len(compile_log.read_text(encoding="utf-8").splitlines()) == 3
     assert "run_id=trust-5" in (lib_dir / "job.facts").read_text(encoding="utf-8")
     assert "run_id=no-hooks-warm" in (no_hooks_lib_dir / "job.facts").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_pre_build_hook_trust_no_output_rejects_tree_errors(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    raises: bool,
+) -> None:
+    from solouvm import pipeline
+    from solouvm.gen.libraries import library_dirs
+
+    root = tmp_path / "proj"
+    compile_log, _, _ = _setup_hook_reuse_project(root, monkeypatch, trust_no_output=True)
+    cfg, files, plan, provider = _make_pkg_plan(root, "tree-warm")
+    build(config=cfg, plan=plan, provider=provider, files=files)
+    capsys.readouterr()
+    (root / "build" / "dw").mkdir(parents=True)
+    original_b_tree = pipeline._b_tree
+
+    def failed_fingerprint(transport, directory):
+        if directory.endswith("/build/dw"):
+            if raises:
+                raise InfraError("tree probe timed out")
+            return None
+        return original_b_tree(transport, directory)
+
+    monkeypatch.setattr(pipeline, "_b_tree", failed_fingerprint)
+    cfg, files, plan, provider = _make_pkg_plan(root, "tree-failed")
+    payload = build(config=cfg, plan=plan, provider=provider, files=files)
+    captured = capsys.readouterr()
+    assert "could not fingerprint pre:build hook output (build/dw)" in captured.err
+    assert "trusting" not in captured.err
+    assert payload["build_hook"] == {
+        "trust_no_output": True,
+        "hook_key": None,
+        "trust_no_output_modes": [],
+    }
+    assert "build_reused_unverified" not in payload
+    assert compile_log.read_text().splitlines() == ["compile", "compile"]
+    library = root / library_dirs(plan, "default")["rtl"]
+    assert "run_id=tree-failed" in (library / "job.facts").read_text()
+    assert not (library / ".build-hook-key").exists()
+    main = root / build_path("default", "fake", plan.builds["default"])
+    assert not (main / ".build-hook-key").exists()
+
+    cfg, files, plan, provider = _make_pkg_plan(root, "tree-error-run")
+    assert run(config=cfg, plan=plan, provider=provider, files=files) == 0
+    assert compile_log.read_text().splitlines() == ["compile"] * 3
+
+
+def test_pre_build_hook_trust_no_output_reports_and_gates_actual_run_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solouvm.report.gates import gate_report
+    from solouvm.report.html import render_html
+
+    root = tmp_path / "proj"
+    compile_log, hook_calls, hook_file = _setup_hook_reuse_project(
+        root, monkeypatch, trust_no_output=True
+    )
+    config_path = root / "solouvm.conf.py"
+    config_text = config_path.read_text().replace(
+        '"top": "tb_top",',
+        '"top": "tb_top", "gates": {"strict": {"max_unverified_build_reuse": 0}},',
+    )
+    for package in ("rtl", "tb"):
+        config_text = config_text.replace(
+            f'"path": "{package}"', f'"path": "{package}", "b_path": {str(root / package)!r}'
+        )
+    config_path.write_text(config_text)
+    expected_key = f"{hashlib.sha256(hook_file.read_bytes()).hexdigest()}:trust-no-output"
+    for run_id in ("gate-cold", "gate-warm"):
+        cfg, files, plan, provider = _make_pkg_plan(root, run_id)
+        results, _, code = run_regression(config=cfg, plan=plan, provider=provider, files=files)
+        assert code == 0
+        assert [result.status for result in results] == ["pass"]
+        assert compile_log.read_text().splitlines() == ["compile"]
+
+    cold = read_results_json(run_dir(root, "gate-cold") / "results.json")
+    assert "build_reused_unverified" not in cold
+    assert hook_calls.read_text().splitlines() == ["v1", "v1"]
+    directory = run_dir(root, "gate-warm")
+    warm = read_results_json(directory / "results.json")
+    assert warm["build_reused_unverified"] is True
+    assert len(warm["build_reuse_warnings"]) == 2
+    assert all(
+        reason.startswith("hooks.pre_build.trust_no_output ") and expected_key in reason
+        for reason in warm["build_reuse_warnings"]
+    )
+    for report in (
+        (directory / "results.txt").read_text(),
+        render_html(warm),
+        (directory / "junit.xml").read_text(),
+    ):
+        assert "hooks.pre_build.trust_no_output" in report
+        assert expected_key in report
+
+    verdict = gate_report(cfg, "gate-warm", plan, "strict", baseline="gate-cold")
+    assert verdict["gate"]["status"] == "fail"
+    assert [trigger["rule"] for trigger in verdict["gate"]["triggers"]] == [
+        "max_unverified_build_reuse"
+    ]
+
+
+def test_pre_build_hook_trust_no_output_excludes_incremental_mode(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _setup_project(tmp_path / "proj")
+    compile_log = root / "compile.log"
+    compiler = _write(
+        root / "compile.sh",
+        f"""
+        echo compile >> {shlex.quote(str(compile_log))}
+        printf '#!/bin/sh\\necho SOLOUVM_DONE status=pass\\n' > simv
+        chmod +x simv
+        """,
+    )
+    _write(root / "hooks" / "pre_hook_build.py", "def hook(ctx):\n    pass\n")
+    _write(
+        root / "case.py",
+        """
+        from solouvm import Case
+        CASES = [Case(name="smoke", expect=[]), Case(name="native", build="native", expect=[])]
+        """,
+    )
+    _write(
+        root / "solouvm.conf.py",
+        f"""
+        CFG = {{
+            "simulators": [{{
+                "name": "vcs", "builtin": "vcs",
+                "overrides": {{"build": "bash {compiler}", "version": "echo mock-version"}},
+            }}],
+            "top": "tb_top",
+            "hooks": {{"pre_build": {{"trust_no_output": True}}}},
+            "builds": {{"default": {{"reuse": True}}, "native": {{"incremental": True}}}},
+        }}
+        """,
+    )
+    ui.setup(json_mode=True)
+    try:
+        for run_id in ("mixed-cold", "mixed-warm"):
+            cfg, files, plan, provider = _make_plan(root, run_id)
+            payload = build(config=cfg, plan=plan, provider=provider, files=files)
+    finally:
+        ui.reset()
+    captured = capsys.readouterr()
+    events = [json.loads(line) for line in captured.out.splitlines() if line.startswith("{")]
+    assert [event["modes"] for event in events if event.get("event") == "hook_trust_no_output"] == [
+        ["default"],
+        ["default"],
+    ]
+    assert "does not apply to incremental modes; forcing rebuild for native" in captured.err
+    assert payload["build_hook"]["trust_no_output_modes"] == ["default"]
+    assert len(payload["build_reuse_warnings"]) == 1
+    assert compile_log.read_text().splitlines() == ["compile", "compile", "compile"]
+    native = root / build_path("native", "vcs", plan.builds["native"])
+    assert "run_id=mixed-warm" in (native / "job.facts").read_text()
+    assert "action=cold\n" in (native / ".native-state").read_text()
+    assert not (native / ".build-hook-key").exists()
+
+    for count, run_id, selection in (
+        (4, "mixed-run", None),
+        (5, "native-only-run", ["native"]),
+    ):
+        cfg, files, plan, provider = _make_plan(root, run_id, case_patterns=selection)
+        assert run(config=cfg, plan=plan, provider=provider, files=files) == 0
+        assert compile_log.read_text().splitlines() == ["compile"] * count
+
+
+def test_pre_build_hook_key_is_rechecked_for_run_retry_wave_and_standalone_make(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from solouvm import pipeline
+    from solouvm.gen.libraries import library_dirs
+
+    root = tmp_path / "proj"
+    compile_log, _, hook_file = _setup_hook_reuse_project(root, monkeypatch, trust_no_output=True)
+    _write(
+        root / "case.py",
+        """
+        from solouvm import Case
+        CASES = [Case(name="smoke", opts=["+SOLOUVM_FAKE_MODE=uvm_error"], retry=1)]
+        """,
+    )
+    cfg, files, plan, provider = _make_pkg_plan(root, "recheck")
+    cfg.regress.retry_on = ["fail"]
+    cfg.regress.wave_on_fail = "all"
+    original_launch = pipeline._launch_make
+    expected_key = f"{hashlib.sha256(hook_file.read_bytes()).hexdigest()}:trust-no-output"
+    launches = []
+
+    def damage_before_make(**kwargs):
+        main = root / build_path("default", "fake", plan.builds["default"])
+        library = root / library_dirs(plan, "default")["rtl"]
+        for directory in (main, library):
+            assert (directory / ".build-hook-key").read_text().strip() == expected_key
+        launches.append((kwargs["try_num"], kwargs["wave"]))
+        if kwargs["try_num"] == 2:
+            (main / ".build-hook-key").write_text("wrong\n")
+        else:
+            (main / ".build-hook-key").unlink()
+        (library / ".build-hook-key").write_text("wrong\n")
+        return original_launch(**kwargs)
+
+    monkeypatch.setattr(pipeline, "_launch_make", damage_before_make)
+    results, payload, code = run_regression(config=cfg, plan=plan, provider=provider, files=files)
+    assert code == 1
+    assert [result.status for result in results] == ["fail"]
+    assert launches == [(1, False), (2, False), (3, True)]
+    assert "build_reused_unverified" not in payload
+    assert compile_log.read_text().splitlines() == ["compile"] * 4
+    diagnostics = (run_dir(root, plan.run_id) / "launch.log").read_text()
+    assert ".build-hook-key missing or unreadable; rebuilding" in diagnostics
+    assert ".build-hook-key mismatched; rebuilding" in diagnostics
+
+    main = root / build_path("default", "fake", plan.builds["default"])
+    library = root / library_dirs(plan, "default")["rtl"]
+    for directory in (main, library):
+        assert (directory / ".build-hook-key").read_text().strip() == expected_key
+    standalone = subprocess.run(
+        ["make", "-f", str(run_dir(root, plan.run_id) / "run.mk"), "regress", "TRY=4"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert standalone.returncode == 0, standalone.stdout + standalone.stderr
+    assert compile_log.read_text().splitlines() == ["compile"] * 5
+    assert not (main / ".build-hook-key").exists()
+    assert not (library / ".build-hook-key").exists()
