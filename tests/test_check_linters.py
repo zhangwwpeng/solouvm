@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -123,15 +124,18 @@ def test_linter_report_and_arguments(project: Path, capsys: pytest.CaptureFixtur
         "--parse_fatal=true",
         "check_top.sv",
     ]
-    assert (project / "svlint.args").read_text().splitlines() == [
+    svlint_args = (project / "svlint.args").read_text().splitlines()
+    assert len(svlint_args) == 8
+    assert svlint_args[:-1] == [
         "--config",
         "lint rules.toml",
         "-I",
         "inc",
         "-D",
         "FLAG=2",
-        "check_top.sv",
+        "-f",
     ]
+    assert Path(svlint_args[-1]).name == "svlint.f"
     assert (project / "verilator.args").read_text().splitlines()[:-1] == [
         "-sv",
         "-Wall",
@@ -217,6 +221,7 @@ def test_linter_checks_only_project_compile_sources(
         "local/local.sv",
         "manifest/expanded.sv",
         "manifest/library.v",
+        "-local source.sv",
         "headers/listed.svh",
         "headers/listed.vh",
         "headers/unlisted.svh",
@@ -233,6 +238,7 @@ def test_linter_checks_only_project_compile_sources(
         project,
         [
             "check_top.sv",
+            shlex.quote("./-local source.sv"),
             "-F manifest/sources.f",
             "headers/listed.svh",
             "headers/listed.vh",
@@ -266,10 +272,12 @@ def test_linter_checks_only_project_compile_sources(
     )
     _tool(
         project / "bin" / "svlint",
-        "for source do :; done\n"
-        "printf '%s\\n' \"$source\" >> lint-targets\n"
+        '[ "$#" -eq 3 ] && [ "$1" = --oneline ] && [ "$2" = -f ] || exit 3\n'
         f"printf '%s\\n' {shlex.quote(excluded_diagnostics)} >&2\n"
-        "printf 'Warn\\t%s:2:1\\tproject warning\\n' \"$source\" >&2\n"
+        "while IFS= read -r source; do\n"
+        "  printf '%s\\n' \"$source\" >> lint-targets\n"
+        "  printf 'Warn\\t%s:2:1\\tproject warning\\n' \"$source\" >&2\n"
+        'done < "$3"\n'
         "exit 1",
     )
 
@@ -281,21 +289,31 @@ def test_linter_checks_only_project_compile_sources(
     assert "headers/listed.svh" in check_file
     assert "headers/listed.vh" in check_file
     assert "rtl/build/generated.v" in check_file
-    expected = ["check_top.sv", "manifest/expanded.sv", "local/local.sv", "manifest/library.v"]
+    expected = [
+        "check_top.sv",
+        "./-local source.sv",
+        "manifest/expanded.sv",
+        "local/local.sv",
+        "manifest/library.v",
+    ]
     assert (project / "lint-targets").read_text().splitlines() == expected
-    assert [item["file"] for item in report["diagnostics"]] == expected
+    assert [item["file"] for item in report["diagnostics"]] == [
+        path.removeprefix("./") for path in expected
+    ]
     assert (report["status"], report["errors"], report["warnings"]) == ("ok", 0, len(expected))
 
 
 def test_linter_with_no_project_sources(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    config = _project(project, check={"linters": ["verible"]})
+    config = _project(project, check={"linters": ["verible", "svlint"]})
     (project / "only_header.svh").touch()
     _filelist(project, ["only_header.svh"])
     _tool(project / "bin" / "verible-verilog-lint", ": > linter-ran\nexit 1")
+    _tool(project / "bin" / "svlint", ": > linter-ran\nexit 1")
     assert main(["-c", str(config), "check", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)["data"]["linters"]
     assert report == {
-        "verible": {"status": "ok", "errors": 0, "warnings": 0, "ignored": 0, "diagnostics": []}
+        name: {"status": "ok", "errors": 0, "warnings": 0, "ignored": 0, "diagnostics": []}
+        for name in ("verible", "svlint")
     }
     assert not (project / "linter-ran").exists()
 
@@ -448,9 +466,11 @@ def test_real_svlint_ignore_preserves_messages(
     if shutil.which("svlint") is None:
         pytest.skip("svlint is not installed")
     _filelist(tmp_path, ["check_top.sv"])
-    (tmp_path / "check_top.sv").write_text("module mismatch; endmodule\n", encoding="utf-8")
+    (tmp_path / "check_top.sv").write_text(
+        "module check_top;\n  parameter Value = 1;\nendmodule\n", encoding="utf-8"
+    )
     (tmp_path / ".svlint.toml").write_text(
-        "[syntaxrules]\ndefault_nettype_none = true\nmodule_identifier_matches_filename = true\n",
+        "[syntaxrules]\ndefault_nettype_none = true\nparameter_explicit_type = true\n",
         encoding="utf-8",
     )
     check = {"linters": ["svlint"]}
@@ -478,6 +498,40 @@ def test_real_svlint_ignore_preserves_messages(
     assert result["diagnostics"] == [
         diag for diag in baseline["diagnostics"] if "default_nettype" not in diag["message"]
     ]
+
+
+def test_real_svlint_resolves_package_across_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    svlint = shutil.which("svlint")
+    if svlint is None:
+        pytest.skip("svlint is not installed")
+    example = subprocess.run(
+        [svlint, "--config-example"], capture_output=True, text=True, check=True
+    )
+    if "PKGNODECL" not in example.stdout:
+        pytest.skip("svlint does not support PKGNODECL")
+
+    cfg = _project(tmp_path, check={"linters": ["svlint"]})
+    (tmp_path / ".svlint.toml").write_text("[verilatorrules]\nPKGNODECL = true\n", encoding="utf-8")
+    (tmp_path / "pkg.sv").write_text("package pkg; endpackage\n", encoding="utf-8")
+    (tmp_path / "check_top.sv").write_text(
+        "module check_top;\n  import pkg::*;\nendmodule\n", encoding="utf-8"
+    )
+    argv = ["-c", str(cfg), "check", "--json"]
+
+    _filelist(tmp_path, ["check_top.sv"])
+    assert main(argv) == 2
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["svlint"]
+    assert any(
+        diag["file"] == "check_top.sv" and "[PKGNODECL]" in diag["message"]
+        for diag in result["diagnostics"]
+    )
+
+    _filelist(tmp_path, ["pkg.sv", "check_top.sv"])
+    assert main(argv) == 0
+    result = json.loads(capsys.readouterr().out)["data"]["linters"]["svlint"]
+    assert result["diagnostics"] == []
 
 
 @pytest.mark.parametrize("name", ["svlint", "verilator"])

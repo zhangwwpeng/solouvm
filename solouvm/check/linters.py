@@ -1,4 +1,4 @@
-"""Optional local SystemVerilog checks, run one source file at a time."""
+"""Optional local SystemVerilog checks."""
 
 from __future__ import annotations
 
@@ -531,6 +531,27 @@ def run_linters(
                 svlint_hints = bool(oneline.intersection(args))
                 args = [arg for arg in args if arg not in oneline]
             argv = [executable, *args]
+            if name == "svlint":
+                manifest_path = scratch / "svlint.f"
+                entries = []
+                for path in sources:
+                    relative = os.path.relpath(path, config.root) if os.path.isabs(path) else path
+                    if relative.startswith(("-", "+", "#")) or relative[0].isspace():
+                        relative = f"./{relative}"
+                    entries.append(relative)
+                _write_manifest(manifest_path, entries)
+                file = entries[0] if len(entries) == 1 else ""
+                diagnostics, _ = _lint(
+                    name,
+                    [*argv, "-f", str(manifest_path)],
+                    file,
+                    config.root,
+                    svlint_hints=svlint_hints,
+                )
+                results[name].diagnostics = [
+                    diag for diag in diagnostics if project.contains(diag.file)
+                ]
+                continue
             if name == "verilator":
                 results[name].diagnostics = _lint_verilator(argv, manifest, project, files, scratch)
                 continue
@@ -540,9 +561,7 @@ def run_linters(
                 argv.append("--parse_fatal=true")
             for path in sources:
                 file = f"./{path}" if path.startswith("-") else path
-                diagnostics, rc = _lint(
-                    name, [*argv, file], file, config.root, svlint_hints=svlint_hints
-                )
+                diagnostics, rc = _lint(name, [*argv, file], file, config.root)
                 if rc == 1 and contextual and preprocessor is not None:
                     retry = _retry_verible(argv, file, config.root, preprocessor, manifest, scratch)
                     if retry is not None:

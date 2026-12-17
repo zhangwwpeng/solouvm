@@ -439,7 +439,7 @@ Verible 默认使用 `--parse_fatal=false --lint_fatal=false --rules=-always-com
 
 检查目标来自展开的编译清单中项目自有的 `.sv` 和 `.v` 文件（包括 `-v` 指定的文件）。`check.exclude` 继续生效。`.svh` 和 `.vh` 通过 include 参与解析。没有项目目标时，可用工具报告 `ok`，计数为零。工具在本地 `PATH` 中查找。
 
-Verilator 使用与 slang 同源的本地清单一次分析整个编译单元，获得完整的宏、包及接口上下文。依赖导致整个单元分析失败时，报告依赖阻塞并补查项目 `rtl` 组。svlint 逐文件使用配置和清单中的宏及 include 目录。Verible 优先检查原文件。原文件解析失败且本地有 Verilator 时，用编译顺序和 include 上下文预处理后重试，并把诊断位置映射回源码。预处理失败时保留原工具输出。
+Verilator 使用与 slang 同源的本地清单一次分析整个编译单元，获得完整的宏、包及接口上下文。依赖导致整个单元分析失败时，报告依赖阻塞并补查项目 `rtl` 组。svlint 通过 `-f` 一次检查清单中的所有项目源文件，使这些文件共享编译上下文，并继续使用配置和清单中的宏及 include 目录。Verible 优先检查原文件。原文件解析失败且本地有 Verilator 时，用编译顺序和 include 上下文预处理后重试，并把诊断位置映射回源码。预处理失败时保留原工具输出。
 
 `check.ignore` 中每项需要 `linter`（`verible`、`svlint`、`verilator` 或 `spyglass`）、非空的 `reason`，以及 `file` 或 `message` 至少一个。`file` 是从项目根匹配的文件路径或 glob，`*`、`?` 和 `[]` 匹配单层路径，`**` 可匹配零层或多层目录；`message` 匹配诊断消息的子串（不区分大小写，省略即不限制消息）。可加 `rule` 精确匹配规则标识，`line` 匹配从 1 开始的行号。省略 `rule` 匹配该位置上的所有规则；省略 `line` 匹配整个文件，包括 `line = 0` 的文件级诊断（如 `Include error`）。
 
