@@ -141,6 +141,14 @@ def test_invalid_regex_rejected():
         get_backend("fake", {"time_regex": "[bad"})
 
 
+def test_regex_repetition_overflow_rejected():
+    with pytest.raises(ConfigError) as exc:
+        get_backend("fake", {"error_regex": ["a{4294967296}"]})
+    assert exc.value.code == "CFG_INVALID"
+    with pytest.raises(ConfigError):
+        get_backend("fake", {"time_regex": "a{4294967296}"})
+
+
 def test_command_field_type_checked():
     with pytest.raises(ConfigError) as exc:
         get_backend("vcs", {"simv": 3})
@@ -375,6 +383,10 @@ if "--compile" in args:
     assert "--cache" not in args
     assert not {incremental!r} or os.environ["XEZIM_NO_CACHE"] == "1"
     sys.exit(0)
+if "--code-coverage" in args:
+    db = Path(os.environ["XEZIM_COV_DB"])
+    assert db == Path(os.environ["SOLOUVM_OUTDIR"]) / "xezim_cov.json"
+    db.write_text("{{}}")
 if "--cache-dir" in args:
     assert flag == "-F"
     cache = Path(args[args.index("--cache-dir") + 1])
@@ -409,7 +421,8 @@ print("UVM_FATAL :    0")
     )
     (proj / "solouvm.conf.py").write_text(
         'CFG = {"project": "xdemo", "simulators": [{"name": "xezim", "builtin": "xezim"}], "top": "tb_top", '  # noqa: E501  # fixture config literal
-        f'"uvm_test": "smoke_test", "builds": {{"default": {{"incremental": {incremental}}}}}}}\n',
+        f'"uvm_test": "smoke_test", "builds": {{"default": {{"incremental": {incremental}, '
+        '"coverage": True}}}\n',
         encoding="utf-8",
     )
     (proj / "case.py").write_text(
@@ -442,6 +455,7 @@ print("UVM_FATAL :    0")
         return plan
 
     plan = run("r-xezim")
+    assert (proj / plan.jobs[0].dir / "try1/xezim_cov.json").is_file()
     run_mk = (proj / ".solouvm" / "runs" / "r-xezim" / "run.mk").read_text(encoding="utf-8")
     assert "xezim --compile -uvm -s tb_top -f filelist.f" in run_mk
     assert "-svseed" not in run_mk
@@ -477,9 +491,7 @@ print("UVM_FATAL :    0")
             "opts": original.replace(
                 '"incremental": True', '"incremental": True, "compile_opts": ["--verbose"]'
             ),
-            "coverage": original.replace(
-                '"incremental": True', '"incremental": True, "coverage": True'
-            ),
+            "coverage": original.replace('"coverage": True', '"coverage": False'),
             "version": original,
         }
         keys = {plan.builds["default"]}

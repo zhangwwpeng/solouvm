@@ -1327,7 +1327,10 @@ def test_clean_locks_removes_dead_and_expired_users_but_preserves_live(tmp_path,
         assert owner.wait() == 0
     dead = directory / ".users/local.dead"
     _write(dead, f"{host}.test.invalid {owner.pid} 4102444800\n")
+    preview = _run(tmp_path, capsys, "clean", "--locks", "--dry-run")
+    assert stale.is_file() and dead.is_file()
     cleaned = _run(tmp_path, capsys, "clean", "--locks")
+    assert preview["would_remove"] == cleaned["removed"]
     assert sorted(cleaned["removed"]) == sorted(
         path.relative_to(tmp_path).as_posix() for path in (stale, dead)
     )
@@ -1363,7 +1366,12 @@ def test_clean_locks_checks_boot_pid_start_and_ignores_old_live_heartbeat(tmp_pa
         _write(record, f"{version} other-host {boot} {pid} {start}\n")
     for owner in (live, expired_lock, expired_user):
         os.utime(owner, (1, 1))
+    preview = _run(tmp_path, capsys, "clean", "--locks", "--dry-run")
+    assert all(
+        record.is_file() for record in (expired_lock, expired_user, wrong_boot, recycled_pid)
+    )
     cleaned = _run(tmp_path, capsys, "clean", "--locks")
+    assert preview["would_remove"] == cleaned["removed"]
     assert sorted(cleaned["removed"]) == [
         ".solouvm/build/foreign-expired.lock",
         ".solouvm/build/library/.users/foreign-expired",
@@ -1465,7 +1473,12 @@ def test_prune_remote_builtin_uvm_keeps_referenced_locked_and_leased_caches(
         remote / ".solouvm/build/default/vcs/current/synopsys_sim.setup",
         f"uvm : {caches / 'referenced/.work/compiled'}\n",
     )
+    preview = clean_project(config=config, provider=provider, dry_run=True)
+    assert (caches / "obsolete/.ok").is_file() and (caches / "unfinished/.work").is_dir()
     result = clean_project(config=config, provider=provider)
+    assert sorted(preview["would_remove"]) == sorted(
+        f".solouvm/build/{label}" for label in result["removed_builds"]
+    )
     assert set(result["removed_builds"]) == {
         "libs/uvm/default/vcs/obsolete",
         "libs/uvm/default/vcs/unfinished",

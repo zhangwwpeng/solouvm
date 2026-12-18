@@ -35,7 +35,7 @@ def _check_regex(owner: str, name: str, value: object) -> None:
         raise _case_error(f"{owner}: field {name!r} must be a regex string, got {value!r}")
     try:
         re.compile(value)
-    except re.error as exc:
+    except (re.error, OverflowError) as exc:
         raise _case_error(f"{owner}: field {name!r} has invalid regex {value!r}: {exc}") from None
 
 

@@ -7,6 +7,7 @@ import io
 import math
 import os
 import posixpath
+import re
 import shlex
 import subprocess
 import threading
@@ -108,6 +109,27 @@ class SshTransport:
         )
         self.root: Path | None = Path(root) if root is not None else None
         self.op_timeout: float | None = _validate_timeout(op_timeout, field="ssh.op_timeout")
+
+    @property
+    def explicit_port(self) -> str:
+        """Return the first command-line port, leaving SSH config defaults unresolved."""
+        options = iter(self.ssh_opts)
+        for token in options:
+            if token == "--":
+                break
+            if not token.startswith("-"):
+                continue
+            option = token[1:].lstrip("46AaCfGgKkMNnqsTtVvXxYy")
+            if not option:
+                continue
+            value = option[1:] or next(options, "")
+            if option[0] == "p":
+                return value.strip()
+            if option[0] == "o":
+                match = re.fullmatch(r"port(?:\s*=\s*|\s+)(\S+)", value.strip(), re.I)
+                if match:
+                    return match.group(1)
+        return ""
 
     def _resolve_timeout(self, timeout: float | _UnsetType | None) -> float | None:
         raw = self.op_timeout if isinstance(timeout, _UnsetType) else timeout
@@ -300,6 +322,7 @@ class SshTransport:
         *,
         keywords: Sequence[str] | None = None,
         lines: tuple[int, int] | None = None,
+        complete_only: bool = False,
         timeout: float | _UnsetType | None = _UNSET,
     ) -> Iterator[tuple[int, str]]:
         """Stream ``(1-based lineno, line)`` from remote ``path`` using compressed ssh."""
@@ -307,24 +330,21 @@ class SshTransport:
         remote_path = self._remote_path(path)
         q_path = sh_quote(remote_path, field="path")
         kw_list = list(keywords) if keywords else []
-        if kw_list:
+        start = 1
+        numbered = bool(kw_list) and not complete_only
+        if numbered:
             patterns = " ".join(f"-e {sh_quote(kw, field='keyword')}" for kw in kw_list)
-            remote_cmd = f"grep -n -F {patterns} -- {q_path}"
+            remote_cmd = f"LC_ALL=C grep -n -F -a {patterns} -- {q_path}"
             allowed_rc = (0, 1)
         elif lines is not None:
             start, end = int(lines[0]), int(lines[1])
             if end < start or end < 1:
                 return
             start = max(1, start)
-            awk_prog = sh_quote(
-                f'NR>={start} && NR<={end} {{print NR ":" $0}} NR>{end} {{exit}}',
-                field="awk",
-            )
-            remote_cmd = f"awk {awk_prog} {q_path}"
+            remote_cmd = f"{{ head -n {end} | tail -n +{start}; }} < {q_path}"
             allowed_rc = (0,)
         else:
-            awk_prog = sh_quote('{print NR ":" $0}', field="awk")
-            remote_cmd = f"awk {awk_prog} {q_path}"
+            remote_cmd = f"cat < {q_path}"
             allowed_rc = (0,)
 
         full_argv = [*self._ssh_base(compress=True), remote_cmd]
@@ -341,6 +361,16 @@ class SshTransport:
 
         assert proc.stdout is not None
         assert proc.stderr is not None
+        error_stream = proc.stderr
+        error_tail = bytearray()
+
+        def drain_errors() -> None:
+            while chunk := error_stream.read(16384):
+                error_tail.extend(chunk)
+                del error_tail[:-65536]
+
+        reader = threading.Thread(target=drain_errors, daemon=True)
+        reader.start()
         timed_out = threading.Event()
         timer: threading.Timer | None = None
 
@@ -361,18 +391,23 @@ class SshTransport:
 
         try:
             _arm_watchdog()
-            stream = io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace")
-            for raw in stream:
+            stream = io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace", newline="\n")
+            for index, raw in enumerate(stream, start):
                 _arm_watchdog()
-                clean = raw.rstrip("\r\n")
-                lineno_str, sep, text = clean.partition(":")
-                if not sep or not lineno_str.isdigit():
+                if complete_only and not raw.endswith("\n"):
                     continue
-                lineno = int(lineno_str)
-                if lines is not None and kw_list and not (lines[0] <= lineno <= lines[1]):
+                text = raw.rstrip("\r\n")
+                lineno = index
+                if numbered:
+                    lineno_str, sep, text = text.partition(":")
+                    if not sep or not lineno_str.isdecimal():
+                        continue
+                    lineno = int(lineno_str)
+                    if lines is not None and not lines[0] <= lineno <= lines[1]:
+                        continue
+                elif kw_list and not any(keyword in text for keyword in kw_list):
                     continue
                 yield lineno, text
-            err_bytes = proc.stderr.read()
             rc = proc.wait()
         finally:
             if timer is not None:
@@ -382,6 +417,11 @@ class SshTransport:
                     proc.terminate()
                 with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                     proc.wait(timeout=5)
+                if proc.poll() is None:
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                        proc.wait()
+            reader.join()
             with contextlib.suppress(OSError):
                 proc.stdout.close()
             with contextlib.suppress(OSError):
@@ -395,7 +435,7 @@ class SshTransport:
                 hint="check network connectivity or ssh_opts",
             )
         if rc not in allowed_rc:
-            err_text = err_bytes.decode("utf-8", errors="replace").strip()
+            err_text = error_tail.decode("utf-8", errors="replace").strip()
             msg = f"ssh read_lines failed for {remote_path!r} on {self.host!r} (exit code {rc})"
             if err_text:
                 msg += f": {err_text}"
@@ -407,10 +447,14 @@ class SshTransport:
         *,
         timeout: float | _UnsetType | None = _UNSET,
     ) -> int | None:
-        """Return total line count of remote ``path``, or ``None`` if absent/unreadable."""
+        """Return total line count of remote ``path``, or ``None`` if absent/unreadable.
+
+        Counts a trailing line without a newline, matching ``LocalTransport``.
+        """
         eff_timeout = self._resolve_timeout(timeout)
         remote_path = self._remote_path(path)
-        remote_cmd = f"wc -l < {sh_quote(remote_path, field='path')}"
+        q_path = sh_quote(remote_path, field="path")
+        remote_cmd = f"awk 'END {{print NR}}' {q_path}"
         full_argv = [*self._ssh_base(), remote_cmd]
         proc = self._run(
             full_argv,
@@ -433,9 +477,36 @@ class SshTransport:
             return int(proc.stdout.strip())
         except ValueError as exc:
             raise InfraError(
-                f"unexpected wc -l output for {remote_path!r}: {proc.stdout!r}",
+                f"unexpected line count output for {remote_path!r}: {proc.stdout!r}",
                 code="PROVIDER_FAILED",
             ) from exc
+
+    def last_line_complete(
+        self,
+        path: str,
+        *,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> bool:
+        """Return True if remote ``path`` ends with a newline (last line fully flushed)."""
+        eff_timeout = self._resolve_timeout(timeout)
+        remote_path = self._remote_path(path)
+        q_path = sh_quote(remote_path, field="path")
+        remote_cmd = f"if [ -s {q_path} ]; then tail -c 1 {q_path} | od -An -tx1; fi"
+        full_argv = [*self._ssh_base(), remote_cmd]
+        proc = self._run(
+            full_argv,
+            op="last_line_complete",
+            timeout=eff_timeout,
+            dedupe=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc.returncode != 0:
+            return True
+        tokens = proc.stdout.split()
+        return not tokens or tokens == ["0a"]
 
     def read_many(
         self,
@@ -588,7 +659,12 @@ class SshTransport:
         """Recursively remove remote ``path``."""
         eff_timeout = self._resolve_timeout(timeout)
         remote_path = self._remote_path(path)
-        remote_cmd = f"rm -rf {sh_quote(remote_path, field='path')}"
+        guards = [
+            f"test ! -L {sh_quote(str(parent), field='path')}"
+            for parent in Path(remote_path).parents
+            if parent != Path(self.workdir) and parent.is_relative_to(self.workdir)
+        ]
+        remote_cmd = " && ".join([*guards, f"rm -rf -- {sh_quote(remote_path, field='path')}"])
         full_argv = [*self._ssh_base(), remote_cmd]
         proc = self._run(
             full_argv,

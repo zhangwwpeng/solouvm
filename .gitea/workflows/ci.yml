@@ -11,11 +11,27 @@ jobs:
       # No third-party actions: the runner cannot reach github.com reliably, so the
       # job clones the repository straight from this Gitea instance.
       - name: Checkout
+        env:
+          SERVER: ${{ gitea.server_url }}
+          REPOSITORY: ${{ gitea.repository }}
+          REVISION: ${{ gitea.sha }}
+          TOKEN: ${{ gitea.token }}
         run: |
+          set -eu
           rm -rf src
-          git clone --depth 1 \
-            "http://oauth2:${{ gitea.token }}@192.168.3.23:3000/zhangwwpeng/solouvm.git" src
-          git -C src rev-parse --short HEAD
+          git init -q src
+          git -C src remote add origin "${SERVER%/}/${REPOSITORY}.git"
+          # The runner's Gitea may be plain http (as before), so authenticate for any
+          # scheme. The token stays out of the URL and argv; only this env is exported.
+          if [ -n "$TOKEN" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'oauth2:%s' "$TOKEN" | base64 | tr -d '\n')"
+            export GIT_CONFIG_VALUE_0
+          fi
+          unset TOKEN
+          GIT_TERMINAL_PROMPT=0 git -C src fetch --depth 1 origin "$REVISION"
+          git -C src checkout --detach FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "$REVISION"
       - name: Tooling
         working-directory: src
         run: |

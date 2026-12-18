@@ -238,6 +238,17 @@ CASES = [
         assert metrics, f"Expected non-empty coverage metrics for {simulator}"
 
         _solouvm(proj, "run", "--case", "smoke", "--seed", "1", "--wave")
+        latest = (proj / ".solouvm/runs/latest").resolve(strict=True)
+        relative = latest.relative_to(proj.resolve()).as_posix()
+        preview = _solouvm(proj, "clean", "--run", latest.name, "--dry-run", "--json")
+        targets = json.loads(preview.stdout)["data"]
+        assert targets["removed"] == [] and relative in targets["would_remove"]
+        assert (latest / "plan.json").is_file()
+        artifact = "wave.fst" if simulator == "xezim" else "sim.log"
+        subprocess.run(
+            ["ssh", *ssh_opts, host, f"test -s {remote_work}/{relative}/smoke__1/try1/{artifact}"],
+            check=True,
+        )
         if check_wave_query:
             r_wave = _solouvm(
                 proj,
@@ -258,6 +269,9 @@ CASES = [
                 f"Unexpected waveform transitions for {simulator}: {rows}"
             )
 
+        _solouvm(proj, "clean", "--run", latest.name)
+        assert not latest.exists()
+        subprocess.run(["ssh", *ssh_opts, host, f"test ! -e {remote_work}/{relative}"], check=True)
         _solouvm(proj, "clean", "--all")
     finally:
         subprocess.run(

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import socket
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,7 +16,7 @@ from solouvm.backends import get_backend
 from solouvm.cli import main
 from solouvm.config import load_config
 from solouvm.cov import _check_run_coverage
-from solouvm.errors import ConfigError, InfraError
+from solouvm.errors import ConfigError, InfraError, RunActiveError
 from solouvm.history import (
     ENV_SCHEMA,
     RUNS_REL,
@@ -31,6 +33,7 @@ from solouvm.history import (
     update_latest_link,
     write_env,
 )
+from solouvm.pipeline import clean_project, read_job_log
 from solouvm.plan import read_plan
 from solouvm.providers import LocalTransport, Provider, get_provider
 from solouvm.providers.launcher_make import MakeLauncher
@@ -269,6 +272,26 @@ def test_capture_and_write_env_non_git_and_git_dirty(tmp_path: Path) -> None:
     assert "logic x;" in diff_text
 
 
+def test_questa_coverage_ignores_probe_time_but_checks_version(tmp_path, monkeypatch) -> None:
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    backend = get_backend("questa")
+    provider = get_provider(config)
+    directory = _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    plan = read_plan(directory / "plan.json")
+    original = "QuestaSim-64 qrun 2024.1 Utility\nStart time: 12:00:00\nqrun -version"
+    env = capture_env(
+        root, run_id="R1", config=config, provider=provider, backend=backend, sim_version=original
+    )
+    write_env(directory, env)
+    current = original.replace("12:00:00", "12:00:01")
+    monkeypatch.setattr("solouvm.cov.detect_sim_version", lambda *args: current)
+    _check_run_coverage(config, plan, provider, backend)
+    current = current.replace("2024.1", "2024.2")
+    with pytest.raises(ConfigError, match="coverage version mismatch"):
+        _check_run_coverage(config, plan, provider, backend)
+
+
 def test_detect_sim_version_success_and_failure(tmp_path: Path) -> None:
     root = _make_project(tmp_path)
     fake_backend = get_backend("fake")
@@ -503,6 +526,808 @@ def test_case_historical_medians_cache_and_fallback(tmp_path: Path) -> None:
     assert case_historical_medians(root, "unknown_case") == (None, None)
 
 
+@pytest.mark.parametrize("level", [".solouvm", ".solouvm/build", ".solouvm/build/default"])
+def test_prune_skips_linked_build_ancestors(tmp_path: Path, level: str) -> None:
+    root = tmp_path / "project"
+    link = root / level
+    link.parent.mkdir(parents=True)
+    external = tmp_path / "external"
+    external.mkdir()
+    link.symlink_to(external, target_is_directory=True)
+    marker = _write(root / ".solouvm/build/default/fake/key/important.txt", "keep")
+    assert prune_history(root, keep=0)["removed_builds"] == []
+    assert marker.read_text() == "keep"
+
+
+def test_prune_protects_build_when_run_becomes_active(tmp_path: Path) -> None:
+    directory = _write_plan_file(tmp_path, "R1", datetime.now(timezone.utc))
+    marker = _write(tmp_path / ".solouvm/build/default/fake/111111111111/.ok", "")
+    states = iter([False, True])
+    result = prune_history(tmp_path, keep=0, remote_run_active=lambda run: next(states))
+    assert result["kept_runs"] == ["R1"]
+    assert result["removed_builds"] == []
+    assert directory.exists() and marker.exists()
+
+
+def test_clean_rejects_linked_run_history(tmp_path: Path) -> None:
+    root = _make_project(tmp_path)
+    external = tmp_path / "external"
+    directory = _write_plan_file(external, "R1", datetime.now(timezone.utc))
+    runs_dir(root).parent.mkdir(parents=True, exist_ok=True)
+    runs_dir(root).symlink_to(runs_dir(external), target_is_directory=True)
+    config = load_config(root)
+    assert not prune_history(root, keep=0)["removed_runs"]
+    with pytest.raises(ConfigError, match="symlinked history"):
+        clean_project(config=config, provider=get_provider(config), run_id="R1")
+    assert directory.exists()
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_clean_does_not_delete_remote_namesake_of_local_run(tmp_path: Path, explicit: bool) -> None:
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = _make_project(tmp_path)
+    directory = _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    config = load_config(root)
+    config.history.keep = 0
+    remote = tmp_path / "remote"
+    marker = _write(remote / ".solouvm/runs/R1/sentinel", "keep")
+    build = ".solouvm/build/default/fake/111111111111/.ok"
+    _write(root / build, "")
+    _write(remote / build, "")
+    provider = Provider("remote", RemoteTransport(remote), MakeLauncher(), NoneSync())
+    clean_project(config=config, provider=provider, run_id="R1" if explicit else None)
+    assert not directory.exists()
+    assert marker.exists()
+    if not explicit:
+        assert not (root / build).exists()
+    assert (remote / build).exists()
+
+
+def test_clean_unknown_provider_keeps_history(tmp_path: Path) -> None:
+    root = _make_project(tmp_path)
+    directory = _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    path = directory / "plan.json"
+    payload = json.loads(path.read_text())
+    payload["provider"] = "retired"
+    _write(path, json.dumps(payload))
+    config = load_config(root)
+    with pytest.raises(ConfigError, match="retired"):
+        clean_project(config=config, provider=get_provider(config), run_id="R1")
+    for preview in (True, False):
+        with pytest.raises(ConfigError, match="retired"):
+            clean_project(
+                config=config, provider=get_provider(config), all_files=True, dry_run=preview
+            )
+    assert directory.exists()
+    clean_project(config=config, provider=get_provider(config), all_files=True, local_only=True)
+    assert not directory.exists()
+
+
+def test_clean_orphan_build_is_local_only(tmp_path: Path) -> None:
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = _make_project(tmp_path)
+    remote = tmp_path / "remote"
+    provider = Provider("remote", RemoteTransport(remote), MakeLauncher(), NoneSync())
+    directory = ".solouvm/build/default/fake/111111111111"
+    local_marker = _write(root / directory / ".ok", "")
+    remote_marker = _write(remote / directory / ".ok", "")
+    config = load_config(root)
+    preview = clean_project(config=config, provider=provider, dry_run=True)
+    assert preview["would_remove"] == [directory]
+    assert local_marker.is_file() and remote_marker.is_file()
+    clean_project(config=config, provider=provider)
+    assert not local_marker.exists()
+    assert remote_marker.is_file()
+
+
+@pytest.mark.parametrize("mode", ["prune", "run", "all"])
+def test_remote_cleanup_disconnect_is_retryable(tmp_path: Path, mode: str) -> None:
+    class RemoteTransport(LocalTransport):
+        offline = True
+
+        def rm_tree(self, path: str) -> None:
+            if self.offline:
+                raise InfraError("SSH disconnected")
+            super().rm_tree(path)
+
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    config.history.keep = 0
+    remote = tmp_path / "remote"
+    transport = RemoteTransport(remote)
+    provider = Provider("remote", transport, MakeLauncher(), NoneSync())
+    directory = _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    plan = directory / "plan.json"
+    _write(plan, json.dumps({**json.loads(plan.read_text()), "provider": "remote"}))
+    update_latest_link(root, "R1")
+    marker = _write(remote / ".solouvm/runs/R1/marker", "data")
+    args = {"run_id": "R1" if mode == "run" else None, "all_files": mode == "all"}
+    preview = clean_project(config=config, provider=provider, dry_run=True, **args)
+    assert preview["removed"] == []
+    assert preview["would_remove"] == [".solouvm" if mode == "all" else ".solouvm/runs/R1"]
+    with pytest.raises(InfraError, match="disconnected"):
+        clean_project(config=config, provider=provider, **args)
+    assert plan.is_file() and marker.is_file()
+    assert (runs_dir(root) / "latest").resolve() == directory.resolve()
+    transport.offline = False
+    clean_project(config=config, provider=provider, **args)
+    assert not marker.exists() and not directory.exists()
+
+
+def test_clean_all_checks_remote_after_switch_to_local(tmp_path: Path, monkeypatch) -> None:
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    local = get_provider(config)
+    remote = tmp_path / "remote"
+    owner = Provider("remote", RemoteTransport(remote), MakeLauncher(), NoneSync())
+    monkeypatch.setattr("solouvm.pipeline.get_provider", lambda config, name: owner)
+    plan = _write_plan_file(root, "R1", datetime.now(timezone.utc)) / "plan.json"
+    _write(plan, json.dumps({**json.loads(plan.read_text()), "provider": "remote"}))
+    facts = _write(
+        remote / ".solouvm/runs/R1/burst__1/try1/job.facts",
+        "schema=1\ngenerator=solouvm 0.1.0\nkind=job\nrun_id=R1\n"
+        "job_id=burst__1\ntry=1\nhost=box\npid=99\ntimeout_impl=builtin\n"
+        "started_at=2026-11-18T11:00:00+00:00\nstate=running\n",
+    )
+    for preview in (True, False):
+        with pytest.raises(RunActiveError):
+            clean_project(config=config, provider=local, all_files=True, dry_run=preview)
+        assert plan.is_file()
+    clean_project(config=config, provider=local, all_files=True, local_only=True)
+    assert facts.exists() and not plan.exists()
+
+
+def test_clean_all_checks_remote_without_local_history(tmp_path: Path) -> None:
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    remote = tmp_path / "remote"
+    provider = Provider("remote", RemoteTransport(remote), MakeLauncher(), NoneSync())
+    directory = _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    facts = _write(
+        remote / ".solouvm/runs/R1/burst__1/try1/job.facts",
+        "schema=1\ngenerator=solouvm 0.1.0\nkind=job\nrun_id=R1\n"
+        "job_id=burst__1\ntry=1\nhost=box\npid=99\ntimeout_impl=builtin\n"
+        "started_at=2026-11-18T11:00:00+00:00\nstate=running\n",
+    )
+    clean_project(config=config, provider=provider, all_files=True, local_only=True)
+    assert not directory.exists()
+    for preview in (True, False):
+        with pytest.raises(RunActiveError):
+            clean_project(config=config, provider=provider, all_files=True, dry_run=preview)
+        assert facts.is_file()
+    _write(remote / ".solouvm/runs/R1/launch.done", "")
+    clean_project(config=config, provider=provider, all_files=True)
+    assert not facts.exists()
+
+
+@pytest.mark.parametrize("all_files,local_only", [(False, False), (False, True), (True, True)])
+def test_clean_protects_local_launch_before_first_job(
+    tmp_path: Path, all_files: bool, local_only: bool
+) -> None:
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    config.history.keep = 0
+    provider = get_provider(config)
+    directory = _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    marker = _write(root / ".solouvm/build/default/fake/111111111111/.ok", "")
+    options = {"all_files": all_files, "local_only": local_only}
+    with subprocess.Popen(["sleep", "60"], start_new_session=True) as process:
+        try:
+            host = socket.gethostname().split(".")[0]
+            _write(directory / "launch.pid", f"{host} {process.pid}\n")
+            for preview in (True, False):
+                if all_files:
+                    with pytest.raises(RunActiveError):
+                        clean_project(config=config, provider=provider, dry_run=preview, **options)
+                else:
+                    result = clean_project(
+                        config=config, provider=provider, dry_run=preview, **options
+                    )
+                    assert result["kept_runs"] == ["R1"]
+                    assert result.get("would_remove", result["removed"]) == []
+                assert directory.exists() and marker.exists() and process.poll() is None
+        finally:
+            process.terminate()
+    clean_project(config=config, provider=provider, **options)
+    assert not directory.exists() and not marker.exists()
+
+
+@pytest.mark.parametrize("record", ["", "box", "box 0", "box invalid"])
+def test_clean_all_preserves_unfinished_launch(tmp_path: Path, record: str) -> None:
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    remote = tmp_path / "remote"
+    provider = Provider("remote", RemoteTransport(remote), MakeLauncher(), NoneSync())
+    pid = _write(remote / ".solouvm/runs/R1/launch.pid", record)
+    for preview in (True, False):
+        with pytest.raises(InfraError, match=r"launch\.pid"):
+            clean_project(config=config, provider=provider, all_files=True, dry_run=preview)
+        assert pid.is_file()
+    _write(pid.parent / "launch.done", "")
+    clean_project(config=config, provider=provider, all_files=True)
+    assert not pid.exists()
+
+
+@pytest.mark.parametrize("mode", ["all", "run", "prune"])
+def test_clean_aborts_on_remote_pid_probe_failure(tmp_path: Path, mode: str) -> None:
+    class RemoteTransport(LocalTransport):
+        def exec(self, argv, **kwargs):
+            if argv[:2] == ["sh", "-c"] and "kill -0" in argv[2]:
+                return 255
+            return super().exec(argv, **kwargs)
+
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    config.history.keep = 0
+    remote = tmp_path / "remote"
+    provider = Provider("remote", RemoteTransport(remote), MakeLauncher(), NoneSync())
+    plan = _write_plan_file(root, "R1", datetime.now(timezone.utc)) / "plan.json"
+    _write(plan, json.dumps({**json.loads(plan.read_text()), "provider": "remote"}))
+    pid = _write(remote / ".solouvm/runs/R1/launch.pid", "box 12345")
+    marker = _write(remote / ".solouvm/build/default/fake/111111111111/.ok", "")
+    for preview in (True, False):
+        with pytest.raises(InfraError, match="255"):
+            clean_project(
+                config=config,
+                provider=provider,
+                all_files=mode == "all",
+                run_id="R1" if mode == "run" else None,
+                dry_run=preview,
+            )
+        assert plan.is_file() and pid.is_file() and marker.is_file()
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("retained_owner", ["local", "remote", "other"])
+def test_same_cache_path_on_distinct_hosts(
+    tmp_path: Path, monkeypatch, explicit: bool, retained_owner: str
+) -> None:
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    config.history.keep = 1
+    owners = {"local": get_provider(config)}
+    for name in ("remote", "other"):
+        owners[name] = Provider(name, RemoteTransport(tmp_path / name), MakeLauncher(), NoneSync())
+    monkeypatch.setattr("solouvm.pipeline.get_provider", lambda config, name: owners[name])
+    now = datetime.now(timezone.utc)
+    for index, name in enumerate(("remote", retained_owner)):
+        plan = _write_plan_file(root, f"R{index}", now + timedelta(days=index)) / "plan.json"
+        payload = json.loads(plan.read_text())
+        payload.update(provider=name, build_reuse={"default": "a" * 32})
+        _write(plan, json.dumps(payload))
+    build = ".solouvm/build/default/fake/111111111111"
+    local = _write(root / build / ".ok", "")
+    remote = _write(tmp_path / "remote" / build / ".ok", "")
+    other = _write(tmp_path / "other" / build / ".ok", "")
+    for preview in (True, False):
+        result = clean_project(
+            config=config,
+            provider=owners["remote"],
+            run_id="R0" if explicit else None,
+            dry_run=preview,
+        )
+        if preview:
+            assert (build in result["would_remove"]) == (retained_owner != "remote")
+            assert remote.exists()
+        assert local.exists() and other.exists()
+    assert remote.exists() == (retained_owner == "remote")
+    assert not run_dir(root, "R0").exists() and run_dir(root, "R1").exists()
+
+
+@pytest.mark.parametrize(
+    "second_opts", [("-p2223",), ("-o", "Port=2223"), ("-oPort 2223",), ("-Cp2223",)]
+)
+def test_prune_separates_ssh_ports(tmp_path: Path, monkeypatch, second_opts) -> None:
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    config.history.keep = 0
+    owners = {}
+    now = datetime.now(timezone.utc)
+    builds = [f".solouvm/build/default/fake/{index:012d}" for index in range(2)]
+    for index, options in enumerate((("-Cp2222",), second_opts)):
+        name = f"remote{index}"
+        transport = SshTransport("localhost", "/work", ssh_opts=options)
+        local = LocalTransport(tmp_path / name)
+        for method in ("exec", "exists", "read_many", "rm_tree", "exec_output"):
+            monkeypatch.setattr(transport, method, getattr(local, method))
+        owners[name] = Provider(name, transport, MakeLauncher(), NoneSync())
+        directory = _write_plan_file(
+            root, f"R{index}", now - timedelta(days=index), builds={"default": f"{index:012d}"}
+        )
+        plan = directory / "plan.json"
+        _write(plan, json.dumps({**json.loads(plan.read_text()), "provider": name}))
+        _write(tmp_path / name / f".solouvm/runs/R{index}/launch.done", "")
+        _write(tmp_path / name / builds[index] / ".ok", "")
+    unrelated = _write(tmp_path / "remote0" / builds[1] / ".ok", "keep")
+    monkeypatch.setattr("solouvm.pipeline.get_provider", lambda config, name: owners[name])
+    preview = clean_project(config=config, provider=owners["remote0"], dry_run=True)
+    assert set(builds).issubset(preview["would_remove"])
+    assert all((tmp_path / f"remote{index}" / path).exists() for index, path in enumerate(builds))
+    clean_project(config=config, provider=owners["remote0"])
+    assert unrelated.read_text() == "keep"
+    assert not any(
+        (tmp_path / f"remote{index}" / path).exists() for index, path in enumerate(builds)
+    )
+
+
+@pytest.mark.parametrize("local_copy", [True, False])
+@pytest.mark.parametrize("reference", ["none", "plan", "published"])
+def test_prune_remote_builds(tmp_path: Path, reference: str, local_copy: bool) -> None:
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    retained = reference == "plan"
+    config.history.keep = int(retained)
+    remote = tmp_path / "remote"
+    provider = Provider("remote", RemoteTransport(remote), MakeLauncher(), NoneSync())
+    now = datetime.now(timezone.utc)
+    for index in range(1 + int(retained)):
+        plan = _write_plan_file(root, f"R{index}", now + timedelta(days=index)) / "plan.json"
+        payload = json.loads(plan.read_text())
+        payload.update(provider="remote", lib_builds={"default": {"alpha": "abcdef"}})
+        _write(plan, json.dumps(payload))
+    main = ".solouvm/build/default/fake/111111111111"
+    library = ".solouvm/build/libs/alpha/default/fake/abcdef"
+    marker = _write(remote / main / ".ok", "")
+    _write(remote / main / ".libs-ready", f"{library}\tsignature\n")
+    filelist = _write(remote / library / "filelist.f", "")
+    if local_copy:
+        _write(root / library / "filelist.f", "")
+    orphan = _write(remote / ".solouvm/build/default/fake/unowned/.ok", "")
+    if reference == "published":
+        _write(orphan.parent / ".libs-ready", f"{library}\tsignature\n")
+    preview = clean_project(config=config, provider=provider, dry_run=True)
+    expected = [".solouvm/runs/R0"]
+    if not retained:
+        expected.append(main)
+    if reference == "none":
+        expected.append(library)
+    assert sorted(preview["would_remove"]) == sorted(expected)
+    assert marker.exists() and filelist.exists()
+    result = clean_project(config=config, provider=provider)
+    assert sorted(result["removed_builds"]) == [
+        path.removeprefix(".solouvm/build/") for path in expected[1:]
+    ]
+    assert marker.exists() == retained
+    assert filelist.exists() == (reference != "none")
+    assert (root / library).exists() == (local_copy and reference != "none")
+    assert orphan.exists()
+    assert not run_dir(root, "R0").exists()
+
+
+@pytest.mark.parametrize("location", ["missing", "local", "remote", "both"])
+def test_clean_run_reports_only_existing_builds(tmp_path: Path, location: str) -> None:
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    remote = tmp_path / "remote"
+    provider = Provider("remote", RemoteTransport(remote), MakeLauncher(), NoneSync())
+    plan = _write_plan_file(root, "R1", datetime.now(timezone.utc)) / "plan.json"
+    payload = json.loads(plan.read_text())
+    payload.update(provider="remote", build_reuse={"default": "a" * 32})
+    _write(plan, json.dumps(payload))
+    build = ".solouvm/build/default/fake/111111111111"
+    _write(remote / ".solouvm/runs/R1/marker", "")
+    if location in ("local", "both"):
+        _write(root / build / ".ok", "")
+    if location in ("remote", "both"):
+        _write(remote / build / ".ok", "")
+    expected = [".solouvm/runs/R1"]
+    if location != "missing":
+        expected.insert(0, build)
+    preview = clean_project(config=config, provider=provider, run_id="R1", dry_run=True)
+    assert preview["would_remove"] == expected
+    result = clean_project(config=config, provider=provider, run_id="R1")
+    assert result["removed"] == expected
+    assert not (root / build).exists() and not (remote / build).exists()
+
+
+@pytest.mark.parametrize("activity", [".lock", ".guard.lock", "/.users/host.123"])
+def test_clean_all_checks_previous_provider_build(
+    tmp_path: Path, monkeypatch, activity: str
+) -> None:
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    local = get_provider(config)
+    remote = tmp_path / "remote"
+    owner = Provider("remote", RemoteTransport(remote), MakeLauncher(), NoneSync())
+    monkeypatch.setattr("solouvm.pipeline.get_provider", lambda config, name: owner)
+    plan = _write_plan_file(root, "R1", datetime.now(timezone.utc)) / "plan.json"
+    payload = json.loads(plan.read_text())
+    payload.update(provider="remote", build_reuse={"default": "a" * 32})
+    _write(plan, json.dumps(payload))
+    _write(remote / ".solouvm/runs/R1/launch.done", "")
+    lock = remote / f".solouvm/build/default/fake/111111111111{activity}"
+    lock.mkdir(parents=True)
+    for preview in (True, False):
+        with pytest.raises(RunActiveError):
+            clean_project(config=config, provider=local, all_files=True, dry_run=preview)
+        assert plan.is_file() and lock.exists()
+    lock.rmdir()
+    clean_project(config=config, provider=local, all_files=True)
+    assert not plan.exists()
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_clean_preview_tracks_uvm_references(tmp_path: Path, shared: bool) -> None:
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    provider = get_provider(config)
+    cache = ".solouvm/build/libs/uvm/default/vcs/abcdef"
+    main = ".solouvm/build/default/vcs/old"
+    setup = f"uvm : {root / cache}/.work/compiled\n"
+    _write(root / cache / ".ok", "")
+    _write(root / main / ".ok", "")
+    _write(root / main / "synopsys_sim.setup", setup)
+    if shared:
+        retained = root / ".solouvm/build/default/vcs/retained"
+        _write(retained / "synopsys_sim.setup", setup)
+        retained.with_suffix(".lock").mkdir()
+    preview = clean_project(config=config, provider=provider, dry_run=True)
+    assert preview["would_remove"] == ([main] if shared else [main, cache])
+    assert (root / main).exists() and (root / cache).exists()
+    clean_project(config=config, provider=provider)
+    assert not (root / main).exists()
+    assert (root / cache).exists() == shared
+
+
+def test_partial_prune_repairs_latest_and_stats(tmp_path: Path) -> None:
+    root = _make_project(tmp_path)
+    now = datetime.now(timezone.utc)
+    for index, run in enumerate(("R1", "R2", "R3")):
+        _write_plan_file(root, run, now - timedelta(days=index))
+        record_run_stats(root, run, {})
+    update_latest_link(root, "R1")
+
+    def disconnect(run: str) -> None:
+        if run == "R2":
+            raise InfraError("SSH disconnected")
+
+    with pytest.raises(InfraError, match="disconnected"):
+        prune_history(root, keep=0, remove_remote_run=disconnect)
+    latest = runs_dir(root) / "latest"
+    assert latest.resolve() == run_dir(root, "R2").resolve()
+    stats = root / ".solouvm/cache/run_stats.json"
+    assert set(json.loads(stats.read_text())["simulators"]["fake"]) == {"R2", "R3"}
+    assert prune_history(root, keep=0)["removed_runs"] == ["R2", "R3"]
+    assert not latest.is_symlink()
+
+
+def test_clean_rejects_mismatched_plan(tmp_path: Path) -> None:
+    root = _make_project(tmp_path)
+    directory = _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    directory.rename(run_dir(root, "R2"))
+    config = load_config(root)
+    config.history.keep = 0
+    for run in ("R2", None):
+        with pytest.raises(ConfigError, match="does not match"):
+            clean_project(config=config, provider=get_provider(config), run_id=run)
+    assert run_dir(root, "R2").is_dir()
+
+
+def test_clean_preview_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _make_project(tmp_path)
+    directory = _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    _write(root / "hooks/pre_main_hook.py", 'def hook(ctx): (ctx.root / "touched").touch()\n')
+    command = ["-c", str(root), "clean", "--run", "R1", "--dry-run"]
+    assert main(command) == 0
+    assert ".solouvm/runs/R1" in capsys.readouterr().out
+    assert main([*command, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data["dry_run"] and data["would_remove"] == [".solouvm/runs/R1"]
+    assert data["removed"] == []
+    assert (directory / "plan.json").is_file()
+    assert not (root / "touched").exists()
+
+
+def test_clean_conflicting_modes_preserve_history(tmp_path: Path) -> None:
+    root = _make_project(tmp_path)
+    directory = _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    config = load_config(root)
+    with pytest.raises(ConfigError, match="only one"):
+        clean_project(config=config, provider=get_provider(config), run_id="R1", all_files=True)
+    assert directory.exists()
+
+
+def test_history_isolates_incomplete_launch(tmp_path: Path, capsys) -> None:
+    root = _make_project(tmp_path)
+    now = datetime.now(timezone.utc)
+    _write_plan_file(root, "R1", now)
+    directory = _write_plan_file(root, "R2", now + timedelta(days=1))
+    _write(directory / "launch.pid", "")
+    for command in ("history", "status"):
+        assert main(["-c", str(root), command, "--json"]) == 0
+        entries = json.loads(capsys.readouterr().out)["data"]["runs"]
+        assert {row["run_id"]: row["status"] for row in entries} == {
+            "R1": "pending",
+            "R2": "unknown",
+        }
+    config = load_config(root)
+    with pytest.raises(InfraError, match=r"launch\.pid"):
+        clean_project(config=config, provider=get_provider(config), all_files=True)
+    assert directory.exists()
+
+
+@pytest.mark.parametrize("initial", ["one\n", "one\ntwo\nthree\nfour\n"])
+@pytest.mark.parametrize("window", [{"lines_range": (2, 3)}, {"around": 2, "context": 0}])
+def test_follow_respects_log_window(tmp_path: Path, monkeypatch, initial, window) -> None:
+    root = _make_project(tmp_path)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    build = root / ".solouvm/build/default/fake/111111111111"
+    log = _write(build / "build.log", initial)
+    _write(build / "job.facts", "")
+    config = load_config(root)
+    provider = get_provider(config)
+    read_lines = provider.transport.read_lines
+
+    def growing_log(path, **kwargs):
+        if path.endswith("job.facts"):
+            _write(log, "one\ntwo\nthree\nfour\n")
+        yield from read_lines(path, **kwargs)
+
+    emitted = []
+    monkeypatch.setattr(provider.transport, "read_lines", growing_log)
+    monkeypatch.setattr("solouvm.ui.raw", lambda text, **kwargs: emitted.append(text))
+    result = read_job_log(
+        config=config, provider=provider, run_id="R1", build_mode="default", follow=True, **window
+    )
+    expected = ["two", "three"] if "lines_range" in window else ["two"]
+    assert emitted == expected
+    assert [row["text"] for row in result["lines"]] == expected
+
+
+@pytest.mark.parametrize("tail", [0, 1])
+@pytest.mark.parametrize("limit", [0, 1])
+def test_follow_counts_new_lines_after_tail(tmp_path: Path, monkeypatch, tail, limit) -> None:
+    root = _make_project(tmp_path)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    build = root / ".solouvm/build/default/fake/111111111111"
+    log = _write(build / "build.log", "first\nold\n")
+    _write(build / "job.facts", "")
+    config = load_config(root)
+    provider = get_provider(config)
+    read_lines = provider.transport.read_lines
+
+    def growing_log(path, **kwargs):
+        if path.endswith("job.facts"):
+            _write(log, "first\nold\nnew1\nnew2\n")
+        yield from read_lines(path, **kwargs)
+
+    emitted = []
+    monkeypatch.setattr(provider.transport, "read_lines", growing_log)
+    monkeypatch.setattr("solouvm.ui.raw", lambda text, **kwargs: emitted.append(text))
+    result = read_job_log(
+        config=config,
+        provider=provider,
+        run_id="R1",
+        build_mode="default",
+        follow=True,
+        tail=tail,
+        limit=limit,
+    )
+    expected = ["old"] * tail + ["new1", "new2"]
+    assert emitted == expected
+    assert result["total"] == len(expected)
+    assert [row["text"] for row in result["lines"]] == expected[: limit or None]
+    if limit:
+        assert result["truncated"]["omitted"] == len(expected) - limit
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--lines", "2-1"],
+        ["--lines", "0-2"],
+        ["--lines", "²-3"],
+        ["--around", "0"],
+        ["--around", "1", "--context", "-1"],
+        ["--tail", "9999999999999999999999"],
+        ["--lines", "1-1", "--around", "3"],
+    ],
+)
+def test_log_rejects_invalid_windows(tmp_path: Path, capsys, args) -> None:
+    root = _make_project(tmp_path)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    _write(root / ".solouvm/build/default/fake/111111111111/build.log", "abc\n")
+    assert main(["-c", str(root), "log", "--build", "default", "--json", *args]) == 2
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] in {"CFG_INVALID", "ARG_CONFLICT"}
+
+
+@pytest.mark.parametrize("grep", [None, "ERROR"])
+def test_follow_waits_for_partially_written_line(tmp_path: Path, monkeypatch, grep) -> None:
+    root = _make_project(tmp_path)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    build = root / ".solouvm/build/default/fake/111111111111"
+    log = _write(build / "build.log", "ERR")
+    _write(build / "job.facts", "")
+    config = load_config(root)
+    provider = get_provider(config)
+    read_lines = provider.transport.read_lines
+
+    def finishing_log(path, **kwargs):
+        if path.endswith("job.facts"):
+            _write(log, "ERROR bad\nend\n")
+        yield from read_lines(path, **kwargs)
+
+    emitted = []
+    monkeypatch.setattr(provider.transport, "read_lines", finishing_log)
+    monkeypatch.setattr("solouvm.ui.raw", lambda text, **kwargs: emitted.append(text))
+    result = read_job_log(
+        config=config,
+        provider=provider,
+        run_id="R1",
+        build_mode="default",
+        follow=True,
+        grep=grep,
+    )
+    expected = ["ERROR bad"] if grep else ["ERROR bad", "end"]
+    assert emitted == expected
+    assert [row["text"] for row in result["lines"]] == expected
+    assert result["total"] == len(expected)
+
+
+def test_follow_keeps_terminated_line_without_trailing_newline(tmp_path: Path, monkeypatch) -> None:
+    root = _make_project(tmp_path)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    build = root / ".solouvm/build/default/fake/111111111111"
+    log = _write(build / "build.log", "ERROR bad\npartial")
+    _write(build / "job.facts", "")
+    config = load_config(root)
+    provider = get_provider(config)
+    read_lines = provider.transport.read_lines
+
+    def growing_log(path, **kwargs):
+        if path.endswith("job.facts"):
+            _write(log, "ERROR bad\npartial tail\nlast")
+        yield from read_lines(path, **kwargs)
+
+    emitted = []
+    monkeypatch.setattr(provider.transport, "read_lines", growing_log)
+    monkeypatch.setattr("solouvm.ui.raw", lambda text, **kwargs: emitted.append(text))
+    result = read_job_log(
+        config=config, provider=provider, run_id="R1", build_mode="default", follow=True
+    )
+    assert emitted == ["ERROR bad", "partial tail", "last"]
+    assert [row["line"] for row in result["lines"]] == [1, 2, 3]
+
+
+def test_follow_handles_append_between_reads(tmp_path: Path, monkeypatch) -> None:
+    root = _make_project(tmp_path)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    build = root / ".solouvm/build/default/fake/111111111111"
+    log = _write(build / "build.log", "old\nERR")
+    _write(build / "job.facts", "")
+    config = load_config(root)
+    provider = get_provider(config)
+    read_lines = provider.transport.read_lines
+
+    def growing_log(path, **kwargs):
+        yield from read_lines(path, **kwargs)
+        if path.endswith("build.log") and kwargs.get("lines") is None:
+            with log.open("a") as handle:
+                handle.write("OR bad\n")
+
+    monkeypatch.setattr(provider.transport, "read_lines", growing_log)
+    result = read_job_log(
+        config=config,
+        provider=provider,
+        run_id="R1",
+        build_mode="default",
+        follow=True,
+        grep="ERROR",
+        tail=0,
+    )
+    assert result["lines"] == [{"line": 2, "text": "ERROR bad"}]
+
+
+def test_follow_flushes_partial_line_when_job_finished(tmp_path: Path, monkeypatch) -> None:
+    root = _make_project(tmp_path)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    build = root / ".solouvm/build/default/fake/111111111111"
+    _write(build / "build.log", "ERR")
+    _write(build / "job.facts", "")
+    config = load_config(root)
+    emitted = []
+    monkeypatch.setattr("solouvm.ui.raw", lambda text, **kwargs: emitted.append(text))
+    result = read_job_log(
+        config=config,
+        provider=get_provider(config),
+        run_id="R1",
+        build_mode="default",
+        follow=True,
+    )
+    assert emitted == ["ERR"]
+    assert result["total"] == 1
+
+
+def test_log_grep_repetition_overflow_reports_config_error(tmp_path: Path, capsys) -> None:
+    root = _make_project(tmp_path)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    _write(root / ".solouvm/build/default/fake/111111111111/build.log", "abc\n")
+    assert (
+        main(
+            [
+                "-c",
+                str(root),
+                "log",
+                "--build",
+                "default",
+                "--grep",
+                "a{4294967296}",
+                "--json",
+            ]
+        )
+        == 2
+    )
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == "CFG_INVALID"
+    assert "repetition number is too large" in error["message"]
+
+
+def test_build_log_more_command_replays_filters(tmp_path: Path, capsys) -> None:
+    root = _make_project(tmp_path)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    _write(root / ".solouvm/build/default/fake/111111111111/build.log", "old\nhit 1\nhit 2\n")
+    prefix = ["-c", str(root)]
+    args = ["log", "--build", "default", "--grep", "hit [12]", "--limit", "1", "--json"]
+    assert main([*prefix, *args]) == 0
+    more = shlex.split(json.loads(capsys.readouterr().out)["truncated"]["more"])
+    assert main([*prefix, *more[1:], "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["data"]["lines"]
+    assert [row["text"] for row in rows] == ["hit 1", "hit 2"]
+
+
+@pytest.mark.parametrize("tail", [0, 1, None])
+def test_follow_limits_initial_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tail: int | None
+) -> None:
+    root = _make_project(tmp_path)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    _write(root / ".solouvm/build/default/fake/111111111111/build.log", "first\nsecond\nthird\n")
+    config = load_config(root)
+    emitted = []
+    monkeypatch.setattr("solouvm.ui.raw", lambda text, **kwargs: emitted.append(text))
+    result = read_job_log(
+        config=config,
+        provider=get_provider(config),
+        run_id="R1",
+        build_mode="default",
+        tail=tail,
+        follow=True,
+        limit=1,
+    )
+    expected = ["first", "second", "third"] if tail is None else ["third"] * tail
+    assert emitted == expected
+    assert result["total"] == len(expected)
+    assert [row["text"] for row in result["lines"]] == expected[:1]
+    if tail is None:
+        assert result["truncated"]["omitted"] == 2
+
+
 def test_prune_history_keeps_active_and_referenced_builds(tmp_path: Path) -> None:
     root = tmp_path / "proj"
     t0 = datetime(2026, 11, 18, 10, 0, tzinfo=timezone.utc)
@@ -652,10 +1477,15 @@ def test_clean_passed_jobs_honors_retention_and_preserves_diagnostics(
         "try=2\nhost=box\npid=11\ntimeout_impl=builtin\nstarted_at=2026-11-29T00:00:00Z\nstate=running\n",
     )
     command = ["--json", "-c", str(root), "clean", "--passed-jobs", "--local-only"]
-    assert main(command) == 0
     retained = run_dir(root, "retained")
     successful = retained / "pass__1/try2"
     removed = [successful / "sim.log", successful / "ucli.key"]
+    assert main([*command, "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["would_remove"] == [
+        path.relative_to(root).as_posix() for path in removed
+    ]
+    assert all(path.exists() for path in removed)
+    assert main(command) == 0
     assert json.loads(capsys.readouterr().out)["data"]["removed"] == [
         path.relative_to(root).as_posix() for path in removed
     ]

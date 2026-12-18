@@ -32,6 +32,7 @@ ERROR_CODES: dict[str, int] = {
             "TRIAGE_INVALID",
             "UVMGEN_EXISTS",
             "CHECK_UNAVAILABLE",
+            "TOOL_MISSING",
             "CHECK_SETUP_FAILED",
             "HOOK_FAILED",
             "ARG_CONFLICT",

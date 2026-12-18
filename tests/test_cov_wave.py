@@ -442,6 +442,74 @@ def test_cov_xrun_verilator_and_custom_sim(tmp_path: Path, monkeypatch: pytest.M
     assert r_c["metrics"] == {"line": 95.0, "total": 95.0}
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"run_id": "R2"},
+        {"simulator": "other"},
+        {"jobs": [{"job_id": "other__2", "status": "pass"}]},
+        {"jobs": [{"job_id": "smoke__1", "status": "pass"}] * 2},
+        {"jobs": [{"job_id": "smoke__1", "status": "pass", "chosen_try": 0}]},
+        {
+            "jobs": [
+                {
+                    "job_id": "smoke__1",
+                    "status": "pass",
+                    "chosen_try": 1,
+                    "attempts": [{"try": 1, "wave": True}],
+                }
+            ]
+        },
+    ],
+)
+def test_cov_rejects_inconsistent_results(tmp_path: Path, invalid) -> None:
+    config = _make_config(tmp_path, simulator="xezim")
+    plan = _make_plan("R1", ["smoke__1"])
+    run = tmp_path / ".solouvm/runs/R1"
+    for job in ("smoke__1", "other__2"):
+        _write(run / job / "try1/xezim_cov.json", '{"lines":{"a":1}}')
+    results = {"run_id": "R1", "jobs": [{"job_id": "smoke__1", "status": "pass"}], **invalid}
+    _write(run / "results.json", json.dumps(results))
+    with pytest.raises(ConfigError, match="coverage"):
+        cov_merge(config=config, plan=plan, provider=get_provider(config))
+    assert not (run / "cov").exists()
+
+
+def test_cov_legacy_retry_uses_first_pass(tmp_path: Path) -> None:
+    config = _make_config(tmp_path, simulator="xezim")
+    provider = get_provider(config)
+    plan = _make_plan("R1", ["smoke__1"])
+    job = tmp_path / ".solouvm/runs/R1/smoke__1"
+    _write(job / "try1/xezim_cov.json", '{"lines":{"a":1}}')
+    _write(job / "try2/xezim_cov.json", '{"lines":{"a":0}}')
+    attempts = [{"try": 1, "status": "pass"}, {"try": 2, "status": "fail"}]
+    entry = {"job_id": "smoke__1", "status": "pass", "attempts": attempts}
+    cov_merge(config=config, plan=plan, provider=provider, results_data={"jobs": [entry]})
+    report = cov_report(config=config, plan=plan, provider=provider)
+    assert report["metrics"]["line"] == 100.0
+
+
+@pytest.mark.parametrize("out_dir", ["normal", "coverage.db", "coverage.json"])
+def test_cov_legacy_probe_ignores_wave_rerun(tmp_path: Path, out_dir: str) -> None:
+    config = _make_config(tmp_path, simulator="xezim")
+    provider = get_provider(config)
+    plan = _make_plan("R1", ["smoke__1"])
+    job = tmp_path / ".solouvm/runs/R1/smoke__1"
+    _write(job / "try1/xezim_cov.json", '{"lines":{"a":1}}')
+    _write(job / "try2/xezim_cov.json", '{"lines":{"a":0}}')
+    _write(job / "try2/.wave", "1")
+    cov_merge(
+        config=config,
+        plan=plan,
+        provider=provider,
+        results_data={"jobs": [{"job_id": "smoke__1", "status": "pass"}]},
+        out_dir=out_dir,
+    )
+    for target in (out_dir, f"{out_dir}/merged_cov.json"):
+        report = cov_report(config=config, plan=plan, provider=provider, merged_dir=target)
+        assert report["metrics"]["line"] == 100.0
+
+
 def test_cov_errors_missing_results_db_and_tool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -534,6 +602,9 @@ def test_find_waveform_latest_try_explicit_try_and_missing(tmp_path: Path) -> No
     assert (
         find_waveform(prov, run_id, job_id) == f".solouvm/runs/{run_id}/{job_id}/tryr1/novas.fsdb"
     )
+    for attempt in ("tryr9", "tryr10"):
+        _write(job_root / attempt / "wave.vcd", _SAMPLE_VCD)
+    assert find_waveform(prov, run_id, job_id).endswith("/tryr10/wave.vcd")
 
 
 def test_query_wave_vcd_multiscope_globs_window_changes_and_limit(tmp_path: Path) -> None:
@@ -629,6 +700,36 @@ def test_query_wave_vcd_multiscope_globs_window_changes_and_limit(tmp_path: Path
     assert "5ns" in table
     assert "truncated" in table
     assert "--limit 0" in table
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "Time(ns) tb.a tb.b\n0 0 1\n10 0 1\n20 1 1\n30 1 0",
+        "0ns tb.a=0 tb.b=1\n10ns tb.b=1\n20ns tb.a=1\n30ns tb.b=0",
+    ],
+)
+def test_fsdb_window_preserves_known_values(tmp_path: Path, monkeypatch, report: str) -> None:
+    config = _make_config(tmp_path, simulator="vcs")
+    _write(tmp_path / ".solouvm/runs/R1/job__1/try1/wave.fsdb", "placeholder")
+    _install_stub(tmp_path / "bin", "fsdbreport", f"cat <<'END'\n{report}\nEND")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    args = dict(
+        config=config,
+        provider=get_provider(config),
+        run_id="R1",
+        job_id="job__1",
+        signals=["tb.*"],
+        time_from="5ns",
+    )
+    quiet = query_wave(**args, time_to="9ns")
+    assert quiet["rows"] == [{"time_ns": 5.0, "time": "5ns", "values": {"tb.a": "0", "tb.b": "1"}}]
+    changes = query_wave(**args, limit=2)
+    assert changes["truncated"]
+    assert [row["values"] for row in changes["rows"]] == [
+        {"tb.a": "0", "tb.b": "1"},
+        {"tb.a": "1", "tb.b": "1"},
+    ]
 
 
 def test_query_wave_fsdb_wlf_shm_and_missing_tool(
@@ -804,6 +905,54 @@ def test_cov_and_wave_over_ssh_transport(tmp_path: Path, monkeypatch: pytest.Mon
         time_from="20ns",
     )
     assert [r["time"] for r in wave["rows"]] == ["20ns", "30ns"]  # type: ignore[index]
+
+
+@pytest.mark.parametrize("extension", ["fst", "FST", "FsT"])
+def test_ssh_finds_fst_before_older_vcd(tmp_path: Path, monkeypatch, extension: str) -> None:
+    ssh_bin, remote = _setup_ssh_stub(tmp_path)
+    monkeypatch.setenv("PATH", f"{ssh_bin}:{os.environ['PATH']}")
+    provider = Provider("farm", SshTransport("simbox", str(remote)), MakeLauncher(), NoneSync())
+    job = ".solouvm/runs/R1/smoke__1"
+    latest = f"{job}/try2/wave.{extension}"
+    _write(remote / latest, "placeholder")
+    assert find_waveform(provider, "R1", "smoke__1", "2") == latest
+    _write(remote / job / "try1/wave.vcd", _SAMPLE_VCD)
+    assert find_waveform(provider, "R1", "smoke__1") == latest
+    assert find_waveform(provider, "R1", "smoke__1", "1") == f"{job}/try1/wave.vcd"
+    _write(remote / "converted.vcd", _SAMPLE_VCD)
+    _install_stub(
+        ssh_bin, "fst2vcd", f'test "$1" = "{latest}"\ntest "$2" = -o\ncp converted.vcd "$3"'
+    )
+    result = query_wave(
+        config=_make_config(tmp_path / "project", simulator="xezim"),
+        run_id="R1",
+        job_id="smoke__1",
+        provider=provider,
+        signals=["tb_top.dut.araddr"],
+    )
+    assert result["wave_file"] == latest and result["rows"]
+    assert not list((remote / latest).parent.glob("*.vcd"))
+
+
+@pytest.mark.parametrize("ssh", [True, False])
+def test_wave_ignores_temporary_conversion(tmp_path: Path, monkeypatch, ssh: bool) -> None:
+    binary, root = _setup_ssh_stub(tmp_path)
+    monkeypatch.setenv("PATH", f"{binary}:{os.environ['PATH']}")
+    transport = SshTransport("simbox", str(root)) if ssh else LocalTransport(root)
+    provider = Provider("test", transport, MakeLauncher(), NoneSync())
+    wave = ".solouvm/runs/R1/smoke__1/try1/dump.fst"
+    _write(root / wave, "placeholder")
+    temporary = _write(root / f"{wave}.solouvm-{'a' * 32}.vcd", "in progress")
+    assert find_waveform(provider, "R1", "smoke__1") == wave
+    assert temporary.is_file()
+
+
+def test_wave_distinguishes_ssh_failure_from_missing_file(tmp_path: Path, monkeypatch) -> None:
+    transport = SshTransport("simbox", str(tmp_path))
+    provider = Provider("farm", transport, MakeLauncher(), NoneSync())
+    monkeypatch.setattr(transport, "exec_output", lambda *args, **kwargs: (255, "disconnected"))
+    with pytest.raises(InfraError, match=r"255.*disconnected"):
+        find_waveform(provider, "R1", "smoke__1")
 
 
 def test_wave_and_cov_local_transport_smoke(tmp_path: Path) -> None:

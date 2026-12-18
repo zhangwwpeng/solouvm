@@ -8,6 +8,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import textwrap
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -22,6 +23,7 @@ from solouvm.judge.prefilter import extract_keywords, extract_literal, keywords_
 from solouvm.judge.rules import Verdict, decide
 from solouvm.judge.scan import scan
 from solouvm.model import Case, Checks, Expect, Facts, Job, Plan, Waiver
+from solouvm.pipeline import _LogTailer
 from solouvm.providers import (
     GitSync,
     LocalTransport,
@@ -256,6 +258,104 @@ def test_local_read_lines_streaming_and_filters(tmp_path: Path) -> None:
     assert t.line_count(str(tmp_path / "absent.log")) is None
 
 
+@pytest.mark.parametrize(
+    "content,expected",
+    [(b"", True), (b"done\n", True), (b"partial", False), (b"done\npartial", False)],
+)
+def test_local_last_line_complete(tmp_path: Path, content: bytes, expected: bool) -> None:
+    log = tmp_path / "sim.log"
+    log.write_bytes(content)
+    transport = LocalTransport()
+    assert transport.last_line_complete(str(log)) is expected
+    assert transport.last_line_complete(str(tmp_path / "absent.log")) is True
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [(b"", 0), (b"only", 1), (b"a\nb\n", 2), (b"a\nb\nc", 3)],
+)
+def test_ssh_line_count_matches_local(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: bytes, expected: int
+) -> None:
+    bin_dir, _calls_log, remote_root = _setup_ssh_stub(tmp_path)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    ssh = SshTransport(host="simbox", workdir=str(remote_root))
+    (remote_root / "sim.log").write_bytes(content)
+    local = tmp_path / "sim.log"
+    local.write_bytes(content)
+    assert ssh.line_count("sim.log") == expected
+    assert LocalTransport().line_count(str(local)) == expected
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"a\r\nb\r\n",
+        b"Building 10%\rBuilding 50%\nUVM_FATAL boom\n",
+        b"ok\r\nprogress\rUVM_ERROR bad\nnext\n",
+        b"start\nprogress\x00UVM_ERROR bad\nUVM_FATAL end\x00tail",
+        b"a\rb\n",
+        b"\n\n\n",
+        b"a\r\n\r\nb\r\n",
+        b"a\nb\nc",
+        b"a\r",
+        b"",
+        "中文\nx\r\n".encode(),
+    ],
+)
+def test_ssh_and_local_read_lines_agree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: bytes
+) -> None:
+    bin_dir, _calls_log, remote_root = _setup_ssh_stub(tmp_path)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    ssh = SshTransport(host="simbox", workdir=str(remote_root))
+    (remote_root / "sim.log").write_bytes(content)
+    local = tmp_path / "sim.log"
+    local.write_bytes(content)
+    transport = LocalTransport()
+
+    assert list(ssh.read_lines("sim.log")) == list(transport.read_lines(str(local)))
+    assert list(ssh.read_lines("sim.log", lines=(2, 3))) == list(
+        transport.read_lines(str(local), lines=(2, 3))
+    )
+    assert list(ssh.read_lines("sim.log", keywords=["UVM_"])) == list(
+        transport.read_lines(str(local), keywords=["UVM_"])
+    )
+    assert ssh.line_count("sim.log") == transport.line_count(str(local))
+
+
+def test_ssh_tailer_tracks_split_writes_and_rotation(tmp_path: Path, monkeypatch) -> None:
+    bin_dir, _, remote_root = _setup_ssh_stub(tmp_path)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    ssh = SshTransport(host="simbox", workdir=str(remote_root))
+    tailer = _LogTailer(ssh, tmp_path)
+    log = remote_root / "sim.log"
+    log.write_bytes(b"start\r\nprogress\x00UVM_ERR")
+    assert tailer.drain("sim.log") == ["start"]
+    with log.open("ab") as handle:
+        handle.write(b"OR bad\n")
+    assert tailer.drain("sim.log") == ["progress\x00UVM_ERROR bad"]
+    log.write_bytes(b"new\nUVM_FATAL end")
+    assert tailer.drain("sim.log") == ["new"]
+    assert tailer.drain("sim.log", flush=True) == ["UVM_FATAL end"]
+    assert tailer.drain("sim.log", flush=True) == []
+
+
+def test_ssh_last_line_complete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bin_dir, _calls_log, remote_root = _setup_ssh_stub(tmp_path)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    ssh = SshTransport(host="simbox", workdir=str(remote_root))
+    remote_root.mkdir(parents=True, exist_ok=True)
+    target = remote_root / "sim.log"
+    target.write_bytes(b"ERR")
+    assert ssh.last_line_complete("sim.log") is False
+    target.write_bytes(b"ERROR bad\n")
+    assert ssh.last_line_complete("sim.log") is True
+    target.write_bytes(b"")
+    assert ssh.last_line_complete("sim.log") is True
+    assert ssh.last_line_complete("absent.log") is True
+
+
 def test_local_read_many_put_exists_rm_tree(tmp_path: Path) -> None:
     t = LocalTransport()
     target = tmp_path / "nested" / "dir" / "a.facts"
@@ -357,6 +457,13 @@ def test_lsf_launcher_vars_jobs_and_stop(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 # ---------------------------------------------------------------- SshTransport
+
+
+def test_ssh_read_lines_drains_large_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    transport = SshTransport(host="stub", workdir="/tmp")
+    script = "import sys; sys.stderr.write('x' * 2000000); print('OK')"
+    monkeypatch.setattr(transport, "_ssh_base", lambda **kwargs: [sys.executable, "-c", script])
+    assert list(transport.read_lines("sim.log", timeout=3)) == [(1, "OK")]
 
 
 def _setup_ssh_stub(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -479,7 +586,7 @@ def test_ssh_transport_operations(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     ]
 
     # line_count
-    assert ssh.line_count("sub/hello.txt") == 3  # 3 newlines (wc -l semantics)
+    assert ssh.line_count("sub/hello.txt") == 4  # counts final line without newline
     assert ssh.line_count("sub/missing.txt") is None
 
     # read_many (multiple files, including no trailing newline, and zero matches)
@@ -510,6 +617,13 @@ def test_ssh_transport_operations(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     # rm_tree
     ssh.rm_tree("sub")
     assert ssh.exists("sub") is False
+    outside = tmp_path / "another-project"
+    (outside / "R1").mkdir(parents=True)
+    (remote_root / ".solouvm").mkdir(exist_ok=True)
+    (remote_root / ".solouvm/runs").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(InfraError):
+        ssh.rm_tree(".solouvm/runs/R1")
+    assert (outside / "R1").exists()
 
 
 def test_ssh_exists_255_raises_infra_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

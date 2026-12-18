@@ -306,6 +306,7 @@ schema 1 运行标为 `legacy`，可通过 `status`、`log`、`explain`、`repor
 | `TRIAGE_INVALID` | 2 | 分诊结论不合法（缺证据、与任务类型不相容） |
 | `UVMGEN_EXISTS` | 2 | `new` 要生成的文件已存在 |
 | `CHECK_UNAVAILABLE` | 2 | slang 无法运行，`check` 无法完成 |
+| `TOOL_MISSING` | 2 | `fmt` 所需的格式化工具缺失或不可执行 |
 | `CHECK_SETUP_FAILED` | 2 | `provider.setup` 提前终止，slang 未执行 |
 | `HOOK_FAILED` | 2 | hook 抛出异常 |
 | `ARG_CONFLICT` | 2 | 参数冲突（如 `report --gate` 中 `--compare` 与基线指向不同 run） |

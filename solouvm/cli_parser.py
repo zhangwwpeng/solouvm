@@ -565,6 +565,7 @@ def build_parser(handlers: dict[str, Handler]) -> argparse.ArgumentParser:
         "--passed-jobs", action="store_true", help="Remove logs of retained passing attempts"
     )
     p.add_argument("--local-only", action="store_true")
+    p.add_argument("--dry-run", action="store_true", help="List cleanup targets without deleting")
 
     p = _add_sub(sub, "help", "help", handlers, common, "Read offline design topics")
     p.add_argument("topic", nargs="?", default=None)

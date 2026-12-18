@@ -139,7 +139,7 @@ def read_log_context(
     if not path.is_file():
         return f"log not available: {log_path} (missing or cleaned)"
     try:
-        with path.open(encoding="utf-8", errors="replace") as handle:
+        with path.open(encoding="utf-8", errors="replace", newline="\n") as handle:
             chunk = list(itertools.islice(handle, start - 1, end))
     except OSError:
         return f"log not available: {log_path} (missing or cleaned)"
@@ -180,7 +180,7 @@ def _read_log_tail(
     if not path.is_file():
         return f"log not available: {log_path} (missing or cleaned)"
     try:
-        with path.open(encoding="utf-8", errors="replace") as handle:
+        with path.open(encoding="utf-8", errors="replace", newline="\n") as handle:
             tail_items = list(deque(enumerate(handle, 1), maxlen=tail))
     except OSError:
         return f"log not available: {log_path} (missing or cleaned)"

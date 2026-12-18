@@ -36,6 +36,7 @@ from solouvm.packages import collect_project_files
 from solouvm.paths import build_path
 from solouvm.pipeline import (
     _launch_pid_alive,
+    _LogTailer,
     build,
     clean_project,
     gen,
@@ -2665,3 +2666,91 @@ def test_pre_build_hook_key_is_rechecked_for_run_retry_wave_and_standalone_make(
     assert compile_log.read_text().splitlines() == ["compile"] * 5
     assert not (main / ".build-hook-key").exists()
     assert not (library / ".build-hook-key").exists()
+
+
+class _GrowingRemoteTransport:
+    """Minimal remote transport exposing awk-style line reads and a flush probe."""
+
+    kind = "ssh"
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def read_lines(self, path, *, lines=None, keywords=None):
+        items = self.path.read_text(encoding="utf-8").split("\n")
+        if items and items[-1] == "":
+            items.pop()
+        for lineno, text in enumerate(items, 1):
+            if lines is not None and not lines[0] <= lineno <= lines[1]:
+                continue
+            yield lineno, text
+
+    def last_line_complete(self, path) -> bool:
+        return self.path.read_bytes().endswith(b"\n")
+
+    def line_count(self, path) -> int:
+        return sum(1 for _ in self.read_lines(path))
+
+
+def test_remote_log_tailer_waits_for_partially_written_line(tmp_path: Path) -> None:
+    log = _write(tmp_path / "build.log", "ERR")
+    tailer = _LogTailer(_GrowingRemoteTransport(log), tmp_path)
+
+    assert tailer.drain("build.log") == []
+    log.write_text("ERROR bad\nend\n", encoding="utf-8")
+    assert tailer.drain("build.log") == ["ERROR bad", "end"]
+    assert tailer.drain("build.log") == []
+
+    log.write_text("ERROR bad\nend\npartial", encoding="utf-8")
+    assert tailer.drain("build.log") == []
+    assert tailer.drain("build.log", flush=True) == ["partial"]
+
+
+@pytest.mark.parametrize("remote", [True, False])
+def test_tailer_detects_larger_rewrite_with_same_line_count(tmp_path: Path, remote) -> None:
+    log = _write(tmp_path / "sim.log", "a\nb\n")
+    transport = _GrowingRemoteTransport(log) if remote else LocalTransport(tmp_path)
+    tailer = _LogTailer(transport, tmp_path)
+    assert tailer.drain("sim.log") == ["a", "b"]
+    log.write_text("UVM_FATAL boom\nend\n")
+    assert tailer.drain("sim.log") == ["UVM_FATAL boom", "end"]
+    assert tailer.drain("sim.log", flush=True) == []
+
+
+def test_remote_tailer_flushes_across_batches_after_rotation(tmp_path: Path) -> None:
+    log = _write(tmp_path / "sim.log", "old\n" * 30)
+    tailer = _LogTailer(_GrowingRemoteTransport(log), tmp_path)
+    assert tailer.drain("sim.log") == ["old"] * 30
+    lines = [str(index) for index in range(4010)]
+    log.write_text("\n".join(lines))
+    assert tailer.drain("sim.log", flush=True) == lines
+
+
+def test_remote_log_tailer_restarts_after_log_rotation(tmp_path: Path) -> None:
+    log = _write(tmp_path / "sim.log", "a\nb\nc\n")
+    tailer = _LogTailer(_GrowingRemoteTransport(log), tmp_path)
+    assert tailer.drain("sim.log") == ["a", "b", "c"]
+
+    log.write_text("new1\nnew2\n", encoding="utf-8")
+    assert tailer.drain("sim.log") == ["new1", "new2"]
+    log.write_text("new1\nnew2\nnew3\n", encoding="utf-8")
+    assert tailer.drain("sim.log") == ["new3"]
+
+
+def test_remote_log_tailer_streams_split_lines_without_loss(tmp_path: Path) -> None:
+    log = _write(tmp_path / "sim.log", "")
+    tailer = _LogTailer(_GrowingRemoteTransport(log), tmp_path)
+    expected = [f"line{index}" for index in range(40)]
+    collected: list[str] = []
+    text = ""
+    for index, line in enumerate(expected):
+        for piece in (line[:3], line[3:]):
+            text += piece
+            log.write_text(text, encoding="utf-8")
+            collected.extend(tailer.drain("sim.log"))
+        if index < len(expected) - 1:
+            text += "\n"
+            log.write_text(text, encoding="utf-8")
+            collected.extend(tailer.drain("sim.log"))
+    collected.extend(tailer.drain("sim.log", flush=True))
+    assert collected == expected

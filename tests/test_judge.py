@@ -172,6 +172,28 @@ def _local_provider(root: Path) -> Provider:
     )
 
 
+@pytest.mark.parametrize(
+    ("job_id", "attempt", "kind"),
+    [("smoke__2", 1, "job"), ("burst__1", 2, "job"), ("burst__1", 1, "build")],
+)
+def test_judge_rejects_misplaced_facts(
+    tmp_path: Path, job_id: str, attempt: int, kind: str
+) -> None:
+    root, plan = _setup_project(tmp_path)
+    _mark_build_ok(root)
+    job = _make_job("R1", "burst", 1)
+    plan.jobs = [job]
+    directory = root / job.dir / "try1"
+    _write(directory / "sim.log", _UVM_CLEAN)
+    _write(
+        directory / "job.facts", _facts_text(run_id="R1", job_id=job_id, try_num=attempt, kind=kind)
+    )
+    results = judge_run(config=load_config(root), plan=plan, provider=_local_provider(root))
+    assert results[0].status == "error"
+    assert "job.facts mismatch" in results[0].reason
+    assert judge_exit_code(results) == 1
+
+
 def test_judge_retries_flaky_wave_and_non_numeric_tries(tmp_path: Path) -> None:
     root, plan = _setup_project(tmp_path)
     _mark_build_ok(root)

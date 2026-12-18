@@ -284,7 +284,11 @@ def test_remote_failure_preserves_other_linter_results(
     scenario: str,
     detail: str,
 ) -> None:
-    config = _project(tmp_path, linters=["svlint"], spyglass={"enabled": True})
+    config = _project(
+        tmp_path,
+        linters=["svlint"],
+        spyglass={"enabled": True, "host": "lint", "home": "/tools/sg"},
+    )
     _tool(
         tmp_path,
         "bin/svlint",
@@ -320,7 +324,7 @@ def test_remote_failure_preserves_other_linter_results(
 def test_local_lock_conflict_prevents_ssh(
     tmp_path: Path, remote: _Remote, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _project(tmp_path, spyglass={"enabled": True})
+    config = _project(tmp_path, spyglass={"enabled": True, "host": "lint", "home": "/tools/sg"})
     with spyglass._LOCK_PATH.open("a") as locked:
         fcntl.flock(locked, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert main(["-c", str(config), "check", "--json"]) == 2

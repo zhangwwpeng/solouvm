@@ -265,9 +265,12 @@ def _lines_range(raw: str | None) -> tuple[int, int] | None:
     if raw is None:
         return None
     a, sep, b = raw.partition("-")
-    if not sep or not a.isdigit() or not b.isdigit():
+    if not sep or not a.isdecimal() or not b.isdecimal():
         raise ConfigError(f"invalid --lines {raw!r} (expected START-END)", code="CFG_INVALID")
-    return int(a), int(b)
+    try:
+        return int(a), int(b)
+    except ValueError:
+        raise ConfigError("invalid --lines range") from None
 
 
 def _parse_budget_arg(raw: str | None) -> float | None:
@@ -2032,9 +2035,17 @@ def _cmd_clean(args: argparse.Namespace) -> int:
             locks=args.locks,
             local_only=args.local_only,
             passed_jobs=args.passed_jobs,
+            dry_run=args.dry_run,
         )
     if ui.is_json_mode():
         output.emit_json("clean", res)
+        return 0
+    if args.dry_run:
+        targets = res["would_remove"]
+        assert isinstance(targets, list)
+        for target in targets:
+            ui.raw(str(target))
+        ui.summary(f"would remove {_plural(len(targets), 'item')} ({res['mode']})")
         return 0
     removed = res.get("removed") or []
     assert isinstance(removed, list)
@@ -2335,7 +2346,7 @@ def _main(argv: list[str] | None = None) -> int:
                 else:
                     raise
             else:
-                if canon != "fmt":
+                if canon != "fmt" and not (canon == "clean" and args.dry_run):
                     hook_root = args.project_config.root
         emit_main_pre_json = (canon in {"build", "run", "regress", "rerun"}) and not bool(
             getattr(args, "dry_run", False)

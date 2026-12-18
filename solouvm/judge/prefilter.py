@@ -335,7 +335,7 @@ def extract_literal(pattern: str) -> str | None:
         return None
     try:
         re.compile(pattern)
-    except re.error:
+    except (re.error, OverflowError):
         return None
     try:
         frag = _RegexParser(pattern).parse()

@@ -894,6 +894,15 @@ def _render_job_recipe(
         else []
     )
     default_script_tokens: list[str] = []
+    if (
+        backend.family == "xezim"
+        and backend.run == XEZIM.run
+        and not isolated_xezim
+        and backend.wave == XEZIM.wave
+    ):
+        wave_tokens[-1] = posixpath.relpath(
+            f"{job.dir}/try{_ATTEMPT_MARKER}/wave.fst", rel_build_dir
+        )
     if wave_tokens:
         cmd_tokens, default_script_tokens = _extract_mutually_exclusive_script_flag(
             cmd_tokens, wave_tokens
@@ -956,6 +965,8 @@ def _render_job_recipe(
         job_args.extend(["--mem-limit", make_escape(config.run.mem_limit, field="run.mem_limit")])
 
     merged_env = {**config.run.env, **job.env}
+    if backend.family == "xezim" and build_cfg.coverage and backend.cov_run == XEZIM.cov_run:
+        merged_env.setdefault("XEZIM_COV_DB", "$SOLOUVM_OUTDIR/xezim_cov.json")
     for env_key, env_val in sorted(merged_env.items()):
         check_no_newlines(env_key, field=f"env key {env_key!r}")
         if not env_key or "=" in env_key:

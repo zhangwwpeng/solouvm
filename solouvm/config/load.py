@@ -621,6 +621,12 @@ def _build(root: Path, merged: dict, sources: dict[str, str]) -> Config:
         else:
             pkg_uses[profile.name] = global_use
         view_settings = _build_simulator_settings(entry, path, merged, baseline)
+        spyglass = view_settings.check.spyglass
+        if spyglass.enabled and not (spyglass.host and spyglass.home):
+            raise ConfigError(
+                f"{path}.check.spyglass: enabling SpyGlass requires both host and home",
+                hint="set check.spyglass.host and check.spyglass.home in solouvm.local.py",
+            )
         for mode, build in view_settings.builds.items():
             if build.incremental and profile.backend.family not in {
                 "vcs",

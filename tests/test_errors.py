@@ -23,7 +23,8 @@ def test_error_codes_table():
     assert ERROR_CODES["TESTS_FAILED"] == 1
     assert ERROR_CODES["CHECK_SETUP_FAILED"] == 2
     assert ERROR_CODES["INTERRUPTED"] == 130
-    assert len(ERROR_CODES) == 38  # formats.md §8 的全部错误码
+    assert ERROR_CODES["TOOL_MISSING"] == 2
+    assert len(ERROR_CODES) == 39  # formats.md §8 的全部错误码
 
 
 # ---------- 继承关系与默认错误码 ----------

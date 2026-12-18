@@ -619,8 +619,8 @@ class ProviderConfig:
 @dataclass
 class SpyGlassConfig:
     enabled: bool = False
-    host: str = "zhangwwpeng@192.168.3.25"
-    home: str = "/data/eda_tools/synopsys/spyglass/X-2025.06-SP1/SPYGLASS_HOME"
+    host: str = ""
+    home: str = ""
     goal: str = "lint/lint_rtl"
     scope: list[str] = field(default_factory=lambda: ["rtl/**"])
     args: list[str] = field(default_factory=list)

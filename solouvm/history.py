@@ -537,8 +537,52 @@ def controller_is_active(rdir: Path) -> bool:
     return False
 
 
+def parse_launch_pid(text: str) -> tuple[str, int] | None:
+    parts = text.split()
+    if len(parts) != 2 or not re.fullmatch(r"[0-9]{1,10}", parts[1]):
+        return None
+    pgid = int(parts[1])
+    return (parts[0], pgid) if 1 < pgid <= 2**31 - 1 else None
+
+
+def local_hostnames() -> set[str]:
+    try:
+        full = socket.gethostname()
+    except OSError:
+        return set()
+    return {full, full.split(".", 1)[0]} - {""}
+
+
+def local_launch_active(rdir: Path) -> bool:
+    done = rdir / "launch.done"
+    pid = rdir / "launch.pid"
+    if done.exists():
+        return False
+    try:
+        record = parse_launch_pid(pid.read_text(encoding="utf-8", errors="replace"))
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise InfraError(f"cannot read {pid}: {exc}") from exc
+    if record is None:
+        if done.exists():
+            return False
+        raise InfraError(f"invalid or incomplete {pid}", code="PROVIDER_FAILED")
+    host, pgid = record
+    hosts = local_hostnames()
+    if hosts and host not in hosts:
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError as exc:
+        raise InfraError(f"cannot check launch process for {rdir.name!r}: {exc}") from exc
+    return True
+
+
 def run_is_active(rdir: Path) -> bool:
-    if controller_is_active(rdir) or _run_has_active_job(rdir):
+    if controller_is_active(rdir) or _run_has_active_job(rdir) or local_launch_active(rdir):
         return True
     raw_plan = _read_json_dict(rdir / "plan.json")
     builds = raw_plan.get("builds") if raw_plan else None
@@ -583,7 +627,10 @@ def list_history(root: Path, *, limit: int | None = None) -> list[dict[str, obje
         commit = git_data.get("commit") if isinstance(git_data, dict) else None
         dirty = git_data.get("dirty") if isinstance(git_data, dict) else None
 
-        active = run_is_active(rdir)
+        try:
+            active = run_is_active(rdir)
+        except InfraError:
+            active = None
         passed: int | None = None
         total: int = 0
         duration_s: float | None = None
@@ -611,6 +658,8 @@ def list_history(root: Path, *, limit: int | None = None) -> list[dict[str, obje
             total = len(jobs_list) if isinstance(jobs_list, list) else 0
             status = "running" if active else "pending"
 
+        if active is None:
+            status = "unknown"
         entries.append(
             {
                 "run_id": rdir.name,
@@ -828,7 +877,7 @@ def _extract_log_stats_from_file(log_path: Path) -> tuple[float | None, int | No
     test_done_ns: float | None = None
     sim_time_ns: float | None = None
     try:
-        with log_path.open(encoding="utf-8", errors="replace") as fh:
+        with log_path.open(encoding="utf-8", errors="replace", newline="\n") as fh:
             for line_count, raw in enumerate(fh, 1):
                 if "[TEST_DONE]" in raw:
                     match = _TEST_DONE_RE.search(raw)
@@ -1035,8 +1084,8 @@ def prune_history(
     delete: bool = True,
     dry_run: bool = False,
     remote_run_active: Callable[[str], bool] | None = None,
-    remote_build_active: Callable[[str], bool] | None = None,
-    remove_remote_build: Callable[[str], bool] | None = None,
+    remove_remote_run: Callable[[str], None] | None = None,
+    prune_remote_builds: Callable[[list[str], list[str], bool], set[Path]] | None = None,
 ) -> dict[str, list[str]]:
     """Identify and optionally remove old runs beyond ``keep`` and unreferenced builds (Y-06)."""
     if isinstance(keep, bool) or not isinstance(keep, int) or keep < 0:
@@ -1044,16 +1093,14 @@ def prune_history(
             f"history.keep must be a non-negative int, got {keep!r}", code="CFG_INVALID"
         )
     root = Path(root)
+    if (root / ".solouvm").is_symlink() or runs_dir(root).is_symlink():
+        return {"removed_runs": [], "removed_builds": [], "kept_runs": []}
     sorted_runs = _sorted_run_dirs(root)
     pins = _PROTECTED_BASELINES.get()
     protected = pins[1] if pins is not None and root.resolve() == pins[0] else frozenset()
 
     def active(path: Path) -> bool:
         return run_is_active(path) or bool(remote_run_active and remote_run_active(path.name))
-
-    def build_active(path: Path) -> bool:
-        label = path.relative_to(root / ".solouvm" / "build").as_posix()
-        return _build_is_active(path) or bool(remote_build_active and remote_build_active(label))
 
     kept_set: set[str] = set()
     for idx, (rdir, _epoch, _created, _results) in enumerate(sorted_runs):
@@ -1067,10 +1114,12 @@ def prune_history(
     referenced_libraries: set[Path] = set()
     invalid_library_plan = False
     base_runs = runs_dir(root)
-    for rid in kept_runs:
+
+    def protect_builds(rid: str) -> None:
+        nonlocal invalid_library_plan
         plan_path = base_runs / rid / "plan.json"
         if not plan_path.is_file():
-            continue
+            return
         try:
             plan = read_plan(plan_path)
         except ConfigError:
@@ -1082,18 +1131,41 @@ def prune_history(
                         referenced_builds.add(
                             root / build_path(mode, _recorded_simulator(plan_path.parent), key)
                         )
-            continue
+            return
         for mode, key in plan.builds.items():
             referenced_builds.add(root / build_path(mode, plan.simulator, key))
         referenced_libraries.update(_plan_library_paths(root, plan))
+
+    for rid in kept_runs:
+        protect_builds(rid)
+
+    if delete and not dry_run:
+        for rid in list(removed_runs):
+            if active(base_runs / rid):
+                removed_runs.remove(rid)
+                kept_runs.append(rid)
+                protect_builds(rid)
+
+    if prune_remote_builds and removed_runs:
+        protected_copies = prune_remote_builds(removed_runs, kept_runs, dry_run or not delete)
+        referenced_builds.update(protected_copies)
+        referenced_libraries.update(protected_copies)
 
     build_root = root / ".solouvm" / "build"
     removed_builds: list[str] = []
     build_dirs_to_remove: list[Path] = []
     library_root = build_root / "libs"
-    if build_root.is_dir():
+
+    def safe_directory(path: Path) -> bool:
+        return not any(
+            parent.is_symlink()
+            for parent in (path, *path.parents)
+            if parent.is_relative_to(root / ".solouvm")
+        )
+
+    if build_root.is_dir() and safe_directory(build_root):
         for mode_dir in sorted(build_root.iterdir()):
-            if not mode_dir.is_dir() or mode_dir.name.startswith("."):
+            if mode_dir.is_symlink() or not mode_dir.is_dir() or mode_dir.name.startswith("."):
                 continue
             candidates = []
             for child in sorted(mode_dir.iterdir()):
@@ -1125,7 +1197,7 @@ def prune_history(
                     (key_dir / name).is_file() for name in (".ok", "job.facts", "build.log")
                 ):
                     continue
-                if build_active(key_dir):
+                if _build_is_active(key_dir):
                     continue
                 removed_builds.append(key_dir.relative_to(build_root).as_posix())
                 build_dirs_to_remove.append(key_dir)
@@ -1135,13 +1207,13 @@ def prune_history(
             path
             for path in sorted(library_root.glob("*/*/*/*"))
             if path.is_dir()
-            and not any(parent.is_symlink() for parent in (path, *list(path.parents)[:4]))
+            and safe_directory(path)
             and not path.name.endswith(".lock")
             and (path / "filelist.f").is_file()
             and path not in referenced_libraries
-            and not build_active(path)
+            and not _build_is_active(path)
         ]
-        if not invalid_library_plan
+        if not invalid_library_plan and safe_directory(library_root)
         else []
     )
     if library_dirs_to_remove:
@@ -1154,37 +1226,9 @@ def prune_history(
     )
 
     if delete and not dry_run:
-        for rid in list(removed_runs):
-            target = base_runs / rid
-            if active(target):
-                removed_runs.remove(rid)
-                kept_runs.append(rid)
-                with contextlib.suppress(ConfigError):
-                    referenced_libraries.update(
-                        _plan_library_paths(root, read_plan(target / "plan.json"))
-                    )
-                continue
-            if target.exists():
-                shutil.rmtree(target)
-
-        latest = base_runs / "latest"
-        if latest.is_symlink():
-            try:
-                cur_target = Path(os.readlink(latest)).name
-            except OSError:
-                cur_target = ""
-            if cur_target in removed_runs or not (base_runs / cur_target).is_dir():
-                if kept_runs:
-                    update_latest_link(root, kept_runs[0])
-                else:
-                    with contextlib.suppress(OSError):
-                        latest.unlink()
-
         for bdir in build_dirs_to_remove:
             label = bdir.relative_to(build_root).as_posix()
-            if build_active(bdir) or (
-                remove_remote_build is not None and not remove_remote_build(label)
-            ):
+            if not safe_directory(bdir) or _build_is_active(bdir):
                 removed_builds.remove(label)
             elif bdir.exists():
                 guard = bdir.with_name(f"{bdir.name}.guard.lock")
@@ -1206,9 +1250,10 @@ def prune_history(
         for directory in library_dirs_to_remove:
             label = directory.relative_to(build_root).as_posix()
             if (
-                directory in referenced_libraries
-                or build_active(directory)
-                or (remove_remote_build is not None and not remove_remote_build(label))
+                invalid_library_plan
+                or not safe_directory(directory)
+                or directory in referenced_libraries
+                or _build_is_active(directory)
             ):
                 removed_builds.remove(label)
                 continue
@@ -1235,13 +1280,42 @@ def prune_history(
                 with contextlib.suppress(OSError):
                     guard.rmdir()
 
-        if removed_runs and (root / _STATS_CACHE_REL).is_file():
-            with _stats_lock(root):
-                cached = _load_stats_cache(root)
-                for bucket in cached.values():
-                    for rid in removed_runs:
-                        bucket.pop(rid, None)
-                _save_stats_cache(root, cached)
+        pending_runs, removed_runs = removed_runs, []
+        try:
+            for rid in pending_runs:
+                target = base_runs / rid
+                if not safe_directory(target) or run_is_active(target):
+                    kept_runs.append(rid)
+                    continue
+                if remove_remote_run is not None:
+                    remove_remote_run(rid)
+                if target.exists():
+                    shutil.rmtree(target)
+                removed_runs.append(rid)
+        finally:
+            latest = base_runs / "latest"
+            if latest.is_symlink() and not latest.is_dir():
+                remaining = next(
+                    (
+                        path.name
+                        for path, *_ in sorted_runs
+                        if safe_directory(path) and path.is_dir()
+                    ),
+                    None,
+                )
+                if remaining:
+                    update_latest_link(root, remaining)
+                else:
+                    with contextlib.suppress(OSError):
+                        latest.unlink()
+
+            if removed_runs and (root / _STATS_CACHE_REL).is_file():
+                with _stats_lock(root):
+                    cached = _load_stats_cache(root)
+                    for bucket in cached.values():
+                        for rid in removed_runs:
+                            bucket.pop(rid, None)
+                    _save_stats_cache(root, cached)
 
     return {
         "removed_runs": removed_runs,

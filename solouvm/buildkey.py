@@ -404,10 +404,8 @@ def _reuse_identity(sim_version: str | None, *, reuse: bool) -> tuple[str | None
 def _mode_tool_identity(
     backend: Backend, build: BuildConfig, sim_version: str | None
 ) -> tuple[str | None, list[str]]:
-    if build.reuse_enabled and backend.family == "questa" and sim_version:
-        sim_version = "\n".join(
-            line for line in sim_version.splitlines() if not line.startswith("Start time:")
-        )
+    if build.reuse_enabled and sim_version:
+        sim_version = backend.version_identity(sim_version)
     return _reuse_identity(sim_version, reuse=build.reuse_enabled)
 
 

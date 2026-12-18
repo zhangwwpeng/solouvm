@@ -163,11 +163,17 @@ reap_stale_lock() {
     for record in "$directory"/owner.* "$directory"/owner; do
         [ -f "$record" ] || continue
         lock_owner_dead "$record" "$allow_foreign" || return 1
+        found=1
     done
+    if [ "${3:-}" = preview ]; then
+        [ -z "$(command -p find "$directory" -mindepth 1 -maxdepth 1 \
+            ! \( -type f \( -name owner -o -name 'owner.*' \) \) -print)" ] || return 1
+        [ "$found" -eq 1 ] || [ -n "$(command -p find "$directory" -prune -mmin +1 -print)" ]
+        return
+    fi
     for record in "$directory"/owner.* "$directory"/owner; do
         [ -f "$record" ] || continue
         lock_owner_dead "$record" "$allow_foreign" && rm "$record" 2>/dev/null || return 1
-        found=1
     done
     if [ "$found" -eq 1 ] ||
         [ -n "$(command -p find "$directory" -prune -mmin +1 -print)" ]; then

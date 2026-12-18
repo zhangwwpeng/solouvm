@@ -15,10 +15,12 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
@@ -53,6 +55,9 @@ from solouvm.history import (
     capture_env,
     controller_is_active,
     detect_sim_version,
+    local_hostnames,
+    local_launch_active,
+    parse_launch_pid,
     passed_job_artifacts,
     prune_history,
     resolve_run_id,
@@ -68,7 +73,7 @@ from solouvm.judge import judge_completed_attempt, judge_exit_code, judge_run, w
 from solouvm.judge.facts import FactsError, parse_facts
 from solouvm.model import Bug, Case, Facts, Job, Plan, Result
 from solouvm.packages import collect_project_files, package_snapshot, package_sync_files
-from solouvm.paths import build_path, lib_build_path, root_build_key
+from solouvm.paths import build_path, lib_build_path, root_build_key, try_sort_key
 from solouvm.plan import (
     _plan_to_dict,
     check_plan_packages,
@@ -248,22 +253,41 @@ _REMOVE_BUILD_CACHE_SH = (
     _CACHE_IN_USE_SH
     + BUILD_LOCK_SH
     + r"""
+action=$1
+shift
 directory=$1
 guard="$directory.guard.lock"
 [ ! -e "$guard" ] && [ ! -L "$guard" ] || exit 3
-[ -d "$directory" ] || exit 0
-for path in "$@"; do
-    [ ! -L "$path" ] || exit 3
+[ -d "$directory" ] || exit 4
+while [ "$1" != -- ]; do
+    [ ! -L "$1" ] || exit 3
+    shift
 done
-guard_owner="$guard/owner.$$.$RANDOM"
-acquire_build_lock "$guard" "$guard_owner" || exit 3
-guard_heartbeat=$lock_heartbeat_pid
-trap 'release_build_lock "$guard" "$guard_owner" "$guard_heartbeat"' EXIT
-in_use "$directory" && exit 3
-worker_owner="$directory.lock/owner.$$.$RANDOM"
-acquire_build_lock "$directory.lock" "$worker_owner" || exit 3
-trap 'release_build_lock "$directory.lock" "$worker_owner" "$lock_heartbeat_pid";
-      release_build_lock "$guard" "$guard_owner" "$guard_heartbeat"' EXIT
+shift
+if [ "$action" = preview ]; then
+    in_use "$directory" && exit 3
+else
+    guard_owner="$guard/owner.$$.$RANDOM"
+    acquire_build_lock "$guard" "$guard_owner" || exit 3
+    guard_heartbeat=$lock_heartbeat_pid
+    trap 'release_build_lock "$guard" "$guard_owner" "$guard_heartbeat"' EXIT
+    in_use "$directory" && exit 3
+    worker_owner="$directory.lock/owner.$$.$RANDOM"
+    acquire_build_lock "$directory.lock" "$worker_owner" || exit 3
+    trap 'release_build_lock "$directory.lock" "$worker_owner" "$lock_heartbeat_pid";
+          release_build_lock "$guard" "$guard_owner" "$guard_heartbeat"' EXIT
+fi
+if [[ "$directory" == .solouvm/build/libs/*/*/*/* && -f "$directory/filelist.f" ]]; then
+    for marker in .solouvm/build/*/*/.libs-ready .solouvm/build/*/*/*/.libs-ready; do
+        [ -f "$marker" ] && [ -f "${marker%/*}/.ok" ] || continue
+        for pending in "$@"; do
+            [ "${marker%/*}" != "$pending" ] || continue 2
+        done
+        while IFS=$'\t' read -r library signature; do
+            [ "$library" != "$directory" ] || exit 3
+        done < "$marker" || exit 3
+    done
+fi
 case "$directory" in
     .solouvm/build/libs/uvm/*|.solouvm/build/libs/_solouvm_uvm/*)
         if [ ! -f "$directory/filelist.f" ]; then
@@ -271,11 +295,16 @@ case "$directory" in
                          .solouvm/build/*/*/*/synopsys_sim.setup \
                          .solouvm/build/libs/*/*/*/*/synopsys_sim.setup; do
                 [ -f "$setup" ] && [ "$setup" != "$directory/synopsys_sim.setup" ] || continue
-                if grep -Fq "/$directory/.work/compiled" "$setup"; then exit 3; fi
+                if grep -Fq "/$directory/.work/compiled" "$setup"; then
+                    for pending in "$@"; do
+                        [ "$setup" != "$pending/synopsys_sim.setup" ] || continue 2
+                    done
+                    exit 3
+                fi
             done
         fi ;;
 esac
-rm -rf -- "$directory"
+if [ "$action" = remove ]; then rm -rf -- "$directory"; fi
 """
 )
 _CLEAN_STALE_LOCKS_SH = (
@@ -287,9 +316,10 @@ find .solouvm \( -type d -name '*.lock' -prune -print0 \) -o \
     \( -type f -path '*/.users/*' -print0 \) |
     while IFS= read -r -d '' entry; do
         if [ -d "$entry" ]; then
-            reap_stale_lock "$entry" 1 || continue
+            reap_stale_lock "$entry" 1 "$1" || continue
         else
-            lock_owner_dead "$entry" 1 && rm "$entry" 2>/dev/null || continue
+            lock_owner_dead "$entry" 1 || continue
+            if [ "$1" = remove ]; then rm "$entry" 2>/dev/null || continue; fi
         fi
         printf '%s\n' "$entry"
     done
@@ -491,15 +521,6 @@ def _refresh_run_options(config: Config, plan: Plan) -> Config:
             if job.opts[: len(before)] == before:
                 job.opts = [*after, *job.opts[len(before) :]]
     return refreshed
-
-
-def _local_hostnames() -> set[str]:
-    try:
-        full = socket.gethostname()
-    except OSError:
-        return set()
-    short = full.split(".", 1)[0]
-    return {full, short} - {""}
 
 
 def resolve_build_source(config: Config, reference: str | None) -> Plan | None:
@@ -1388,6 +1409,54 @@ def _gen_manifest(root: Path, plan: Plan, config: Config | None = None) -> list[
     return sorted(set(manifest))
 
 
+def _log_rows(
+    transport: Transport,
+    path: str,
+    window: tuple[int, int] | None,
+    *,
+    complete_only: bool,
+) -> Iterator[tuple[int, str]]:
+    if complete_only and isinstance(transport, (LocalTransport, SshTransport)):
+        yield from transport.read_lines(path, lines=window, complete_only=True)
+        return
+    rows = transport.read_lines(path, lines=window)
+    probe = getattr(transport, "last_line_complete", None)
+    if not complete_only or not callable(probe):
+        yield from rows
+        return
+    pending = None
+    for row in rows:
+        if pending is not None:
+            yield pending
+        pending = row
+    if pending is not None and probe(path):
+        yield from transport.read_lines(path, lines=(pending[0], pending[0]))
+
+
+def _next_log_batch(
+    transport: Transport,
+    path: str,
+    history: deque[tuple[int, str]],
+    *,
+    complete_only: bool,
+    first: int = 1,
+    last: int | None = None,
+) -> tuple[list[tuple[int, str]], bool]:
+    while True:
+        start = history[0][0] if history else first
+        end = start + len(history) + 1999
+        if last is not None:
+            end = min(end, last)
+        batch = list(_log_rows(transport, path, (start, end), complete_only=complete_only))
+        if batch[: len(history)] != list(history):
+            history.clear()
+            if start != first:
+                continue
+        fresh = batch[len(history) :]
+        history.extend(fresh)
+        return fresh, bool(fresh and fresh[-1][0] == end and end != last)
+
+
 class _LogTailer:
     """Incrementally read new complete lines from local or remote log files."""
 
@@ -1395,8 +1464,8 @@ class _LogTailer:
         self._transport = transport
         self._root = root
         self._is_local = isinstance(transport, LocalTransport)
-        self._local_state: dict[str, tuple[int, bytes]] = {}
-        self._remote_next: dict[str, int] = {}
+        self._local_state: dict[str, tuple[int, bytes, int, bytes]] = {}
+        self._remote_history: dict[str, deque[tuple[int, str]]] = {}
 
     def local_path(self, rel_path: str) -> Path:
         target = Path(rel_path)
@@ -1416,13 +1485,17 @@ class _LogTailer:
         target = self.local_path(rel_path)
         try:
             with open(target, "rb") as fh:
-                offset, partial = self._local_state.get(rel_path, (0, b""))
-                size = os.fstat(fh.fileno()).st_size
-                if size < offset:
-                    offset, partial = 0, b""
-                fh.seek(offset)
+                stat = os.fstat(fh.fileno())
+                offset, partial, inode, anchor = self._local_state.get(
+                    rel_path, (0, b"", stat.st_ino, b"")
+                )
+                fh.seek(offset - len(anchor))
+                if stat.st_ino != inode or stat.st_size < offset or fh.read(len(anchor)) != anchor:
+                    offset, partial, anchor = 0, b"", b""
+                    fh.seek(0)
                 chunk = fh.read()
                 offset += len(chunk)
+                anchor = (anchor + chunk[-512:])[-512:]
         except OSError:
             return []
 
@@ -1440,27 +1513,21 @@ class _LogTailer:
             lines.append(partial.decode("utf-8", errors="replace").rstrip("\r"))
             partial = b""
 
-        self._local_state[rel_path] = (offset, partial)
+        self._local_state[rel_path] = (offset, partial, stat.st_ino, anchor)
         return lines
 
     def _drain_remote(self, rel_path: str, *, flush: bool) -> list[str]:
-        next_line = self._remote_next.get(rel_path, 1)
+        history = self._remote_history.setdefault(rel_path, deque(maxlen=8))
         collected: list[str] = []
         while True:
-            batch: list[str] = []
             try:
-                for _ln, text in self._transport.read_lines(
-                    rel_path, lines=(next_line, next_line + 1999)
-                ):
-                    batch.append(text)
+                fresh, more = _next_log_batch(
+                    self._transport, rel_path, history, complete_only=not flush
+                )
             except InfraError:
                 break
-            if not batch:
-                break
-            collected.extend(batch)
-            next_line += len(batch)
-            self._remote_next[rel_path] = next_line
-            if not flush or len(batch) < 2000:
+            collected.extend(text for _, text in fresh)
+            if not flush or not more:
                 break
         return collected
 
@@ -2540,12 +2607,14 @@ def _facts_info(facts: Facts) -> dict[str, object]:
 def _parse_facts_objects(raw_map: dict[str, str], *, run_id: str) -> dict[str, Facts]:
     """Map ``job_id`` -> latest parsed ``Facts`` from ``read_many``."""
     per_job: dict[str, Facts] = {}
-    for text in raw_map.values():
+    for path, text in raw_map.items():
         try:
             facts = parse_facts(text)
         except FactsError:
             continue
         if facts.run_id != run_id or facts.kind != "job":
+            continue
+        if Path(path).parts[-3:] != (facts.job_id, f"try{facts.try_}", "job.facts"):
             continue
         prev = per_job.get(facts.job_id)
         if prev is None or facts.try_ >= prev.try_:
@@ -3092,7 +3161,7 @@ def _stop_b_processes(*, config: Config, provider: Provider, run_id: str) -> Non
         if pgid <= 1:
             return
         if type(provider.transport) is LocalTransport:
-            local_hosts = _local_hostnames()
+            local_hosts = local_hostnames()
             if local_hosts and host not in local_hosts:
                 return
             killer = getattr(provider.transport, "stop_pgid", None)
@@ -4080,34 +4149,29 @@ def rerun(
 
 
 def _launch_pid_alive(provider: Provider, run_id: str) -> bool:
+    if type(provider.transport) is LocalTransport:
+        return local_launch_active(run_dir(Path(provider.transport.root or "."), run_id))
     done_rel = f".solouvm/runs/{run_id}/launch.done"
     pid_rel = f".solouvm/runs/{run_id}/launch.pid"
     if provider.transport.exists(done_rel) or not provider.transport.exists(pid_rel):
         return False
-    text = _read_remote_or_local(provider, pid_rel).strip()
-    parts = text.split()
-    if len(parts) < 2 or not parts[1].isdigit():
-        return False
-    host, pgid = parts[0], int(parts[1])
-    if pgid <= 1:
-        return False
-    if type(provider.transport) is LocalTransport:
-        local_hosts = _local_hostnames()
-        if local_hosts and host not in local_hosts:
+    record = parse_launch_pid(_read_remote_or_local(provider, pid_rel))
+    if record is None:
+        if provider.transport.exists(done_rel):
             return False
-        try:
-            os.killpg(pgid, 0)
-        except OSError:
-            return False
-        else:
-            return True
+        raise InfraError(
+            f"cannot check launch process for {run_id!r}: invalid or incomplete {pid_rel}",
+            code="PROVIDER_FAILED",
+        )
+    host, pgid = record
     rc = provider.transport.exec(
         [
             "sh",
             "-c",
-            "h=$(hostname -s 2>/dev/null || hostname); "
+            "h=$(hostname -s 2>/dev/null || hostname) || exit 2; "
             'full=$(hostname 2>/dev/null || echo "$h"); '
-            '( [ "$1" = "$h" ] || [ "$1" = "$full" ] ) && kill -0 "-$2"',
+            '[ "$1" = "$h" ] || [ "$1" = "$full" ] || exit 2; '
+            'kill -0 "-$2"',
             "_",
             host,
             str(pgid),
@@ -4115,7 +4179,22 @@ def _launch_pid_alive(provider: Provider, run_id: str) -> bool:
         cwd=".",
         check=False,
     )
+    if rc not in (0, 1):
+        raise InfraError(
+            f"cannot check launch process for {run_id!r} on {provider.name!r} (exit {rc})",
+            code="PROVIDER_FAILED",
+        )
     return rc == 0
+
+
+def _plan_build_active(provider: Provider, plan: Plan) -> bool:
+    main_dirs = [build_path(mode, plan.simulator, key) for mode, key in plan.builds.items()]
+    if not (plan.build_reuse or plan.lib_builds):
+        return any(provider.transport.exists(f"{directory}.lock") for directory in main_dirs)
+    lib_dirs = [
+        directory for mode in plan.lib_builds for directory in library_dirs(plan, mode).values()
+    ]
+    return _build_cache_active(provider.transport, [*main_dirs, *lib_dirs])
 
 
 def status_run(
@@ -4137,15 +4216,7 @@ def status_run(
         summary = _live_summary(plan, facts_map)
         done_exists = provider.transport.exists(f".solouvm/runs/{actual_run_id}/launch.done")
         alive = False if done_exists else _launch_pid_alive(provider, actual_run_id)
-        main_dirs = [build_path(mode, plan.simulator, key) for mode, key in plan.builds.items()]
-        lib_dirs = [
-            directory for mode in plan.lib_builds for directory in library_dirs(plan, mode).values()
-        ]
-        active_build = (
-            _build_cache_active(provider.transport, [*main_dirs, *lib_dirs])
-            if plan.build_reuse or plan.lib_builds
-            else any(provider.transport.exists(f"{directory}.lock") for directory in main_dirs)
-        )
+        active_build = _plan_build_active(provider, plan)
         lib_status = {
             mode: _mode_library_readiness(config, provider, plan, mode) for mode in plan.lib_builds
         }
@@ -4212,6 +4283,45 @@ def _provider_for_plan(config: Config, default_provider: Provider, rdir: Path) -
     return default_provider
 
 
+def _launch_active(provider: Provider, run_id: str) -> bool:
+    if provider.transport.exists(f".solouvm/runs/{run_id}/launch.done"):
+        return False
+    raw_facts = provider.transport.read_many(f".solouvm/runs/{run_id}/*/try*/job.facts")
+    facts_map = _parse_facts_map(raw_facts, run_id=run_id)
+    return any(info["state"] == "running" for info in facts_map.values()) or _launch_pid_alive(
+        provider, run_id
+    )
+
+
+def _remote_launch_active(provider: Provider) -> bool:
+    _, output = provider.transport.exec_output(
+        [
+            "bash",
+            "-c",
+            r"""
+            [ ! -L .solouvm ] && [ ! -L .solouvm/runs ] || exit 1
+            [ -d .solouvm/runs ] || exit 0
+            [ -r .solouvm/runs ] && [ -x .solouvm/runs ] || exit 1
+            for run in .solouvm/runs/*; do
+                [ -d "$run" ] && [ ! -L "$run" ] || continue
+                [ ! -f "$run/launch.done" ] || continue
+                printf 'run=%s\n' "${run##*/}"
+            done
+            """,
+        ],
+        cwd=".",
+    )
+    for line in output.splitlines():
+        if not line.startswith("run="):
+            continue
+        run_id = line.removeprefix("run=")
+        if not _SAFE_RUN_ID_RE.fullmatch(run_id):
+            raise ConfigError(f"cannot check remote run {run_id!r}")
+        if _launch_active(provider, run_id):
+            return True
+    return False
+
+
 def _active_runs(
     config: Config,
     provider: Provider,
@@ -4227,12 +4337,7 @@ def _active_runs(
             continue
         rid = entry.name
         eff_prov = _provider_for_plan(config, provider, entry) if use_plan_provider else provider
-        if eff_prov.transport.exists(f".solouvm/runs/{rid}/launch.done"):
-            continue
-        raw_facts = eff_prov.transport.read_many(f".solouvm/runs/{rid}/*/try*/job.facts")
-        facts_map = _parse_facts_map(raw_facts, run_id=rid)
-        any_running = any(info["state"] == "running" for info in facts_map.values())
-        if any_running or _launch_pid_alive(eff_prov, rid):
+        if _launch_active(eff_prov, rid):
             active.append(rid)
     return active
 
@@ -4316,6 +4421,16 @@ def read_job_log(
     limit: int = 200,
 ) -> dict[str, object]:
     """Read a job or build log via ``provider.transport`` (Z-05, AI-14)."""
+    if lines_range is not None and around is not None:
+        raise ConfigError("--lines and --around cannot be combined", code="ARG_CONFLICT")
+    if lines_range is not None and not 1 <= lines_range[0] <= lines_range[1]:
+        raise ConfigError("--lines requires 1 <= START <= END")
+    if around is not None and around < 1:
+        raise ConfigError("--around must be a positive line number")
+    if context < 0:
+        raise ConfigError("--context must be non-negative")
+    if tail is not None and not 0 <= tail <= sys.maxsize:
+        raise ConfigError(f"--tail must be between 0 and {sys.maxsize}")
     root = Path(config.root)
     actual_run_id = resolve_run_id(root, run_id)
     plan = read_plan(run_dir(root, actual_run_id) / "plan.json")
@@ -4350,7 +4465,7 @@ def read_job_log(
             else:
                 local_dirs = sorted(
                     [p.name for p in (root / job.dir).glob("try*") if p.is_dir()],
-                    key=lambda s: (0, int(s[3:])) if s[3:].isdigit() else (1, s),
+                    key=try_sort_key,
                 )
                 try_dirname = local_dirs[-1] if local_dirs else "try1"
         rel_log = f"{job.dir}/{try_dirname}/sim.log"
@@ -4367,82 +4482,111 @@ def read_job_log(
     if grep:
         try:
             grep_re = re.compile(grep)
-        except re.error as exc:
+        except (re.error, OverflowError) as exc:
             raise ConfigError(
                 f"invalid --grep regex {grep!r}: {exc}",
                 code="CFG_INVALID",
             ) from None
+    initial_tail: deque[tuple[int, str]] = deque(maxlen=tail)
     matched: list[tuple[int, str]] = []
-    raw_last_line = 0
-    for lineno, text in provider.transport.read_lines(rel_log, lines=line_window):
-        raw_last_line = max(raw_last_line, lineno)
-        if grep_re is not None and not grep_re.search(text):
-            continue
-        matched.append((lineno, text))
+    total = 0
 
-    if follow:
-        last_line = raw_last_line
-        for lineno, text in matched:
-            if ui.is_json_mode():
-                output.emit_event("log_line", job_id=target_label, line=lineno, text=text)
-            else:
-                ui.raw(text, respect_quiet=True)
-        while facts_rel and provider.transport.exists(facts_rel):
-            facts_txt = _read_remote_or_local(provider, facts_rel)
-            try:
-                still_running = parse_facts(facts_txt).state == "running"
-            except FactsError:
-                still_running = False
-            while True:
-                batch_seen = 0
-                for lineno, text in provider.transport.read_lines(
-                    rel_log, lines=(last_line + 1, last_line + 5000)
-                ):
-                    batch_seen += 1
-                    if lineno <= last_line:
-                        continue
-                    last_line = lineno
-                    if grep_re is not None and not grep_re.search(text):
-                        continue
-                    matched.append((lineno, text))
-                    if ui.is_json_mode():
-                        output.emit_event("log_line", job_id=target_label, line=lineno, text=text)
-                    else:
-                        ui.info(text)
-                if batch_seen < 5000:
-                    break
-            if not still_running:
+    def record(lineno: int, text: str) -> None:
+        nonlocal total
+        total += 1
+        if not limit or len(matched) < limit:
+            matched.append((lineno, text))
+        if follow:
+            emit_line(lineno, text)
+
+    def emit_line(lineno: int, text: str) -> None:
+        if ui.is_json_mode():
+            output.emit_event("log_line", job_id=target_label, line=lineno, text=text)
+        else:
+            ui.raw(text, respect_quiet=True)
+
+    def accept(lineno: int, text: str, *, buffered: bool) -> None:
+        if grep_re is not None and not grep_re.search(text):
+            return
+        if buffered:
+            initial_tail.append((lineno, text))
+        else:
+            record(lineno, text)
+
+    history: deque[tuple[int, str]] = deque(maxlen=8)
+    tracking = follow and facts_rel is not None and provider.transport.exists(facts_rel)
+    for lineno, text in _log_rows(provider.transport, rel_log, line_window, complete_only=tracking):
+        if tracking:
+            history.append((lineno, text))
+        accept(lineno, text, buffered=tail is not None)
+    for lineno, text in initial_tail:
+        record(lineno, text)
+    initial_tail.clear()
+    if tracking and facts_rel is not None:
+        first, last = line_window or (1, None)
+        while last is None or not history or history[-1][0] < last:
+            still_running = False
+            if provider.transport.exists(facts_rel):
+                facts_txt = _read_remote_or_local(provider, facts_rel)
+                with contextlib.suppress(FactsError):
+                    still_running = parse_facts(facts_txt).state == "running"
+            more = True
+            while more:
+                fresh, more = _next_log_batch(
+                    provider.transport,
+                    rel_log,
+                    history,
+                    complete_only=still_running,
+                    first=first,
+                    last=last,
+                )
+                for lineno, text in fresh:
+                    accept(lineno, text, buffered=False)
+            if not still_running or (last is not None and history and history[-1][0] >= last):
                 break
             time.sleep(0.2)
 
-    if tail is not None and tail >= 0:
-        matched = matched[-tail:] if tail > 0 else []
-
     rows = [{"line": lineno, "text": text} for lineno, text in matched]
-    more_cmd = f"solouvm log {target_label} --run {actual_run_id} --limit 0"
+    target_args = ["--build", build_mode] if build_mode is not None else [target_label]
+    more_args = ["solouvm", "log", *target_args, "--run", actual_run_id]
+    if try_num is not None and build_mode is None:
+        more_args.extend(["--try", try_num])
+    if line_window is not None:
+        more_args.extend(["--lines", f"{line_window[0]}-{line_window[1]}"])
+    if grep:
+        more_args.append(f"--grep={grep}")
+    if tail is not None:
+        more_args.extend(["--tail", str(total if follow else tail)])
+    more_cmd = shlex.join([*more_args, "--limit", "0"])
     shown, truncated = output.truncate_items(rows, limit, more=more_cmd)
+    if total > len(shown):
+        truncated = {"omitted": total - len(shown), "more": more_cmd}
     return {
         "run_id": actual_run_id,
         "job_id": target_label,
         "path": rel_log,
         "lines": shown,
-        "total": len(rows),
+        "total": total,
         "truncated": truncated,
     }
 
 
+def _remove_remote_tree(provider: Provider, rel_path: str) -> None:
+    rm_fn = getattr(provider.transport, "rm_tree", None)
+    if callable(rm_fn):
+        rm_fn(rel_path)
+    else:
+        provider.transport.exec(["rm", "-rf", "--", rel_path], cwd=".", check=True)
+
+
 def _rm_path(provider: Provider, root: Path, rel_path: str, *, local_only: bool) -> None:
+    if not local_only and type(provider.transport) is not LocalTransport:
+        _remove_remote_tree(provider, rel_path)
     target = root / rel_path
     if target.is_symlink() or target.is_file():
         target.unlink()
     elif target.is_dir():
         shutil.rmtree(target)
-    if not local_only and type(provider.transport) is not LocalTransport:
-        rm_fn = getattr(provider.transport, "rm_tree", None)
-        if callable(rm_fn):
-            rm_fn(rel_path)
-        else:
-            provider.transport.exec(["rm", "-rf", rel_path], cwd=".", check=False)
 
 
 def _build_cache_active(transport: Transport, directories: Sequence[str]) -> bool:
@@ -4475,16 +4619,24 @@ def _build_cache_active(transport: Transport, directories: Sequence[str]) -> boo
     return rc == 3
 
 
-def _remove_build_cache(transport: Transport, directory: str) -> bool:
+def _remove_build_cache(
+    transport: Transport, directory: str, *, dry_run: bool = False, pending: tuple[str, ...] = ()
+) -> Literal["present", "busy", "missing"]:
     parents = [str(parent) for parent in Path(directory).parents if parent != Path(".")]
+    action = "preview" if dry_run else "remove"
+    targets = [directory, *parents, "--", *(pending if dry_run else ())]
     rc = transport.exec(
-        ["bash", "-c", _REMOVE_BUILD_CACHE_SH, "solouvm", directory, *parents],
+        ["bash", "-c", _REMOVE_BUILD_CACHE_SH, "solouvm", action, *targets],
         cwd=".",
         check=False,
     )
-    if rc not in (0, 3):
-        raise InfraError(f"could not remove build cache {directory}")
-    return rc == 0
+    if rc == 0:
+        return "present"
+    if rc == 3:
+        return "busy"
+    if rc == 4:
+        return "missing"
+    raise InfraError(f"could not remove build cache {directory}")
 
 
 def _builtin_uvm_caches(transport: Transport) -> set[str]:
@@ -4514,6 +4666,45 @@ def _builtin_uvm_caches(transport: Transport) -> set[str]:
     }
 
 
+def _cache_scope(owner: Provider) -> tuple[str, ...]:
+    transport = owner.transport
+    if isinstance(transport, SshTransport):
+        return "ssh", transport.host, transport.explicit_port, transport.workdir
+    if type(transport) is LocalTransport:
+        return "local", ""
+    return "provider", owner.name
+
+
+def _main_caches(plan: Plan) -> set[str]:
+    return {build_path(mode, plan.simulator, key) for mode, key in plan.builds.items()}
+
+
+def _library_caches(plan: Plan) -> set[str]:
+    return {path for mode in plan.lib_builds for path in library_dirs(plan, mode).values()}
+
+
+@dataclass
+class _RemoteCaches:
+    owner: Provider
+    mains: set[str] = field(default_factory=set)
+    libraries: set[str] = field(default_factory=set)
+    selected: list[str] = field(default_factory=list)
+
+    def prune(self, preview: bool) -> set[str]:
+        busy: set[str] = set()
+        for paths in (self.mains, self.libraries):
+            pending = tuple(self.selected) if preview else ()
+            for directory in sorted(paths):
+                outcome = _remove_build_cache(
+                    self.owner.transport, directory, dry_run=preview, pending=pending
+                )
+                if outcome == "present":
+                    self.selected.append(directory)
+                elif outcome == "busy":
+                    busy.add(directory)
+        return busy
+
+
 def clean_project(
     *,
     config: Config,
@@ -4523,11 +4714,14 @@ def clean_project(
     locks: bool = False,
     local_only: bool = False,
     passed_jobs: bool = False,
+    dry_run: bool = False,
 ) -> dict[str, object]:
     """Clean ``.solouvm`` artifacts on A and (unless ``local_only``) B (D23, Y-06)."""
     root = Path(config.root)
-    if passed_jobs and (run_id is not None or all_files or locks):
-        raise ConfigError("clean --passed-jobs cannot be combined with --run, --all, or --locks")
+    if sum((run_id is not None, all_files, locks, passed_jobs)) > 1:
+        raise ConfigError(
+            "clean accepts only one of --run, --all, --locks, --passed-jobs", code="ARG_CONFLICT"
+        )
     if run_id is not None and run_id.strip() == "latest":
         raise ConfigError(
             "clean --run requires an explicit run_id, not 'latest'",
@@ -4537,16 +4731,30 @@ def clean_project(
 
     removed: list[str] = []
     is_remote = not local_only and type(provider.transport) is not LocalTransport
+
+    def result(mode: str, **details: object) -> dict[str, object]:
+        data = {"mode": mode, "local_only": local_only, **details}
+        if dry_run:
+            return {**data, "dry_run": True, "would_remove": removed, "removed": []}
+        return {**data, "removed": removed}
+
+    def owner_for(plan: Plan, run: str) -> Provider:
+        if plan.run_id != run:
+            raise ConfigError(f"plan run_id {plan.run_id!r} does not match directory {run!r}")
+        if local_only or not plan.provider:
+            return replace(provider, transport=LocalTransport(root))
+        if plan.provider == provider.name:
+            return provider
+        return get_provider(config, plan.provider)
+
     if passed_jobs:
+        if (root / ".solouvm").is_symlink() or runs_dir(root).is_symlink():
+            raise ConfigError("cannot clean logs through a symlinked history directory")
         for run, paths in passed_job_artifacts(root, keep=config.history.keep).items():
             directory = run_dir(root, run)
-            if run_is_active(directory):
+            if (directory / "plan.json").is_symlink() or run_is_active(directory):
                 continue
-            run_provider = provider
-            if not local_only and not config.provider_override:
-                recorded = read_plan(directory / "plan.json").provider
-                if recorded and recorded != provider.name:
-                    run_provider = get_provider(config, recorded)
+            run_provider = owner_for(read_plan(directory / "plan.json"), run)
             remote = not local_only and type(run_provider.transport) is not LocalTransport
             if remote and status_run(config=config, provider=run_provider, run_id=run)["active"]:
                 continue
@@ -4564,7 +4772,7 @@ def clean_project(
                                 "-c",
                                 "target=$1; shift; for parent do "
                                 '[ ! -L "$parent" ] || exit 1; done; '
-                                '[ -f "$target" ] && rm -f -- "$target"',
+                                '[ -f "$target" ]' + ("" if dry_run else ' && rm -f -- "$target"'),
                                 "sh",
                                 rel,
                                 *(
@@ -4583,138 +4791,211 @@ def clean_project(
                             f"cannot remove passing attempt artifact {rel!r} "
                             f"on {run_provider.name!r}"
                         )
-                if local_removed:
+                if local_removed and not dry_run:
                     path.unlink(missing_ok=True)
                 if local_removed or remote_removed:
                     removed.append(rel)
-        return {"removed": removed, "mode": "passed-jobs", "local_only": local_only}
+        return result("passed-jobs")
 
     if all_files:
         has_local = (root / ".solouvm").exists()
         has_remote = is_remote and provider.transport.exists(".solouvm")
-        active = any(
-            entry.is_dir() and not entry.is_symlink() and run_is_active(entry)
-            for entry in runs_dir(root).glob("*")
-        )
+
+        def active_run(entry: Path) -> bool:
+            if entry.is_symlink() or not entry.is_dir():
+                return False
+            if run_is_active(entry):
+                return True
+            path = entry / "plan.json"
+            if local_only or not path.is_file():
+                return False
+            if path.is_symlink():
+                raise ConfigError("cannot check run activity through a symlinked plan")
+            plan = read_plan(path)
+            owner = owner_for(plan, entry.name)
+            if owner is provider and is_remote:
+                return False
+            return _launch_active(owner, entry.name) or _plan_build_active(owner, plan)
+
         if (
-            active
+            any(active_run(entry) for entry in runs_dir(root).glob("*"))
             or (has_local and _build_cache_active(LocalTransport(root), ["--all"]))
             or (has_remote and _build_cache_active(provider.transport, ["--all"]))
-            or (is_remote and _active_runs(config, provider, use_plan_provider=True))
+            or (has_remote and _remote_launch_active(provider))
         ):
             raise RunActiveError("cannot clean build caches while a run is active")
         if has_local or has_remote:
-            _rm_path(provider, root, ".solouvm", local_only=local_only)
+            if not dry_run:
+                _rm_path(provider, root, ".solouvm", local_only=local_only)
             removed.append(".solouvm")
-        return {"removed": removed, "mode": "all", "local_only": local_only}
+        return result("all")
 
     if locks:
-        transports = [LocalTransport(root)]
+        transports: list[Transport] = []
         if is_remote:
             transports.append(provider.transport)
+        transports.append(LocalTransport(root))
+        action = "preview" if dry_run else "remove"
         for transport in transports:
-            _, paths = transport.exec_output(["bash", "-c", _CLEAN_STALE_LOCKS_SH], cwd=".")
+            _, paths = transport.exec_output(
+                ["bash", "-c", _CLEAN_STALE_LOCKS_SH, "solouvm", action], cwd="."
+            )
             removed.extend(paths.splitlines())
-        return {"removed": sorted(set(removed)), "mode": "locks", "local_only": local_only}
+        removed = sorted(set(removed))
+        return result("locks")
 
     if run_id is not None:
+        if (root / ".solouvm").is_symlink() or runs_dir(root).is_symlink():
+            raise ConfigError("cannot clean a run through a symlinked history directory")
         actual = resolve_run_id(root, run_id)
         run_path = run_dir(root, actual)
-        run_provider = (
-            replace(provider, transport=LocalTransport(root))
-            if local_only
-            else _provider_for_plan(config, provider, run_path)
-        )
+        plan_path = run_path / "plan.json"
+        if run_path.is_symlink() or plan_path.is_symlink():
+            raise ConfigError("cannot clean a run through a symlinked run or plan")
+        plan = read_plan(plan_path) if plan_path.is_file() else None
+        if plan is None:
+            run_provider = replace(provider, transport=LocalTransport(root))
+        else:
+            run_provider = owner_for(plan, actual)
         if run_is_active(run_path) or (
-            (run_path / "plan.json").is_file()
+            plan is not None
             and status_run(config=config, provider=run_provider, run_id=actual)["active"]
         ):
             raise RunActiveError(f"cannot clean active run {actual!r}", hint="stop the run first")
-        plan_path = run_path / "plan.json"
-        if plan_path.is_file():
-            plan = read_plan(plan_path)
-            if plan.lib_builds or plan.build_reuse:
-                candidates = {
-                    build_path(mode, plan.simulator, key) for mode, key in plan.builds.items()
-                }
-                for other in runs_dir(root).glob("*/plan.json"):
-                    if other == plan_path or other.parent.is_symlink():
+        if plan is not None and (plan.lib_builds or plan.build_reuse):
+            candidates = _main_caches(plan)
+            remote_candidates = (
+                candidates.copy() if type(run_provider.transport) is not LocalTransport else set()
+            )
+            for other in runs_dir(root).glob("*/plan.json"):
+                if other == plan_path or other.parent.is_symlink():
+                    continue
+                try:
+                    previous = read_plan(other)
+                    if remote_candidates and _cache_scope(
+                        owner_for(previous, other.parent.name)
+                    ) == _cache_scope(run_provider):
+                        remote_candidates.difference_update(_main_caches(previous))
+                except ConfigError:
+                    candidates.clear()
+                    remote_candidates.clear()
+                    break
+                candidates.difference_update(_main_caches(previous))
+            local = LocalTransport(root)
+            for directory in sorted(candidates | remote_candidates):
+                for host, paths in (
+                    (run_provider.transport, remote_candidates),
+                    (local, candidates),
+                ):
+                    if directory not in paths:
                         continue
-                    try:
-                        previous = read_plan(other)
-                    except ConfigError:
-                        candidates.clear()
-                        break
-                    candidates.difference_update(
-                        build_path(mode, previous.simulator, key)
-                        for mode, key in previous.builds.items()
-                    )
-                for directory in sorted(candidates):
-                    if not local_only and not _remove_build_cache(
-                        run_provider.transport, directory
-                    ):
+                    outcome = _remove_build_cache(host, directory, dry_run=dry_run)
+                    if outcome == "busy":
                         raise RunActiveError(f"build cache is in use: {directory}")
-                    if not _remove_build_cache(LocalTransport(root), directory):
-                        raise RunActiveError(f"build cache is in use: {directory}")
-                    removed.append(directory)
+                    if outcome == "present" and directory not in removed:
+                        removed.append(directory)
         rel = f".solouvm/runs/{actual}"
-        _rm_path(run_provider, root, rel, local_only=local_only)
+        if not dry_run:
+            _rm_path(run_provider, root, rel, local_only=local_only)
         removed.append(rel)
         latest_link = runs_dir(root) / "latest"
-        if latest_link.is_symlink() and os.readlink(latest_link) == actual:
+        if not dry_run and latest_link.is_symlink() and os.readlink(latest_link) == actual:
             latest_link.unlink()
-        return {"removed": removed, "mode": "run", "run_id": actual, "local_only": local_only}
+        return result("run", run_id=actual)
+
+    run_providers: dict[str, Provider] = {}
+    remote_plans: dict[str, Plan] = {}
+    remote_caches: dict[tuple[str, ...], _RemoteCaches] = {}
 
     def remote_run_active(run: str) -> bool:
+        run_providers.pop(run, None)
+        remote_plans.pop(run, None)
         path = run_dir(root, run) / "plan.json"
+        if path.is_symlink():
+            return True
         if not path.is_file():
             return False
         run_plan = read_plan(path)
-        run_provider = (
-            get_provider(config, run_plan.provider)
-            if (run_plan.provider and run_plan.provider != provider.name)
-            else provider
-        )
+        run_provider = owner_for(run_plan, run)
         if type(run_provider.transport) is LocalTransport:
             return False
+        run_providers[run] = run_provider
+        remote_plans[run] = run_plan
         return bool(status_run(config=config, provider=run_provider, run_id=run)["active"])
 
-    def remote_build_active(label: str) -> bool:
-        return is_remote and _build_cache_active(provider.transport, [f".solouvm/build/{label}"])
+    def remove_remote_run(run: str) -> None:
+        owner = run_providers.get(run)
+        if owner is None:
+            return
+        if status_run(config=config, provider=owner, run_id=run)["active"]:
+            raise RunActiveError(f"cannot clean active run {run!r}")
+        _remove_remote_tree(owner, f".solouvm/runs/{run}")
+
+    def prune_remote_builds(expired: list[str], kept: list[str], preview: bool) -> set[Path]:
+        for run in expired:
+            if run not in run_providers:
+                continue
+            owner = run_providers[run]
+            caches = remote_caches.setdefault(_cache_scope(owner), _RemoteCaches(owner))
+            caches.mains.update(_main_caches(remote_plans[run]))
+            caches.libraries.update(_library_caches(remote_plans[run]))
+        if not remote_caches:
+            return set()
+        for run in kept:
+            path = run_dir(root, run) / "plan.json"
+            if not path.is_file():
+                continue
+            if path.is_symlink():
+                raise ConfigError("cannot check cache references through a symlinked plan")
+            retained = read_plan(path)
+            scope = _cache_scope(owner_for(retained, run))
+            if scope in remote_caches:
+                remote_caches[scope].mains.difference_update(_main_caches(retained))
+                remote_caches[scope].libraries.difference_update(_library_caches(retained))
+
+        return {root / path for caches in remote_caches.values() for path in caches.prune(preview)}
 
     pruned = prune_history(
         root,
         keep=config.history.keep,
+        dry_run=dry_run,
         remote_run_active=remote_run_active,
-        remote_build_active=remote_build_active,
-        remove_remote_build=(
-            lambda label: _remove_build_cache(provider.transport, f".solouvm/build/{label}")
-        )
-        if is_remote
-        else None,
+        remove_remote_run=remove_remote_run,
+        prune_remote_builds=prune_remote_builds,
     )
     removed_runs = list(pruned.get("removed_runs", []))
     removed_builds = list(pruned.get("removed_builds", []))
-    if is_remote:
-        for run in removed_runs:
-            if not _launch_pid_alive(provider, run):
-                _rm_path(provider, root, f".solouvm/runs/{run}", local_only=False)
     local_transport = LocalTransport(root)
-    builtin_caches = _builtin_uvm_caches(local_transport)
+    cache_hosts: list[Transport] = [local_transport]
     if is_remote and provider.transport.exists(".solouvm/build/libs"):
-        builtin_caches.update(_builtin_uvm_caches(provider.transport))
-    for directory in sorted(builtin_caches):
-        if _build_cache_active(local_transport, [directory]):
-            continue
-        if is_remote and not _remove_build_cache(provider.transport, directory):
-            continue
-        if _remove_build_cache(local_transport, directory):
-            removed_builds.append(directory.removeprefix(".solouvm/build/"))
-    return {
-        "removed": [*removed_runs, *removed_builds],
-        "removed_runs": removed_runs,
-        "removed_builds": removed_builds,
-        "kept_runs": pruned.get("kept_runs", []),
-        "mode": "prune",
-        "local_only": local_only,
-    }
+        cache_hosts.insert(0, provider.transport)
+    pending_local = tuple(f".solouvm/build/{label}" for label in removed_builds) if dry_run else ()
+    for caches in remote_caches.values():
+        for directory in caches.selected:
+            label = directory.removeprefix(".solouvm/build/")
+            if label not in removed_builds:
+                removed_builds.append(label)
+    for transport in cache_hosts:
+        pending = pending_local
+        if transport is not local_transport:
+            current = remote_caches.get(_cache_scope(provider))
+            pending = tuple(current.selected) if current and dry_run else ()
+        for directory in sorted(_builtin_uvm_caches(transport)):
+            label = directory.removeprefix(".solouvm/build/")
+            if (
+                _remove_build_cache(transport, directory, dry_run=dry_run, pending=pending)
+                == "present"
+                and label not in removed_builds
+            ):
+                removed_builds.append(label)
+    if dry_run:
+        removed = [f".solouvm/runs/{run}" for run in removed_runs]
+        removed.extend(f".solouvm/build/{label}" for label in removed_builds)
+        return result("prune", kept_runs=pruned["kept_runs"])
+    removed = [*removed_runs, *removed_builds]
+    return result(
+        "prune",
+        removed_runs=removed_runs,
+        removed_builds=removed_builds,
+        kept_runs=pruned["kept_runs"],
+    )

@@ -41,7 +41,7 @@
   - `log [JOB_ID] [--run ID] [--try N] [--tail N | --lines A-B | --around N --context C] [--grep PAT] [-f] [--build MODE]`
   - `explain JOB_ID [--run ID] [--try N]`, `wave JOB_ID --signals S [--from T1] [--to T2] [--changes|--all]`
   - `judge [--run ID] [--allow-missing] [--partial]`, `report [--run ID] [--format text|json|junit|html] [--compare ID] [--compare-mode status|judged] [--gate NAME] [--baseline RUN_ID] [-o PATH]`
-  - `history [CASE | -i/--case CASE]`, `cov merge [--run ID] [-o DIR]`, `cov report [--run ID] [--merged-dir DIR]`, `clean [--run ID | --all | --locks | --passed-jobs] [--local-only]`
+  - `history [CASE | -i/--case CASE]`, `cov merge [--run ID] [-o DIR]`, `cov report [--run ID] [--merged-dir DIR]`, `clean [--run ID | --all | --locks | --passed-jobs] [--local-only] [--dry-run]`
 - **Notes & Triage**:
   - `notes [--type bug|todo|log|note] [--status ...] [--owner O] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--overdue] [--next-id CASE] [-i/--case PAT] [--tag T] [--exclude-tag T]`
   - `bug add CASE --title T [-s/--seed N] [--run ID] [--job JID] [--owner O] [--link L] [--body TEXT|-] [--author A] [--id N]`

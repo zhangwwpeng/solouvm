@@ -470,13 +470,13 @@ Verible 使用输出末尾方括号内的标识，svlint 使用规则名（如 `
 
 #### `check.spyglass`
 
-在 `CFG` 中设置 `"check": {"spyglass": {"enabled": True}}` 后执行 `solouvm check`。`check.spyglass` 也可按仿真器实例覆盖。
+启用时须配置 `host` 和 `home`，可在 `solouvm.local.py` 中设置 `"check": {"spyglass": {"enabled": True, "host": "lint-server", "home": "/opt/spyglass"}}`，再执行 `solouvm check`。`check.spyglass` 也可按仿真器实例覆盖。
 
 | 键 | 默认值 | 说明 |
 |----|--------|------|
 | `enabled` | `False` | 启用 SpyGlass |
-| `host` | `"zhangwwpeng@192.168.3.25"` | SSH 目标，可填写 SSH 配置中的主机别名 |
-| `home` | `"/data/eda_tools/synopsys/spyglass/X-2025.06-SP1/SPYGLASS_HOME"` | 远端安装的绝对路径 |
+| `host` | 未设置 | SSH 目标，可填写 SSH 配置中的主机别名 |
+| `home` | 未设置 | 远端安装的绝对路径 |
 | `goal` | `"lint/lint_rtl"` | SpyGlass goal，格式 `a/b` |
 | `scope` | `["rtl/**"]` | 非空的项目根相对 glob 列表，在 `rtl/` 内选择文件 |
 | `args` | `[]` | 追加给 SpyGlass 的参数，每项是一个参数，保留 `-project`、`-goal`、`-batch` 给工具调用 |

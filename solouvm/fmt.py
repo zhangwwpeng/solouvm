@@ -43,10 +43,6 @@ _RUFF_TABLE = re.compile(r"""(?m)^[ \t]*\[\[?[ \t]*['"]?tool['"]?\s*\.\s*['"]?ru
 class ToolMissingError(SolouvmError):
     code = "TOOL_MISSING"
 
-    @property
-    def exit_code(self) -> int:
-        return 2
-
 
 def _tool(root: Path, name: str, command: str | None) -> str:
     if command is not None:

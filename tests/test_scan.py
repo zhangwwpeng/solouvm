@@ -55,6 +55,14 @@ def _err(n, msg_id="AXI_SCB"):
     return f"UVM_ERROR verif/a.sv({n}) @ {n}0ns: uvm_test_top.env.scb [{msg_id}] mismatch {n}\n"
 
 
+@pytest.mark.parametrize("separator", ["\r", "\x00"])
+def test_progress_does_not_hide_uvm_errors(separator):
+    result = _scan(f"start\n10%{separator}UVM_ERROR bad{separator}# UVM_FATAL boom\n")
+    assert result.first_error == (2, "UVM_ERROR bad")
+    assert result.uvm_counts["ERROR"] == result.uvm_counts["FATAL"] == 1
+    assert result.line_count == 2
+
+
 def test_summary_counts_win():
     log = "UVM_INFO a.sv(1) @ 0: reporter [RNTST] Running test\n" + _err(1) + SUMMARY
     result = _scan(log)

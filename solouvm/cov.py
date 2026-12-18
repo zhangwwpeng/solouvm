@@ -158,7 +158,7 @@ def _check_run_coverage(config: Config, plan: Plan, provider: Provider, backend:
         b_root = probe_absolute_root(config, provider, where="coverage version check")
         backend = backend_for_version_probe(backend, b_root)
     version = detect_sim_version(backend, provider, config.root)
-    if version and original != version:
+    if version and backend.version_identity(str(original)) != backend.version_identity(version):
         raise ConfigError(
             f"coverage version mismatch for run {plan.run_id}: {original!r} vs {version!r}; "
             "restore the recorded tool or rerun"
@@ -234,26 +234,34 @@ def _parse_numeric_try(value: object) -> int | None:
     return None
 
 
-def _last_numeric_try_from_entry(entry: Mapping[str, object]) -> int | None:
+def _coverage_try(entry: Mapping[str, object]) -> int | None:
+    chosen = _parse_numeric_try(entry.get("chosen_try"))
+    if chosen is None and entry.get("chosen_try") is not None:
+        raise ConfigError(f"invalid chosen_try for coverage job {entry.get('job_id')!r}")
     attempts = entry.get("attempts")
+    if attempts is None or attempts == []:
+        return chosen
     if not isinstance(attempts, list):
-        return None
+        raise ConfigError("coverage attempts must be a list")
     non_wave: list[int] = []
-    all_tries: list[int] = []
+    passing: list[int] = []
     for item in attempts:
         if not isinstance(item, Mapping):
-            continue
+            raise ConfigError("coverage attempts must be objects")
         num = _parse_numeric_try(item.get("try"))
-        if num is None:
+        if num is None or item.get("wave"):
             continue
-        all_tries.append(num)
-        if not item.get("wave", False):
-            non_wave.append(num)
-    if non_wave:
-        return max(non_wave)
-    if all_tries:
-        return max(all_tries)
-    return None
+        non_wave.append(num)
+        if item.get("status") == "pass":
+            passing.append(num)
+    if chosen is not None:
+        if chosen not in non_wave:
+            raise ConfigError(
+                f"chosen_try {chosen} is not a non-wave attempt for coverage job "
+                f"{entry.get('job_id')!r}"
+            )
+        return chosen
+    return min(passing) if passing else max(non_wave, default=None)
 
 
 def _candidate_db_names(backend_name: str) -> tuple[str, ...]:
@@ -286,7 +294,8 @@ def _probe_latest_try_db(
         try_dir = f"{job_dir}/try{n}"
         db = _find_db_in_try(provider, try_dir, candidates)
         if db is not None:
-            found = db
+            if not provider.transport.exists(f"{try_dir}/.wave"):
+                found = db
             n += 1
             continue
         if provider.transport.exists(try_dir):
@@ -304,6 +313,11 @@ def _collect_passed_dbs(
     backend_name: str,
     results: Mapping[str, object],
 ) -> list[str]:
+    if results.get("run_id", plan.run_id) != plan.run_id:
+        raise ConfigError(f"coverage results run_id does not match plan {plan.run_id!r}")
+    expected_simulator = plan.simulator or config.active_simulator
+    if results.get("simulator", expected_simulator) != expected_simulator:
+        raise ConfigError(f"coverage results simulator does not match {expected_simulator!r}")
     raw_jobs = results.get("jobs", [])
     if not isinstance(raw_jobs, list):
         raise ConfigError("results field 'jobs' must be a list", code="CFG_INVALID")
@@ -311,29 +325,33 @@ def _collect_passed_dbs(
     plan_jobs = {job.job_id: job for job in plan.jobs}
     candidates = _candidate_db_names(backend_name)
     db_paths: list[str] = []
+    seen: set[str] = set()
 
     for item in raw_jobs:
         if not isinstance(item, Mapping):
-            continue
+            raise ConfigError("coverage results must contain job objects")
+        job_id = item.get("job_id")
+        if not isinstance(job_id, str) or job_id not in plan_jobs:
+            raise ConfigError(f"coverage results job {job_id!r} not in plan {plan.run_id!r}")
+        if job_id in seen:
+            raise ConfigError(f"duplicate job {job_id!r} in coverage results")
+        seen.add(job_id)
         status = item.get("status")
+        if not isinstance(status, str):
+            raise ConfigError(f"invalid status for coverage job {job_id!r}")
         if status not in _PASSED_STATUSES:
             continue
-        job_id = item.get("job_id")
-        if not isinstance(job_id, str) or not job_id:
+        job_dir = plan_jobs[job_id].dir
+        selected = _coverage_try(item)
+        if selected is not None:
+            db = _find_db_in_try(provider, f"{job_dir}/try{selected}", candidates)
+        elif item.get("attempts"):
             continue
-        job = plan_jobs.get(job_id)
-        job_dir = job.dir if job is not None else f".solouvm/runs/{plan.run_id}/{job_id}"
-        last_try = _parse_numeric_try(item.get("chosen_try"))
-        if last_try is None:
-            last_try = _last_numeric_try_from_entry(item)
-        if last_try is not None:
-            db = _find_db_in_try(provider, f"{job_dir}/try{last_try}", candidates)
         else:
             db = _probe_latest_try_db(provider, job_dir, candidates)
         if db is not None:
             db_paths.append(db)
 
-    _ = config
     return db_paths
 
 
@@ -477,16 +495,13 @@ def _resolve_merged_target(
 ) -> tuple[str, str]:
     """Return ``(base_cov_dir, merged_db_target)`` from ``merged_dir``."""
     db_name = _MERGED_DB_NAME.get(backend_name)
+    candidate = posixpath.join(merged_dir, db_name or "merged.db")
+    if provider.transport.exists(candidate):
+        return merged_dir, candidate
     if merged_dir.endswith((".vdb", ".ucdb", ".dat", ".json", ".db")):
         parent = posixpath.dirname(merged_dir) or "."
         return parent, merged_dir
-    if db_name is None:
-        custom = posixpath.join(merged_dir, "merged.db")
-        return merged_dir, custom if provider.transport.exists(custom) else merged_dir
-    candidate = posixpath.join(merged_dir, db_name)
-    if provider.transport.exists(candidate) or not provider.transport.exists(merged_dir):
-        return merged_dir, candidate
-    return merged_dir, candidate
+    return merged_dir, candidate if db_name else merged_dir
 
 
 def _merge_hit_dict(dst: dict[str, int], src: Mapping[object, object], prefix: str = "") -> None:
@@ -611,7 +626,7 @@ def _report_xezim_json(
         raise InfraError(
             f"merged xezim coverage file not found: {db_target}",
             code="PROVIDER_FAILED",
-            hint="run 'solouvm cov --merge' first",
+            hint="run 'solouvm cov merge' first",
         )
     raw = _read_optional_file(provider, db_target)
     try:

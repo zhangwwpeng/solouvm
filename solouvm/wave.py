@@ -15,6 +15,7 @@ from uuid import uuid4
 from solouvm import ui
 from solouvm.errors import ConfigError, InfraError
 from solouvm.gen.shell import check_no_newlines, sh_quote
+from solouvm.paths import try_sort_key
 from solouvm.providers.transport_local import LocalTransport
 from solouvm.providers.transport_ssh import SshTransport
 from solouvm.units import parse_sim_time_ns
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
 __all__ = ["find_waveform", "format_wave_table", "query_wave"]
 
 _WAVE_EXTENSIONS: tuple[str, ...] = (".fsdb", ".vcd", ".fst", ".wlf", ".shm")
+_TEMP_VCD_RE = re.compile(r"\.solouvm-[0-9a-f]{32}\.vcd\Z")
 _PREFERRED_WAVE_NAMES: tuple[str, ...] = (
     "wave.fsdb",
     "novas.fsdb",
@@ -36,7 +38,6 @@ _PREFERRED_WAVE_NAMES: tuple[str, ...] = (
     "waves.shm",
     "wave.shm",
 )
-_TRY_NUMERIC_RE = re.compile(r"^try(\d+)$")
 _STRIP_RANGE_RE = re.compile(r"\[\d+:\d+\]$")
 _NUMERIC_BRACKET_RE = re.compile(r"\[\d+(?::\d+)?\]")
 _TIME_HEADER_UNIT_RE = re.compile(r"^#?\s*time(?:\(([a-zA-Z]+)\))?$", re.IGNORECASE)
@@ -51,16 +52,9 @@ def _normalize_try_dir(try_num: str | int) -> str:
     return raw if raw.startswith("try") else f"try{raw}"
 
 
-def _try_sort_key(try_dir_name: str) -> tuple[int, int, str]:
-    match = _TRY_NUMERIC_RE.match(try_dir_name)
-    if match:
-        return (0, int(match.group(1)), try_dir_name)
-    return (1, 0, try_dir_name)
-
-
 def _wave_file_sort_key(filename: str) -> tuple[int, int, str]:
-    if filename in _PREFERRED_WAVE_NAMES:
-        return (0, _PREFERRED_WAVE_NAMES.index(filename), filename)
+    if filename.lower() in _PREFERRED_WAVE_NAMES:
+        return (0, _PREFERRED_WAVE_NAMES.index(filename.lower()), filename)
     suffix = posixpath.splitext(filename)[1].lower()
     if suffix in _WAVE_EXTENSIONS:
         ext_rank = _WAVE_EXTENSIONS.index(suffix)
@@ -97,29 +91,28 @@ def _list_ssh_wave_candidates(
     job_root: str,
     target_try: str | None,
 ) -> list[str]:
-    q_root = sh_quote(job_root, field="job_dir")
-    if target_try is not None:
-        q_try = sh_quote(f"{job_root}/{target_try}", field="try_dir")
-        script = (
-            f"d={q_try}; "
-            '[ -d "$d" ] || exit 0; '
-            'for f in "$d"/*.fsdb "$d"/*.vcd "$d"/*.wlf "$d"/*.shm; do '
-            'if [ -e "$f" ]; then printf "%s\\n" "$f"; fi; '
-            "done; exit 0"
-        )
-    else:
-        script = (
-            f"for d in {q_root}/try*; do "
-            '[ -d "$d" ] || continue; '
-            'for f in "$d"/*.fsdb "$d"/*.vcd "$d"/*.wlf "$d"/*.shm; do '
-            'if [ -e "$f" ]; then printf "%s\\n" "$f"; fi; '
-            "done; "
-            "done; exit 0"
-        )
+    directories = (
+        sh_quote(f"{job_root}/{target_try}", field="try_dir")
+        if target_try is not None
+        else sh_quote(job_root, field="job_dir") + "/try*"
+    )
+    patterns = " ".join(
+        '"$d"/*.' + "".join(f"[{char}{char.upper()}]" for char in suffix[1:])
+        for suffix in _WAVE_EXTENSIONS
+    )
+    script = (
+        f"for d in {directories}; do "
+        '[ -d "$d" ] || continue; '
+        f"for f in {patterns}; do "
+        'if [ -e "$f" ]; then printf "%s\\n" "$f"; fi; '
+        "done; done; exit 0"
+    )
     rc, output = transport.exec_output(["sh", "-c", script], cwd=".", check=False)
     if rc != 0:
-        return []
-    return [line.strip() for line in output.splitlines() if line.strip()]
+        raise InfraError(
+            f"cannot list waveforms for {job_root!r} (exit {rc}): {output.strip()[-500:]}"
+        )
+    return [line for line in output.splitlines() if line.startswith(f"{job_root}/try")]
 
 
 def _probe_generic_wave_candidates(
@@ -158,6 +151,8 @@ def find_waveform(
 
     by_try: dict[str, list[str]] = {}
     for path in candidates:
+        if _TEMP_VCD_RE.search(path):
+            continue
         rel_try = posixpath.basename(posixpath.dirname(path))
         if not rel_try.startswith("try"):
             continue
@@ -172,7 +167,7 @@ def find_waveform(
             hint=f"rerun with waveforms: solouvm rerun --run {run_id} --wave",
         )
 
-    latest_try = max(by_try, key=_try_sort_key)
+    latest_try = max(by_try, key=try_sort_key)
     files = sorted(by_try[latest_try], key=lambda p: _wave_file_sort_key(posixpath.basename(p)))
     return files[0]
 
@@ -520,6 +515,23 @@ def _parse_fsdbreport_output(
     last_vals: dict[str, str] | None = None
     truncated = False
 
+    def record_sample(time_ns: float, values: dict[str, str]) -> bool:
+        nonlocal last_vals, truncated
+        if to_ns is not None and time_ns > to_ns:
+            return False
+        snapshot = {**(last_vals or {}), **values}
+        changed = snapshot != last_vals
+        last_vals = snapshot
+        if from_ns is not None and time_ns < from_ns:
+            return True
+        if changes_only and rows and not changed:
+            return True
+        if limit > 0 and len(rows) >= limit:
+            truncated = True
+            return False
+        rows.append({"time_ns": time_ns, "time": _format_time_ns(time_ns), "values": snapshot})
+        return True
+
     for raw_line in output.splitlines():
         stripped = raw_line.strip()
         if not stripped or _SEP_LINE_RE.match(stripped):
@@ -562,25 +574,8 @@ def _parse_fsdbreport_output(
                         if norm_name not in matched_signals:
                             matched_signals.append(norm_name)
                         row_vals[norm_name] = val
-                if row_vals:
-                    if to_ns is not None and time_ns > to_ns:
-                        break
-                    if from_ns is not None and time_ns < from_ns:
-                        last_vals = row_vals
-                        continue
-                    if changes_only and last_vals is not None and row_vals == last_vals:
-                        continue
-                    last_vals = row_vals
-                    if limit > 0 and len(rows) >= limit:
-                        truncated = True
-                        break
-                    rows.append(
-                        {
-                            "time_ns": time_ns,
-                            "time": _format_time_ns(time_ns),
-                            "values": row_vals,
-                        }
-                    )
+                if row_vals and not record_sample(time_ns, row_vals):
+                    break
             continue
 
         if stripped.startswith("#"):
@@ -595,35 +590,17 @@ def _parse_fsdbreport_output(
         time_ns = _parse_time_token(cells[0], default_unit)
         if time_ns is None:
             continue
-        if to_ns is not None and time_ns > to_ns:
-            break
-
         snap: dict[str, str] = {}
         for idx, sig_name in enumerate(col_map):
             if sig_name is None:
                 continue
             val = cells[idx + 1] if idx + 1 < len(cells) else "x"
             snap[sig_name] = val
-        if not matched_signals:
-            continue
-
-        changed = last_vals is None or snap != last_vals
-        last_vals = snap
-        if from_ns is not None and time_ns < from_ns:
-            continue
-        if changes_only and not changed:
-            continue
-        if limit > 0 and len(rows) >= limit:
-            truncated = True
+        if snap and not record_sample(time_ns, snap):
             break
-        rows.append(
-            {
-                "time_ns": time_ns,
-                "time": _format_time_ns(time_ns),
-                "values": snap,
-            }
-        )
 
+    if not rows and from_ns is not None and last_vals is not None:
+        rows.append({"time_ns": from_ns, "time": _format_time_ns(from_ns), "values": last_vals})
     return matched_signals, rows, truncated
 
 

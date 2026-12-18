@@ -57,6 +57,16 @@ class ScanResult:
     warnings: list[str] = field(default_factory=list)
 
 
+def _log_records(lines: Iterable[str]) -> Iterable[tuple[int, str]]:
+    for lineno, raw in enumerate(lines, 1):
+        line = raw.rstrip("\r\n")
+        if "\r" in line or "\x00" in line:
+            for segment in re.split(r"[\r\x00]+", line.strip("\r\x00")):
+                yield lineno, segment
+        else:
+            yield lineno, line
+
+
 def scan(
     lines: Iterable[str],
     *,
@@ -105,9 +115,8 @@ def scan(
     done_marker: str | None = None
     line_count = 0
 
-    for lineno, raw in enumerate(lines, 1):
+    for lineno, line in _log_records(lines):
         line_count = lineno
-        line = raw.rstrip("\r\n")
         uvm_message: tuple[int, str, str | None, str] | None = None
         failing = False  # 本行是否是"会导致失败"的行
 

@@ -1,4 +1,12 @@
+import re
 from hashlib import sha1
+
+
+def try_sort_key(name: str) -> tuple[str, int, str]:
+    suffix = re.search(r"[0-9]+\Z", name)
+    if suffix is None:
+        return name, 0, name
+    return name[: suffix.start()], int(suffix.group()), name
 
 
 def build_path(mode: str, simulator: str | None, key: str) -> str:

@@ -43,6 +43,13 @@ class Backend:
     def family(self) -> str:
         return self.builtin or self.name
 
+    def version_identity(self, version: str) -> str:
+        if self.family == "questa":
+            return "\n".join(
+                line for line in version.splitlines() if not line.startswith("Start time:")
+            )
+        return version
+
 
 @dataclass(frozen=True)
 class SimulatorProfile:
@@ -88,7 +95,7 @@ def override_keys() -> frozenset[str]:
 def _check_regex(key: str, pattern: str) -> None:
     try:
         re.compile(pattern)
-    except re.error as exc:
+    except (re.error, OverflowError) as exc:
         raise ConfigError(f"sim.{key}: invalid regular expression {pattern!r}: {exc}") from None
 
 

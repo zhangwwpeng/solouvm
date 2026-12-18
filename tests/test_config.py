@@ -102,8 +102,8 @@ def test_check_enabled_requires_bool(project: Path, enabled: object, target: str
 def test_spyglass_defaults_and_simulator_overrides(project: Path) -> None:
     defaults = load_config(project).check.spyglass
     assert not defaults.enabled
-    assert defaults.host == "zhangwwpeng@192.168.3.25"
-    assert defaults.home == "/data/eda_tools/synopsys/spyglass/X-2025.06-SP1/SPYGLASS_HOME"
+    assert not defaults.host
+    assert not defaults.home
     assert defaults.goal == "lint/lint_rtl"
     assert defaults.scope == ["rtl/**"]
     assert defaults.args == []
@@ -114,7 +114,7 @@ def test_spyglass_defaults_and_simulator_overrides(project: Path) -> None:
         project,
         MINIMAL
         + """
-CFG["check"] = {"spyglass": {"host": "lint-rocky", "timeout_s": 42}}
+CFG["check"] = {"spyglass": {"host": "lint-rocky", "home": "/tools/sg", "timeout_s": 42}}
 CFG["simulators"][0]["check"] = {"spyglass": {"enabled": True, "scope": ["./rtl/ip/**"]}}
 """,
     )
@@ -124,6 +124,14 @@ CFG["simulators"][0]["check"] = {"spyglass": {"enabled": True, "scope": ["./rtl/
     assert spyglass.timeout_s == 42
     assert spyglass.scope == ["rtl/ip/**"]
     assert spyglass.goal == defaults.goal
+
+
+@pytest.mark.parametrize("settings", [{}, {"host": "lint"}, {"home": "/tools/sg"}])
+def test_spyglass_requires_target_when_enabled(project: Path, settings: dict) -> None:
+    settings = {**settings, "enabled": True}
+    conf(project, MINIMAL + f'CFG["check"] = {{"spyglass": {settings!r}}}\n')
+    with pytest.raises(ConfigError, match="requires both host and home"):
+        load_config(project)
 
 
 @pytest.mark.parametrize(
@@ -592,6 +600,8 @@ def test_wrong_type_names_key_path(project: Path) -> None:
         '"run": {"env": {"A": 1}}',
         '"defines": "SIM"',
         '"checks": {"fail_regex": ["("]}',
+        '"checks": {"fail_regex": ["a{4294967296}"]}',
+        '"checks": {"waivers": [{"regex": "a{4294967296}"}]}',
         '"checks": {"waivers": ["x"]}',
         '"check": {"where": "moon"}',
         '"triage": {"pass_policy": "some"}',

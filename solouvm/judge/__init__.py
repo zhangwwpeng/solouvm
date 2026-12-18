@@ -213,7 +213,7 @@ def _should_read_log(
 def _eval_local_attempt_worker(task: _LocalEvalTask) -> tuple[ScanResult, Verdict, Verdict, bool]:
     log_read = False
     if task.log_path is not None and task.log_path.is_file():
-        with task.log_path.open(encoding="utf-8", errors="replace") as handle:
+        with task.log_path.open(encoding="utf-8", errors="replace", newline="\n") as handle:
             scan_res = scan(
                 handle,
                 checks=task.checks,
@@ -493,10 +493,17 @@ def _discover_attempts(
 
         try:
             facts: Facts | None = parse_facts(content)
-            facts_error: str | None = None
         except FactsError as exc:
             facts = None
             facts_error = str(exc)
+        else:
+            facts_error = None
+            if facts.kind != "job" or facts.job_id != jid or facts.try_ != try_num:
+                facts_error = (
+                    f"job.facts mismatch at {try_rel}: expected job {jid} try {try_num}, "
+                    f"got {facts.kind} {facts.job_id} try {facts.try_}"
+                )
+                facts = None
 
         attempts_by_job[jid][try_num] = _AttemptRecord(
             try_num=try_num,

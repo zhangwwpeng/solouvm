@@ -216,13 +216,17 @@ class LocalTransport:
         *,
         keywords: Sequence[str] | None = None,
         lines: tuple[int, int] | None = None,
+        complete_only: bool = False,
     ) -> Iterator[tuple[int, str]]:
-        """Stream ``(1-based lineno, line)`` pairs from ``path`` without loading the whole file."""
+        """Stream ``(1-based lineno, line)`` pairs from ``path`` without loading the whole file.
+
+        Records are LF-delimited so line numbers match the SSH transport and ``line_count``.
+        """
         target = self._resolve(path)
         kw_list = list(keywords) if keywords else None
         with contextlib.ExitStack() as stack:
             try:
-                handle = stack.enter_context(open(target, encoding="utf-8", errors="replace"))
+                handle = stack.enter_context(open(target, "rb"))
             except OSError as exc:
                 raise InfraError(f"cannot read {target}: {exc}", code="PROVIDER_FAILED") from exc
             for lineno, raw in enumerate(handle, 1):
@@ -232,7 +236,9 @@ class LocalTransport:
                         continue
                     if lineno > end:
                         break
-                clean = raw.rstrip("\r\n")
+                if complete_only and not raw.endswith(b"\n"):
+                    break
+                clean = raw.decode("utf-8", errors="replace").rstrip("\r\n")
                 if kw_list and not any(kw in clean for kw in kw_list):
                     continue
                 yield lineno, clean
@@ -245,6 +251,18 @@ class LocalTransport:
                 return sum(1 for _ in handle)
         except OSError:
             return None
+
+    def last_line_complete(self, path: str) -> bool:
+        """Return True if ``path`` ends with a newline (last line fully flushed)."""
+        target = self._resolve(path)
+        try:
+            with open(target, "rb") as handle:
+                if handle.seek(0, os.SEEK_END) == 0:
+                    return True
+                handle.seek(-1, os.SEEK_END)
+                return handle.read(1) == b"\n"
+        except OSError:
+            return True
 
     def read_many(self, pattern: str) -> dict[str, str]:
         """Read all files matching ``pattern`` and return ``{path: content}``."""

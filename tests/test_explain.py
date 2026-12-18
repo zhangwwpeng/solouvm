@@ -14,6 +14,7 @@ from solouvm.config import load_config
 from solouvm.errors import ConfigError
 from solouvm.explain import (
     EXPLAIN_SECTIONS,
+    _read_log_tail,
     explain,
     explain_data,
     extract_source_location,
@@ -231,6 +232,19 @@ def test_read_log_context_local_and_transport(tmp_path: Path):
 
     missing_ctx = read_log_context(tmp_path / "deleted.log", 50, context=30)
     assert "not available" in missing_ctx
+
+
+def test_read_log_tail_keeps_unterminated_last_line(tmp_path: Path):
+    log_path = tmp_path / "sim.log"
+    log_path.write_bytes(b"line1\nline2\nUVM_FATAL boom")
+    transport = LocalTransport(root=tmp_path)
+
+    tail = _read_log_tail(Path("sim.log"), tail=2, transport=transport)
+    assert tail.splitlines() == [
+        "       2  line2",
+        "       3  UVM_FATAL boom",
+    ]
+    assert _read_log_tail(log_path, tail=2) == tail
 
 
 def test_explain_unknown_run_missing_results_and_unknown_job(tmp_path: Path):
