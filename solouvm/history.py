@@ -1105,11 +1105,18 @@ def _published_library_refs(root: Path, build_root: Path, removed: set[Path]) ->
 
 def _serialize_prune(operation):
     @wraps(operation)
-    def guarded(root, **kwargs):
+    def guarded(root, *, keep, **kwargs):
+        if isinstance(keep, bool) or not isinstance(keep, int) or keep < 0:
+            raise ConfigError(
+                f"history.keep must be a non-negative int, got {keep!r}", code="CFG_INVALID"
+            )
+        root = Path(root)
+        if not root.is_dir():
+            return {"removed_runs": [], "removed_builds": [], "kept_runs": []}
         if kwargs.get("dry_run") or not kwargs.get("delete", True):
-            return operation(root, **kwargs)
+            return operation(root, keep=keep, **kwargs)
         with _history_lock(root, exclusive=True):
-            return operation(root, **kwargs)
+            return operation(root, keep=keep, **kwargs)
 
     return guarded
 
@@ -1132,11 +1139,6 @@ def prune_history(
     cleanup and external cache reference changes on both hosts. A remote removal
     callback returns False when the run is local only.
     """
-    if isinstance(keep, bool) or not isinstance(keep, int) or keep < 0:
-        raise ConfigError(
-            f"history.keep must be a non-negative int, got {keep!r}", code="CFG_INVALID"
-        )
-    root = Path(root)
     if (root / ".solouvm").is_symlink() or runs_dir(root).is_symlink():
         return {"removed_runs": [], "removed_builds": [], "kept_runs": []}
     sorted_runs = _sorted_run_dirs(root)
@@ -1244,7 +1246,15 @@ def prune_history(
         kept_runs.extend(path.name for path in _iter_run_dirs(root) if path.name not in kept_set)
 
     for rid in kept_runs:
-        if not safe_directory(base_runs / rid) or (base_runs / rid / "plan.json").is_symlink():
+        directory = base_runs / rid
+        plan_path = directory / "plan.json"
+        # A registered controller can still be publishing its cache references.
+        # Defer both local and remote cache cleanup until those are known.
+        if (
+            not safe_directory(directory)
+            or plan_path.is_symlink()
+            or (not plan_path.is_file() and active(directory))
+        ):
             return {"removed_runs": removed_runs, "removed_builds": [], "kept_runs": kept_runs}
         protect_builds(rid)
 

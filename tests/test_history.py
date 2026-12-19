@@ -1742,6 +1742,8 @@ def test_concurrent_prune_fails_before_cache_removal(tmp_path: Path) -> None:
         first = pool.submit(prune_history, tmp_path, keep=0, remote_run_active=pause)
         try:
             assert entered.wait(5)
+            with pytest.raises(ConfigError, match=r"history\.keep"):
+                prune_history(tmp_path, keep=-1)
             with pytest.raises(RunActiveError, match="history prune"):
                 prune_history(tmp_path, keep=0)
             with pytest.raises(RunActiveError, match="history prune"):
@@ -1753,3 +1755,64 @@ def test_concurrent_prune_fails_before_cache_removal(tmp_path: Path) -> None:
         assert first.result()["kept_runs"] == ["R1"]
     assert cache.read_text() == "keep"
     assert prune_history(tmp_path, keep=0)["removed_runs"] == ["R1"]
+
+
+def test_prune_missing_project(tmp_path: Path) -> None:
+    missing = tmp_path / "missing"
+    assert prune_history(missing, keep=0) == {
+        "removed_runs": [],
+        "removed_builds": [],
+        "kept_runs": [],
+    }
+    assert not missing.exists()
+
+
+def test_prune_waits_for_active_run_plan_before_reclaiming_caches(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from solouvm.history import track_run_activity
+
+    now = datetime.now(timezone.utc)
+    _write_plan_file(tmp_path, "R1", now)
+    build = tmp_path / ".solouvm/build"
+    shared = _write(build / "default/fake/111111111111/.ok", "shared")
+    library = _write(build / "libs/fake/default/lib/key/filelist.f", "lib")
+    registered, publish, published, finish = (Event() for _ in range(4))
+    remote = Mock(return_value=set())
+
+    @track_run_activity
+    def generate(**kwargs):
+        registered.set()
+        assert publish.wait(5)
+        _write_plan_file(tmp_path, "R2", now)
+        published.set()
+        assert finish.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        run = pool.submit(
+            generate, config=SimpleNamespace(root=tmp_path), plan=SimpleNamespace(run_id="R2")
+        )
+        try:
+            assert registered.wait(5)
+            directory = run_dir(tmp_path, "R2")
+            assert (directory / ".controller").is_file()
+            assert not (directory / "plan.json").exists()
+            result = prune_history(tmp_path, keep=0, prune_remote_builds=remote)
+            assert result == {"removed_runs": ["R1"], "kept_runs": ["R2"], "removed_builds": []}
+            remote.assert_not_called()
+            assert shared.is_file() and library.is_file()
+            publish.set()
+            assert published.wait(5)
+            assert prune_history(tmp_path, keep=0)["removed_builds"] == [
+                "libs/fake/default/lib/key"
+            ]
+            assert shared.is_file() and not library.exists()
+        finally:
+            publish.set()
+            finish.set()
+        run.result()
+    assert prune_history(tmp_path, keep=0)["removed_builds"] == ["default/fake/111111111111"]
+    assert not shared.exists()
