@@ -1505,7 +1505,9 @@ def test_ssh_rm_tree_guards_posix_ancestors(monkeypatch, path) -> None:
 
 def test_ssh_last_line_disconnect(monkeypatch) -> None:
     transport = SshTransport(host="stub", workdir="/work")
-    monkeypatch.setattr(transport, "_ssh_base", lambda: [sys.executable, "-c", "import sys; sys.exit(255)"])
+    monkeypatch.setattr(
+        transport, "_ssh_base", lambda: [sys.executable, "-c", "import sys; sys.exit(255)"]
+    )
     assert transport.last_line_complete("sim.log") is False
 
 

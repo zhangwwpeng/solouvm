@@ -1619,7 +1619,9 @@ def test_clean_prune_local_failure(tmp_path: Path, monkeypatch, remote_run: bool
     monkeypatch.setattr(shutil, "rmtree", fail_local)
     with pytest.raises(OSError, match="local failure") as error:
         clean_project(config=config, provider=provider)
-    assert ("remote run 'R1' already deleted, local cleanup pending" in str(error.value)) is remote_run
+    assert (
+        "remote run 'R1' already deleted, local cleanup pending" in str(error.value)
+    ) is remote_run
     assert plan.exists() and all(marker.exists() for marker in markers)
 
 

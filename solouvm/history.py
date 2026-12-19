@@ -1157,7 +1157,9 @@ def prune_history(
                 if not safe_directory(target) or active(target):
                     kept_runs.append(rid)
                     continue
-                remote_removed = remove_remote_run is not None and remove_remote_run(rid) is not False
+                remote_removed = (
+                    remove_remote_run is not None and remove_remote_run(rid) is not False
+                )
                 try:
                     if not safe_directory(target) or run_is_active(target):
                         kept_runs.append(rid)
