@@ -1497,9 +1497,20 @@ def test_ssh_rm_tree_guards_posix_ancestors(monkeypatch, path) -> None:
     transport.workdir = "/tmp/../work"
     transport.rm_tree(path)
     assert shlex.split(commands[0]) == [
-        "test", "!", "-L", "/work/.solouvm/runs", "&&",
-        "test", "!", "-L", "/work/.solouvm", "&&",
-        "rm", "-rf", "--", "/work/.solouvm/runs/R1",
+        "test",
+        "!",
+        "-L",
+        "/work/.solouvm/runs",
+        "&&",
+        "test",
+        "!",
+        "-L",
+        "/work/.solouvm",
+        "&&",
+        "rm",
+        "-rf",
+        "--",
+        "/work/.solouvm/runs/R1",
     ]
 
 

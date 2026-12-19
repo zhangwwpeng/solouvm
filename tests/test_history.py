@@ -1536,6 +1536,7 @@ def test_prune_cache_order_and_races(tmp_path: Path, monkeypatch, failure: str) 
         if failure == "remote-active":
             raise RunActiveError("busy")
         if failure == "local-error":
+
             def fail_remove(path):
                 raise OSError("local failure")
 
@@ -1648,10 +1649,16 @@ def test_clean_passed_jobs_posix_guards(tmp_path: Path, monkeypatch) -> None:
         "solouvm.pipeline.Path", lambda path: PureWindowsPath(path) if path == rel else Path(path)
     )
     clean_project(config=config, provider=provider, passed_jobs=True)
-    assert calls == [[
-        rel, ".solouvm/runs/R1/pass__1/try1", ".solouvm/runs/R1/pass__1",
-        ".solouvm/runs/R1", ".solouvm/runs", ".solouvm",
-    ]]
+    assert calls == [
+        [
+            rel,
+            ".solouvm/runs/R1/pass__1/try1",
+            ".solouvm/runs/R1/pass__1",
+            ".solouvm/runs/R1",
+            ".solouvm/runs",
+            ".solouvm",
+        ]
+    ]
 
 
 def test_follow_defers_line_on_ssh_probe_disconnect(tmp_path: Path, monkeypatch) -> None:
