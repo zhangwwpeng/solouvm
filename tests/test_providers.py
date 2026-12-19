@@ -1566,3 +1566,35 @@ def test_ssh_read_lines_inherited_stderr(monkeypatch) -> None:
     assert list(transport.read_lines("sim.log", timeout=5)) == [(1, "OK")]
     assert time.monotonic() - before < 2
     assert len(readers) == 1 and not readers[0].is_alive()
+
+
+def test_ssh_windows_stderr_poll(monkeypatch) -> None:
+    import io
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from solouvm.providers import transport_ssh
+
+    peek = Mock(side_effect=[(b"", 0), (b"x", 1), BrokenPipeError()])
+    monkeypatch.setitem(sys.modules, "_winapi", SimpleNamespace(PeekNamedPipe=peek))
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(get_osfhandle=lambda fd: 42))
+    monkeypatch.setattr(transport_ssh, "os", SimpleNamespace(name="nt", fspath=os.fspath, sep="\\"))
+    stop = Mock()
+    stop.is_set.return_value = False
+    events = iter([stop, threading.Event(), threading.Event()])
+    monkeypatch.setattr(
+        transport_ssh,
+        "threading",
+        SimpleNamespace(Event=lambda: next(events), Thread=threading.Thread),
+    )
+    proc = Mock(stdout=io.BytesIO())
+    proc.wait.return_value = proc.poll.return_value = 1
+    proc.stderr.read.return_value = b"diagnostic"
+    monkeypatch.setattr(subprocess, "Popen", Mock(return_value=proc))
+    transport = SshTransport(host="stub", workdir="/work")
+    with pytest.raises(InfraError, match="diagnostic"):
+        list(transport.read_lines("sim.log"))
+    stop.wait.assert_called_once_with(0.005)
+    proc.stderr.read.assert_called_once_with(16384)
+    assert peek.call_count == 3

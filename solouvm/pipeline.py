@@ -4622,7 +4622,9 @@ def _build_cache_active(transport: Transport, directories: Sequence[str]) -> boo
 def _remove_build_cache(
     transport: Transport, directory: str, *, dry_run: bool = False, pending: tuple[str, ...] = ()
 ) -> Literal["present", "busy", "missing"]:
-    parents = [str(parent) for parent in Path(directory).parents if parent != Path(".")]
+    parents = [
+        str(parent) for parent in PurePosixPath(directory).parents if parent != PurePosixPath(".")
+    ]
     action = "preview" if dry_run else "remove"
     targets = [directory, *parents, "--", *(pending if dry_run else ())]
     rc = transport.exec(

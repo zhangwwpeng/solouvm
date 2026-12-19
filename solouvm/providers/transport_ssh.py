@@ -372,7 +372,10 @@ class SshTransport:
         def drain_errors() -> None:
             try:
                 if os.name == "nt":
-                    # Windows anonymous pipes cannot be polled with select().
+                    # select() cannot monitor Windows anonymous pipes. Peek before
+                    # reading so an inherited, idle pipe cannot block shutdown.
+                    # This costs up to ~200 idle wakeups/s per reader. Only the
+                    # polling logic is mock-tested, not native Windows pipe I/O.
                     import _winapi
                     import msvcrt
 

@@ -501,6 +501,28 @@ def _run_has_active_job(rdir: Path) -> bool:
     return False
 
 
+@contextlib.contextmanager
+def _history_lock(root: Path, *, exclusive: bool) -> Iterator[None]:
+    # The project directory survives cleanup. Never unlink a lock under a waiter.
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        raise InfraError(f"cannot open project directory for history lock: {exc}") from exc
+    try:
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        try:
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RunActiveError(
+                f"history prune or run registration in progress for {root}, retry later"
+            ) from None
+        except OSError as exc:
+            raise InfraError(f"cannot lock history for {root}: {exc}") from exc
+        yield
+    finally:
+        os.close(fd)
+
+
 def track_run_activity(operation):
     """Hold an A-side run lock from generation until execution returns."""
 
@@ -508,14 +530,18 @@ def track_run_activity(operation):
     def tracked(**kwargs):
         if kwargs.get("dry_run"):
             return operation(**kwargs)
-        path = run_dir(kwargs["config"].root, kwargs["plan"].run_id)
-        path.mkdir(parents=True, exist_ok=True)
-        lock_path = path / ".controller"
-        with lock_path.open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise RunActiveError(f"run {path.name!r} is already active") from None
+        root = kwargs["config"].root
+        path = run_dir(root, kwargs["plan"].run_id)
+        with contextlib.ExitStack() as stack:
+            # Once the controller is visible, prune can skip this active run.
+            with _history_lock(root, exclusive=False):
+                path.mkdir(parents=True, exist_ok=True)
+                lock_path = path / ".controller"
+                lock = stack.enter_context(lock_path.open("a"))
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise RunActiveError(f"run {path.name!r} is already active") from None
             try:
                 return operation(**kwargs)
             finally:
@@ -1077,6 +1103,18 @@ def _published_library_refs(root: Path, build_root: Path, removed: set[Path]) ->
     return paths
 
 
+def _serialize_prune(operation):
+    @wraps(operation)
+    def guarded(root, **kwargs):
+        if kwargs.get("dry_run") or not kwargs.get("delete", True):
+            return operation(root, **kwargs)
+        with _history_lock(root, exclusive=True):
+            return operation(root, **kwargs)
+
+    return guarded
+
+
+@_serialize_prune
 def prune_history(
     root: Path,
     *,
@@ -1089,9 +1127,9 @@ def prune_history(
 ) -> dict[str, list[str]]:
     """Identify and optionally remove old runs beyond ``keep`` and unreferenced builds (Y-06).
 
-    Destructive pruning requires a single writer per project on both hosts.
-    Callers must exclude concurrent cleanup, run creation and changes to cache
-    references from the initial scan through cache reclamation. A remote removal
+    Destructive pruning excludes other prunes and new controller registrations
+    on this project through cache reclamation. Callers must serialize other
+    cleanup and external cache reference changes on both hosts. A remote removal
     callback returns False when the run is local only.
     """
     if isinstance(keep, bool) or not isinstance(keep, int) or keep < 0:

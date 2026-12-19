@@ -1694,3 +1694,62 @@ def test_follow_defers_line_on_ssh_probe_disconnect(tmp_path: Path, monkeypatch)
     )
     assert probes == ["last_line_complete"]
     assert emitted == ["first", "partial tail"]
+
+
+def test_remove_build_cache_posix_guards(monkeypatch) -> None:
+    from pathlib import PureWindowsPath
+    from unittest.mock import Mock
+
+    from solouvm import pipeline
+
+    monkeypatch.setattr(pipeline, "Path", PureWindowsPath)
+    transport = Mock()
+    transport.exec.return_value = 0
+    directory = ".solouvm/build/default/fake/111111111111"
+    assert pipeline._remove_build_cache(transport, directory) == "present"
+    assert transport.exec.call_args.args[0][4:] == [
+        "remove",
+        directory,
+        ".solouvm/build/default/fake",
+        ".solouvm/build/default",
+        ".solouvm/build",
+        ".solouvm",
+        "--",
+    ]
+
+
+def test_concurrent_prune_fails_before_cache_removal(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+
+    from solouvm.history import track_run_activity
+
+    @track_run_activity
+    def register(**kwargs):
+        pytest.fail("run started during prune")
+
+    plan = _write_plan_file(tmp_path, "R1", datetime.now(timezone.utc)) / "plan.json"
+    cache = _write(tmp_path / ".solouvm/build/default/fake/111111111111/.ok", "keep")
+    entered, release = Event(), Event()
+
+    def pause(run):
+        entered.set()
+        assert release.wait(5)
+        return True
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(prune_history, tmp_path, keep=0, remote_run_active=pause)
+        try:
+            assert entered.wait(5)
+            with pytest.raises(RunActiveError, match="history prune"):
+                prune_history(tmp_path, keep=0)
+            with pytest.raises(RunActiveError, match="history prune"):
+                register(config=SimpleNamespace(root=tmp_path), plan=SimpleNamespace(run_id="R2"))
+            assert not run_dir(tmp_path, "R2").exists()
+            assert plan.is_file() and cache.read_text() == "keep"
+        finally:
+            release.set()
+        assert first.result()["kept_runs"] == ["R1"]
+    assert cache.read_text() == "keep"
+    assert prune_history(tmp_path, keep=0)["removed_runs"] == ["R1"]
