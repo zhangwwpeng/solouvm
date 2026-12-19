@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import textwrap
+from functools import partial
 from pathlib import Path
 
 import pytest
 
-from solouvm import hooks
+from solouvm import hooks, ui
 from solouvm.cli import main
 from solouvm.errors import HookError
 from solouvm.init import init_project
@@ -248,6 +249,7 @@ def test_no_hooks_skips_all_a_side_hooks_and_resets(
 def test_hook_failures_exit_2_in_human_and_json_modes(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
     case_name: str,
     body: str,
     substr: str,
@@ -255,10 +257,12 @@ def test_hook_failures_exit_2_in_human_and_json_modes(
     proj = _setup_proj(tmp_path / case_name)
     _write(proj / "pre_hook_gen.py", body)
 
+    # Leave 16 columns after the error tag so even "failed to load hook" wraps.
+    monkeypatch.setattr(ui, "wrap_prefixed", partial(ui.wrap_prefixed, max_width=24))
     rc_human = main(["-c", str(proj), "gen"])
     assert rc_human == 2
     cap_h = capsys.readouterr()
-    assert substr in cap_h.err
+    assert substr in " ".join(cap_h.err.split())
     assert "HOOK_FAILED" in repr(HookError.code)
 
     rc_json = main(["--json", "-c", str(proj), "gen"])
