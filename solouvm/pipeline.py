@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import wraps
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
@@ -4777,8 +4777,8 @@ def clean_project(
                                 rel,
                                 *(
                                     str(parent)
-                                    for parent in Path(rel).parents
-                                    if parent != Path(".")
+                                    for parent in PurePosixPath(rel).parents
+                                    if parent != PurePosixPath(".")
                                 ),
                             ],
                             cwd=".",
@@ -4798,6 +4798,8 @@ def clean_project(
         return result("passed-jobs")
 
     if all_files:
+        if (root / ".solouvm").is_symlink() or runs_dir(root).is_symlink():
+            raise ConfigError("cannot clean through a symlinked history directory")
         has_local = (root / ".solouvm").exists()
         has_remote = is_remote and provider.transport.exists(".solouvm")
 
@@ -4923,13 +4925,14 @@ def clean_project(
         remote_plans[run] = run_plan
         return bool(status_run(config=config, provider=run_provider, run_id=run)["active"])
 
-    def remove_remote_run(run: str) -> None:
+    def remove_remote_run(run: str) -> bool:
         owner = run_providers.get(run)
         if owner is None:
-            return
+            return False
         if status_run(config=config, provider=owner, run_id=run)["active"]:
             raise RunActiveError(f"cannot clean active run {run!r}")
         _remove_remote_tree(owner, f".solouvm/runs/{run}")
+        return True
 
     def prune_remote_builds(expired: list[str], kept: list[str], preview: bool) -> set[Path]:
         for run in expired:

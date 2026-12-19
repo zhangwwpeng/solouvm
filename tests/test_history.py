@@ -1512,3 +1512,176 @@ def test_clean_passed_jobs_honors_retention_and_preserves_diagnostics(
     assert main(command) == 0
     assert json.loads(capsys.readouterr().out)["data"]["removed"] == []
     assert (successful / "sim.log").is_file()
+
+
+@pytest.mark.parametrize(
+    "failure", ["disconnect", "remote-active", "local-error", "local-active", "linked", "new"]
+)
+def test_prune_cache_order_and_races(tmp_path: Path, monkeypatch, failure: str) -> None:
+    now = datetime.now(timezone.utc)
+    directory = _write_plan_file(tmp_path, "R1", now)
+    plan = directory / "plan.json"
+    payload = json.loads(plan.read_text())
+    payload["lib_builds"] = {"default": {"alpha": "abcdef"}}
+    _write(plan, json.dumps(payload))
+    main = _write(tmp_path / ".solouvm/build/default/fake/111111111111/.ok", "")
+    library = _write(tmp_path / ".solouvm/build/libs/alpha/default/fake/abcdef/filelist.f", "")
+    events = []
+
+    def remove_remote(run):
+        assert plan.is_file() and main.exists() and library.exists()
+        events.append(run)
+        if failure == "disconnect":
+            raise InfraError("offline")
+        if failure == "remote-active":
+            raise RunActiveError("busy")
+        if failure == "local-error":
+            def fail_remove(path):
+                raise OSError("local failure")
+
+            monkeypatch.setattr("solouvm.history.shutil.rmtree", fail_remove)
+        if failure == "local-active":
+            monkeypatch.setattr("solouvm.history.run_is_active", lambda path: True)
+        if failure == "linked":
+            outside = tmp_path / "outside"
+            directory.rename(outside)
+            directory.symlink_to(outside, target_is_directory=True)
+        if failure == "new":
+            other = _write_plan_file(tmp_path, "R2", now)
+            _write(other / "plan.json", json.dumps(dict(payload, run_id="R2")))
+
+    def prune_remote(expired, kept, preview):
+        assert not directory.exists()
+        assert (expired, kept, preview) == (["R1"], ["R2"], False)
+        events.append("cache")
+        return set()
+
+    def prune():
+        return prune_history(
+            tmp_path, keep=0, remove_remote_run=remove_remote, prune_remote_builds=prune_remote
+        )
+
+    errors = {"disconnect": InfraError, "remote-active": RunActiveError, "local-error": OSError}
+    if failure in errors:
+        with pytest.raises(errors[failure]):
+            prune()
+    else:
+        assert prune()["kept_runs"] == (["R2"] if failure == "new" else ["R1"])
+    assert events == (["R1", "cache"] if failure == "new" else ["R1"])
+    assert plan.exists() == (failure != "new")
+    assert main.exists() and library.exists()
+
+
+@pytest.mark.parametrize("level", [".solouvm", ".solouvm/runs"])
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_clean_all_rejects_symlink_before_scan(tmp_path: Path, monkeypatch, level, dry_run) -> None:
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    provider = get_provider(config)
+    external = tmp_path / "external"
+    directory = _write_plan_file(external, "R1", datetime.now(timezone.utc))
+    link = root / level
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(external / level, target_is_directory=True)
+    monkeypatch.setattr("solouvm.pipeline.run_is_active", lambda path: pytest.fail("scanned link"))
+    with pytest.raises(ConfigError, match="symlinked history"):
+        clean_project(config=config, provider=provider, all_files=True, dry_run=dry_run)
+    assert directory.exists() and link.is_symlink()
+
+
+@pytest.mark.parametrize("remote_run", [True, False])
+def test_clean_prune_local_failure(tmp_path: Path, monkeypatch, remote_run: bool) -> None:
+    import shutil
+
+    class RemoteTransport(LocalTransport):
+        pass
+
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    config.history.keep = 0
+    remote = tmp_path / "remote"
+    provider = Provider("remote", RemoteTransport(remote), MakeLauncher(), NoneSync())
+    directory = _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    plan = directory / "plan.json"
+    if remote_run:
+        _write(plan, json.dumps({**json.loads(plan.read_text()), "provider": "remote"}))
+    remote_plan = _write(remote / ".solouvm/runs/R1/plan.json", plan.read_text())
+    cache = ".solouvm/build/default/fake/111111111111/.ok"
+    markers = [_write(host / cache, "") for host in (root, remote)]
+    remove = shutil.rmtree
+
+    def fail_local(path, *args, **kwargs):
+        if path == directory:
+            assert remote_plan.exists() is not remote_run
+            raise OSError("local failure")
+        return remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", fail_local)
+    with pytest.raises(OSError, match="local failure") as error:
+        clean_project(config=config, provider=provider)
+    assert ("remote run 'R1' already deleted, local cleanup pending" in str(error.value)) is remote_run
+    assert plan.exists() and all(marker.exists() for marker in markers)
+
+
+def test_clean_passed_jobs_posix_guards(tmp_path: Path, monkeypatch) -> None:
+    from pathlib import PureWindowsPath
+
+    root = _make_project(tmp_path)
+    config = load_config(root)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    rel = ".solouvm/runs/R1/pass__1/try1/sim.log"
+    calls = []
+
+    class RemoteTransport(LocalTransport):
+        def exec(self, argv, **kwargs):
+            calls.append(argv[4:])
+            return 0
+
+    remote = tmp_path / "remote"
+    _write(remote / rel, "")
+    provider = Provider("local", RemoteTransport(remote), MakeLauncher(), NoneSync())
+    monkeypatch.setattr("solouvm.pipeline.passed_job_artifacts", lambda *a, **kw: {"R1": [rel]})
+    monkeypatch.setattr("solouvm.pipeline.status_run", lambda **kw: {"active": False})
+    monkeypatch.setattr(
+        "solouvm.pipeline.Path", lambda path: PureWindowsPath(path) if path == rel else Path(path)
+    )
+    clean_project(config=config, provider=provider, passed_jobs=True)
+    assert calls == [[
+        rel, ".solouvm/runs/R1/pass__1/try1", ".solouvm/runs/R1/pass__1",
+        ".solouvm/runs/R1", ".solouvm/runs", ".solouvm",
+    ]]
+
+
+def test_follow_defers_line_on_ssh_probe_disconnect(tmp_path: Path, monkeypatch) -> None:
+    root = _make_project(tmp_path)
+    _write_plan_file(root, "R1", datetime.now(timezone.utc))
+    build = root / ".solouvm/build/default/fake/111111111111"
+    log = _write(build / "build.log", "first\npartial")
+    _write(build / "job.facts", "")
+    local = LocalTransport(root)
+    ssh = SshTransport(host="stub", workdir="/work")
+    emitted = []
+    probes = []
+
+    def disconnect(argv, **kwargs):
+        probes.append(kwargs["op"])
+        return subprocess.CompletedProcess(argv, 255, stdout="", stderr="offline")
+
+    class WrappedTransport:
+        exists = local.exists
+        last_line_complete = ssh.last_line_complete
+
+        def read_lines(self, path, **kwargs):
+            if path.endswith("job.facts"):
+                assert emitted == ["first"]
+                _write(log, "first\npartial tail")
+            yield from local.read_lines(path, **kwargs)
+
+    monkeypatch.setattr(ssh, "_run", disconnect)
+    monkeypatch.setattr("solouvm.ui.raw", lambda text, **kwargs: emitted.append(text))
+    provider = Provider("local", WrappedTransport(), MakeLauncher(), NoneSync())
+    read_job_log(
+        config=load_config(root), provider=provider, run_id="R1", build_mode="default", follow=True
+    )
+    assert probes == ["last_line_complete"]
+    assert emitted == ["first", "partial tail"]

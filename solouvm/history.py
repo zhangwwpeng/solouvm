@@ -1084,10 +1084,16 @@ def prune_history(
     delete: bool = True,
     dry_run: bool = False,
     remote_run_active: Callable[[str], bool] | None = None,
-    remove_remote_run: Callable[[str], None] | None = None,
+    remove_remote_run: Callable[[str], bool | None] | None = None,
     prune_remote_builds: Callable[[list[str], list[str], bool], set[Path]] | None = None,
 ) -> dict[str, list[str]]:
-    """Identify and optionally remove old runs beyond ``keep`` and unreferenced builds (Y-06)."""
+    """Identify and optionally remove old runs beyond ``keep`` and unreferenced builds (Y-06).
+
+    Destructive pruning requires a single writer per project on both hosts.
+    Callers must exclude concurrent cleanup, run creation and changes to cache
+    references from the initial scan through cache reclamation. A remote removal
+    callback returns False when the run is local only.
+    """
     if isinstance(keep, bool) or not isinstance(keep, int) or keep < 0:
         raise ConfigError(
             f"history.keep must be a non-negative int, got {keep!r}", code="CFG_INVALID"
@@ -1136,15 +1142,71 @@ def prune_history(
             referenced_builds.add(root / build_path(mode, plan.simulator, key))
         referenced_libraries.update(_plan_library_paths(root, plan))
 
-    for rid in kept_runs:
-        protect_builds(rid)
+    def safe_directory(path: Path) -> bool:
+        return not any(
+            parent.is_symlink()
+            for parent in (path, *path.parents)
+            if parent.is_relative_to(root / ".solouvm")
+        )
 
     if delete and not dry_run:
-        for rid in list(removed_runs):
-            if active(base_runs / rid):
-                removed_runs.remove(rid)
-                kept_runs.append(rid)
-                protect_builds(rid)
+        pending_runs, removed_runs = removed_runs, []
+        try:
+            for rid in pending_runs:
+                target = base_runs / rid
+                if not safe_directory(target) or active(target):
+                    kept_runs.append(rid)
+                    continue
+                remote_removed = remove_remote_run is not None and remove_remote_run(rid) is not False
+                try:
+                    if not safe_directory(target) or run_is_active(target):
+                        kept_runs.append(rid)
+                        continue
+                    if target.exists():
+                        shutil.rmtree(target)
+                except OSError as exc:
+                    if remote_removed:
+                        raise OSError(
+                            f"remote run {rid!r} already deleted, local cleanup pending "
+                            f"at {target}: {exc}"
+                        ) from exc
+                    raise
+                removed_runs.append(rid)
+        finally:
+            latest = base_runs / "latest"
+            if latest.is_symlink() and not latest.is_dir():
+                remaining = next(
+                    (
+                        path.name
+                        for path, *_ in sorted_runs
+                        if safe_directory(path) and path.is_dir()
+                    ),
+                    None,
+                )
+                if remaining:
+                    update_latest_link(root, remaining)
+                else:
+                    with contextlib.suppress(OSError):
+                        latest.unlink()
+
+            if removed_runs and (root / _STATS_CACHE_REL).is_file():
+                with _stats_lock(root):
+                    cached = _load_stats_cache(root)
+                    for bucket in cached.values():
+                        for rid in removed_runs:
+                            bucket.pop(rid, None)
+                    _save_stats_cache(root, cached)
+
+        # Runs created during deletion can also reference the expired runs' caches.
+        if not safe_directory(base_runs):
+            raise ConfigError("cannot prune caches through a symlinked history directory")
+        kept_set = set(kept_runs)
+        kept_runs.extend(path.name for path in _iter_run_dirs(root) if path.name not in kept_set)
+
+    for rid in kept_runs:
+        if not safe_directory(base_runs / rid) or (base_runs / rid / "plan.json").is_symlink():
+            return {"removed_runs": removed_runs, "removed_builds": [], "kept_runs": kept_runs}
+        protect_builds(rid)
 
     if prune_remote_builds and removed_runs:
         protected_copies = prune_remote_builds(removed_runs, kept_runs, dry_run or not delete)
@@ -1155,13 +1217,6 @@ def prune_history(
     removed_builds: list[str] = []
     build_dirs_to_remove: list[Path] = []
     library_root = build_root / "libs"
-
-    def safe_directory(path: Path) -> bool:
-        return not any(
-            parent.is_symlink()
-            for parent in (path, *path.parents)
-            if parent.is_relative_to(root / ".solouvm")
-        )
 
     if build_root.is_dir() and safe_directory(build_root):
         for mode_dir in sorted(build_root.iterdir()):
@@ -1279,43 +1334,6 @@ def prune_history(
             finally:
                 with contextlib.suppress(OSError):
                     guard.rmdir()
-
-        pending_runs, removed_runs = removed_runs, []
-        try:
-            for rid in pending_runs:
-                target = base_runs / rid
-                if not safe_directory(target) or run_is_active(target):
-                    kept_runs.append(rid)
-                    continue
-                if remove_remote_run is not None:
-                    remove_remote_run(rid)
-                if target.exists():
-                    shutil.rmtree(target)
-                removed_runs.append(rid)
-        finally:
-            latest = base_runs / "latest"
-            if latest.is_symlink() and not latest.is_dir():
-                remaining = next(
-                    (
-                        path.name
-                        for path, *_ in sorted_runs
-                        if safe_directory(path) and path.is_dir()
-                    ),
-                    None,
-                )
-                if remaining:
-                    update_latest_link(root, remaining)
-                else:
-                    with contextlib.suppress(OSError):
-                        latest.unlink()
-
-            if removed_runs and (root / _STATS_CACHE_REL).is_file():
-                with _stats_lock(root):
-                    cached = _load_stats_cache(root)
-                    for bucket in cached.values():
-                        for rid in removed_runs:
-                            bucket.pop(rid, None)
-                    _save_stats_cache(root, cached)
 
     return {
         "removed_runs": removed_runs,

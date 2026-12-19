@@ -11,8 +11,9 @@ import re
 import shlex
 import subprocess
 import threading
+import time
 from collections.abc import Iterator, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from solouvm.errors import ConfigError, InfraError
@@ -354,7 +355,9 @@ class SshTransport:
                 full_argv,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
+                # Nonblocking FileIO.read returns None while the pipe is empty.
                 stderr=subprocess.PIPE,
+                bufsize=0,
             )
         except OSError as exc:
             raise InfraError(f"failed to run ssh: {exc}", code="PROVIDER_FAILED") from exc
@@ -364,36 +367,57 @@ class SshTransport:
         error_stream = proc.stderr
         error_tail = bytearray()
 
+        stop_reader = threading.Event()
+
         def drain_errors() -> None:
-            while chunk := error_stream.read(16384):
-                error_tail.extend(chunk)
-                del error_tail[:-65536]
+            try:
+                if os.name == "nt":
+                    # Windows anonymous pipes cannot be polled with select().
+                    import _winapi
+                    import msvcrt
 
-        reader = threading.Thread(target=drain_errors, daemon=True)
-        reader.start()
+                    handle = msvcrt.get_osfhandle(error_stream.fileno())
+                while not stop_reader.is_set():
+                    if os.name == "nt" and not _winapi.PeekNamedPipe(handle, 1)[0]:
+                        stop_reader.wait(0.005)
+                        continue
+                    chunk = error_stream.read(16384)
+                    if chunk is None:
+                        stop_reader.wait(0.005)
+                    elif not chunk:
+                        break
+                    else:
+                        error_tail.extend(chunk)
+                        del error_tail[:-65536]
+            except OSError:
+                pass  # A closed Windows pipe reports a broken pipe instead of EOF.
+
+        reader = threading.Thread(target=drain_errors, name="ssh-stderr", daemon=True)
         timed_out = threading.Event()
-        timer: threading.Timer | None = None
+        stopped = threading.Event()
+        last_activity = time.monotonic()
 
-        def _arm_watchdog() -> None:
-            nonlocal timer
-            if timer is not None:
-                timer.cancel()
-            if eff_timeout is not None:
-
-                def _on_timeout() -> None:
+        def watch_idle(limit: float) -> None:
+            remaining = limit
+            while not stopped.wait(remaining):
+                remaining = limit - (time.monotonic() - last_activity)
+                if remaining <= 0:
                     timed_out.set()
                     with contextlib.suppress(OSError):
                         proc.kill()
+                    return
 
-                timer = threading.Timer(eff_timeout, _on_timeout)
-                timer.daemon = True
-                timer.start()
-
+        watchdog = None
         try:
-            _arm_watchdog()
+            if os.name != "nt":
+                os.set_blocking(error_stream.fileno(), False)
+            reader.start()
+            if eff_timeout is not None:
+                watchdog = threading.Thread(target=watch_idle, args=(eff_timeout,), daemon=True)
+                watchdog.start()
             stream = io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace", newline="\n")
             for index, raw in enumerate(stream, start):
-                _arm_watchdog()
+                last_activity = time.monotonic()
                 if complete_only and not raw.endswith("\n"):
                     continue
                 text = raw.rstrip("\r\n")
@@ -410,8 +434,9 @@ class SshTransport:
                 yield lineno, text
             rc = proc.wait()
         finally:
-            if timer is not None:
-                timer.cancel()
+            stopped.set()
+            if watchdog is not None:
+                watchdog.join(timeout=1)
             if proc.poll() is None:
                 with contextlib.suppress(OSError):
                     proc.terminate()
@@ -421,11 +446,15 @@ class SshTransport:
                     with contextlib.suppress(OSError):
                         proc.kill()
                         proc.wait()
-            reader.join()
-            with contextlib.suppress(OSError):
-                proc.stdout.close()
+            # Allow pending diagnostics to drain without waiting indefinitely for EOF.
+            if reader.ident is not None:
+                reader.join(timeout=0.2)
+                stop_reader.set()
+                reader.join()
             with contextlib.suppress(OSError):
                 proc.stderr.close()
+            with contextlib.suppress(OSError):
+                proc.stdout.close()
 
         if timed_out.is_set():
             raise InfraError(
@@ -487,7 +516,11 @@ class SshTransport:
         *,
         timeout: float | _UnsetType | None = _UNSET,
     ) -> bool:
-        """Return True if remote ``path`` ends with a newline (last line fully flushed)."""
+        """Treat empty files and newline-terminated lines as complete.
+
+        Any failed probe, including SSH exit 255, returns False so followers
+        defer the unconfirmed last line until a later read or the final flush.
+        """
         eff_timeout = self._resolve_timeout(timeout)
         remote_path = self._remote_path(path)
         q_path = sh_quote(remote_path, field="path")
@@ -504,7 +537,7 @@ class SshTransport:
             errors="replace",
         )
         if proc.returncode != 0:
-            return True
+            return False
         tokens = proc.stdout.split()
         return not tokens or tokens == ["0a"]
 
@@ -659,10 +692,16 @@ class SshTransport:
         """Recursively remove remote ``path``."""
         eff_timeout = self._resolve_timeout(timeout)
         remote_path = self._remote_path(path)
+        target = PurePosixPath(remote_path)
+        workdir = PurePosixPath(posixpath.normpath(self.workdir))
+        if workdir in (PurePosixPath("/"), PurePosixPath("//")):
+            raise ConfigError("refusing to remove paths under a root workdir")
+        if workdir not in target.parents or ".." in target.relative_to(workdir).parts:
+            raise ConfigError(f"refusing to remove {remote_path!r} outside or equal to workdir")
         guards = [
             f"test ! -L {sh_quote(str(parent), field='path')}"
-            for parent in Path(remote_path).parents
-            if parent != Path(self.workdir) and parent.is_relative_to(self.workdir)
+            for parent in target.parents
+            if parent != workdir and parent.is_relative_to(workdir)
         ]
         remote_cmd = " && ".join([*guards, f"rm -rf -- {sh_quote(remote_path, field='path')}"])
         full_argv = [*self._ssh_base(), remote_cmd]

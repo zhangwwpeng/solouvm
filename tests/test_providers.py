@@ -1459,3 +1459,97 @@ def test_filtered_scan_parity_with_ssh_and_local(
             today=today,
         )
         assert v_sparse == v_unfiltered
+
+
+@pytest.mark.parametrize(
+    "workdir,path",
+    [
+        ("/work", "."),
+        ("/work", "sub/.."),
+        ("/work", "/"),
+        ("/", "child"),
+        ("//", "child"),
+        ("/work/..", "child"),
+        ("/work", "/work/"),
+        ("/work", "../other"),
+        ("/work", "/work2/sub"),
+        (".", "../other"),
+    ],
+)
+def test_ssh_rm_tree_rejects_unsafe_path(monkeypatch, workdir, path) -> None:
+    transport = SshTransport(host="stub", workdir=workdir)
+    monkeypatch.setattr(transport, "_run", lambda *a, **kw: pytest.fail("ran ssh"))
+    with pytest.raises(ConfigError, match="workdir"):
+        transport.rm_tree(path)
+
+
+@pytest.mark.parametrize("path", [".solouvm/runs/R1", r".solouvm\runs\R1"])
+def test_ssh_rm_tree_guards_posix_ancestors(monkeypatch, path) -> None:
+    transport = SshTransport(host="stub", workdir="/work")
+    commands = []
+
+    def capture(argv, **kwargs):
+        commands.append(argv[-1])
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(transport, "_run", capture)
+    monkeypatch.setattr(os, "sep", "\\")
+    transport.workdir = "/tmp/../work"
+    transport.rm_tree(path)
+    assert shlex.split(commands[0]) == [
+        "test", "!", "-L", "/work/.solouvm/runs", "&&",
+        "test", "!", "-L", "/work/.solouvm", "&&",
+        "rm", "-rf", "--", "/work/.solouvm/runs/R1",
+    ]
+
+
+def test_ssh_last_line_disconnect(monkeypatch) -> None:
+    transport = SshTransport(host="stub", workdir="/work")
+    monkeypatch.setattr(transport, "_ssh_base", lambda: [sys.executable, "-c", "import sys; sys.exit(255)"])
+    assert transport.last_line_complete("sim.log") is False
+
+
+def test_ssh_large_log_uses_one_watchdog(monkeypatch) -> None:
+    import threading
+
+    transport = SshTransport(host="stub", workdir="/work")
+    script = "import sys; sys.stdout.write('OK\\n' * 100000)"
+    monkeypatch.setattr(transport, "_ssh_base", lambda **kw: [sys.executable, "-c", script])
+    started = []
+    start = threading.Thread.start
+
+    def track(thread):
+        started.append(thread)
+        assert len(started) <= 2
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", track)
+    assert sum(1 for _ in transport.read_lines("sim.log", timeout=5)) == 100000
+    assert len(started) == 2 and all(not thread.is_alive() for thread in started)
+
+
+def test_ssh_read_lines_inherited_stderr(monkeypatch) -> None:
+    import threading
+    import time
+
+    readers = []
+    start = threading.Thread.start
+
+    def track(thread):
+        if thread.name == "ssh-stderr":
+            readers.append(thread)
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", track)
+
+    transport = SshTransport(host="stub", workdir="/work")
+    script = (
+        "import subprocess, sys; "
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'], "
+        "stdout=subprocess.DEVNULL); print('OK')"
+    )
+    monkeypatch.setattr(transport, "_ssh_base", lambda **kw: [sys.executable, "-c", script])
+    before = time.monotonic()
+    assert list(transport.read_lines("sim.log", timeout=5)) == [(1, "OK")]
+    assert time.monotonic() - before < 2
+    assert len(readers) == 1 and not readers[0].is_alive()
